@@ -237,6 +237,38 @@ def test_kill_strays_rechecks_the_token_after_the_pidfd_open(monkeypatch):
         process.wait(timeout=10)
 
 
+@requires_pidfd
+def test_kill_strays_stops_a_pipe_holder_that_removed_the_cell_token(monkeypatch):
+    """A detached tool cannot evade cleanup by deleting its inherited environment marker."""
+    read_fd, write_fd = os.pipe()
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import os, sys; os.execve(sys.executable, [sys.executable, '-c', 'import time; time.sleep(60)'], {})",
+        ],
+        pass_fds=(write_fd,),
+        env={TOKEN_KEY: "t0ken"},
+    )
+    os.close(write_fd)
+    try:
+        target = os.readlink(f"/proc/self/fd/{read_fd}")
+        pipe_inode = int(target.removeprefix("pipe:[").removesuffix("]"))
+        _only_proc(monkeypatch, process.pid)
+        deadline = time.monotonic() + 10
+        while proc_group._carries_token(process.pid, f"{TOKEN_KEY}=t0ken".encode()) is not False:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+        records = proc_group.stray_processes(TOKEN_KEY, "t0ken", pipes={pipe_inode})
+        assert records is not None and [pid for pid, _ in records] == [process.pid]
+        assert proc_group.kill_strays(records, signal.SIGKILL, TOKEN_KEY, "t0ken", pipes={pipe_inode}) == 1
+        process.wait(timeout=10)
+    finally:
+        os.close(read_fd)
+        _stop(process)
+
+
 def _only_proc(monkeypatch, pid):
     """Point the scan at one pid, so an unrelated process on the host cannot decide the result."""
     real_listdir = os.listdir

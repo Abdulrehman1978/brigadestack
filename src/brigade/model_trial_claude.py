@@ -877,7 +877,7 @@ def _stop_strays(
             return found, True
         found = sorted({*found, *(pid for pid, _ in records)})
         try:
-            kill_strays(records, signal.SIGKILL, key, token)
+            kill_strays(records, signal.SIGKILL, key, token, pipes=pipes)
         except ProcessGroupUnreadable:
             return found, False
         if time.monotonic() >= deadline:

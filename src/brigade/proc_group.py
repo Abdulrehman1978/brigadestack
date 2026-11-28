@@ -200,13 +200,15 @@ def stray_processes(
     pipes: Collection[int] = (),
     root: Path | None = None,
 ) -> list[tuple[int, int]] | None:
-    """(pid, starttime) for every live process whose environment carries ``key=token``.
+    """(pid, starttime) for every live process carrying the token or an owned output pipe.
 
     This is the post-teardown scan for a process that left the group and the session, so neither a
     group kill nor a session drain could reach it. The token is a random per-run environment entry
     every descendant inherits, so it names the run's own processes without relying on ancestry,
-    which a new session breaks, or on a working directory, which the run can leave. A process
-    without the exact entry is never a stray, and only a token carrier is ever signalled (#2847).
+    which a new session breaks, or on a working directory, which the run can leave. A process which
+    deliberately removes the environment marker is still identified when it holds
+    one of the run's private output pipes. Those pipe inodes are captured from the parent's own
+    descriptors, so an unrelated process cannot acquire one through normal process creation.
 
     ``None`` means cleanup cannot be confirmed. That is the process table unreadable, or a
     same-user environ unreadable on a process that started at or after ``not_before`` and also
@@ -242,20 +244,28 @@ def stray_processes(
                 if blind:
                     return None
                 continue
-            if carries:
+            if carries or (carries is False and _holds_pipe(int(entry), pipes)):
                 found.append((int(entry), started))
     except OSError:
         return None
     return found
 
 
-def kill_strays(records: Sequence[tuple[int, int]], sig: int, key: str, token: str) -> int:
-    """Signal each recorded process through its pidfd, after re-reading its identity and token.
+def kill_strays(
+    records: Sequence[tuple[int, int]],
+    sig: int,
+    key: str,
+    token: str,
+    *,
+    pipes: Collection[int] = (),
+) -> int:
+    """Signal each recorded process through its pidfd, after re-reading its identity and ownership.
 
     The pidfd pins the process itself, so a recycled number cannot redirect the signal. The stat
     re-read drops a pid whose starttime moved or which became a zombie since the scan, and the
-    environ re-read drops a pid that no longer carries the run's token. Returns how many were
-    signalled. Raises ``ProcessGroupUnreadable`` when the process table cannot be read.
+    environ and descriptor re-read drops a pid that carries neither the run's token nor one of its
+    output pipes. Returns how many were signalled. Raises ``ProcessGroupUnreadable`` when the
+    process table cannot be read.
     """
     wanted = f"{key}={token}".encode()
     pidfd_open = getattr(os, "pidfd_open", None)
@@ -278,7 +288,7 @@ def kill_strays(records: Sequence[tuple[int, int]], sig: int, key: str, token: s
                 continue
             if started_now != started or fields[0] in (b"Z", b"X", b"x"):
                 continue
-            if _carries_token(pid, wanted) is not True:
+            if _carries_token(pid, wanted) is not True and not _holds_pipe(pid, pipes):
                 continue
             try:
                 pidfd_send_signal(descriptor, sig)
