@@ -138,6 +138,8 @@ def test_pending_pointers_list_overflow_cards_the_file_does_not_name(tmp_path):
 def test_shared_pending_scan_matches_parent_glob_behavior(tmp_path, case, expected_pending):
     if case == "symlink-folder" and os.name == "nt":
         pytest.skip("POSIX symlinks")
+    if case in ("newline-in-wildcard", "trailing-newline") and os.name == "nt":
+        pytest.skip("Windows filenames cannot contain newlines")
     ws, home, env = field_workspace(tmp_path)
     file = find(discover(ws, InstructionsConfig(), home=home, environ=env), "USER.md")
     assert file is not None
