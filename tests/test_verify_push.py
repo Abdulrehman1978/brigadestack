@@ -283,6 +283,88 @@ def test_newer_receipt_outcome_governs_unless_unrelated(push_repo, capsys, later
     assert result["status"] == expected, result
 
 
+@pytest.mark.parametrize(
+    ("newer", "older_pass", "expected"),
+    [
+        ("refused", True, "ok"),
+        ("refused", False, "missing_receipt"),
+        ("ambiguous", True, "indeterminate"),
+        ("required", True, "rejected"),
+    ],
+)
+def test_intake_refusal_has_no_tree_evidence(push_repo, capsys, newer, older_pass, expected):
+    _policy(push_repo)
+    tree = _tree(push_repo)
+    if older_pass:
+        _receipt(push_repo, tree)
+    wrapped = ["env", *PREFIX, SELECTOR]
+    path = _receipt(
+        push_repo, tree, second=2, status="failed", argv=wrapped if newer == "ambiguous" else None, passed=0
+    )
+    if newer == "refused":
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        command = shlex.join(wrapped) + " && git status"
+        receipt.update(
+            status="rejected",
+            planned_commands=[command],
+            commands=[{"status": "rejected", "exit_code": 2, "command": command, "test_outcomes": None}],
+        )
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+    assert _single(push_repo, capsys)[1]["status"] == expected
+
+
+def test_writer_intake_refusal_is_ignored_for_the_pushed_tree(push_repo, capsys):
+    from brigade.work_cmd import verification
+
+    _policy(push_repo)
+    tree = _tree(push_repo)
+    older = _receipt(push_repo, tree)
+    assert (
+        verification.verify_run(
+            target=push_repo,
+            commands=["./missing-verifier-tool"],
+            code_graph_timeout=0.1,
+            reuse=False,
+        )
+        == 2
+    )
+    capsys.readouterr()
+    root = push_repo / ".brigade" / "work" / "verify-runs"
+    (written,) = set(root.glob("*/receipt.json")) - {older}
+    receipt = json.loads(written.read_text(encoding="utf-8"))
+    assert receipt["status"] == "rejected"
+    assert [record.get("status") for record in receipt["commands"]] == ["rejected"]
+    assert all(record.get("exit_code") == 2 and "argv" not in record for record in receipt["commands"])
+    assert len(receipt["planned_commands"]) == len(receipt["commands"])
+    assert receipt["tree_fingerprint"] == tree
+    assert _single(push_repo, capsys) == (0, {"ref": "HEAD", "status": "ok", "reason": None, "remedy": None})
+
+
+@pytest.mark.parametrize(
+    ("stray_name", "started_at", "expected"),
+    [
+        (None, None, "ok"),
+        ("backup-old", None, "indeterminate"),
+        (None, "2026-01-01T12:00:03+00:00", "indeterminate"),
+    ],
+    ids=["well-formed", "invalid-directory-name", "mismatched-start-time"],
+)
+def test_refused_receipt_is_ignored_only_when_well_formed(push_repo, capsys, stray_name, started_at, expected):
+    _policy(push_repo)
+    tree = _tree(push_repo)
+    _receipt(push_repo, tree)
+    path = _receipt(push_repo, tree, second=2, started_at=started_at)
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    receipt.update(status="rejected", commands=[{"status": "rejected", "exit_code": 2, "test_outcomes": None}])
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    if stray_name is not None:
+        path.parent.rename(path.parent.with_name(stray_name))
+    code, result = _single(push_repo, capsys)
+    assert (code, result["status"]) == ((0, "ok") if expected == "ok" else (3, "indeterminate"))
+    if expected != "ok":
+        assert "start timestamp" in result["reason"]
+
+
 @pytest.mark.parametrize("status", ["failed", "rejected"])
 def test_sole_unsuccessful_receipt_reports_not_completed(push_repo, capsys, status):
     _policy(push_repo)
@@ -534,6 +616,73 @@ def test_plan_snapshot_and_remedy(push_repo, capsys, missing, prior_pass):
         assert EXTRA_SELECTOR in result["reason"]
         assert json.dumps([*PREFIX, *files]) in result["remedy"]
         assert "--worktree" not in result["remedy"]
+
+
+def _merged_push(push_repo, plan_base):
+    """Push a topic merged with an advanced main; return the pushed tree."""
+    _declare(push_repo, coverage=True)
+    ancestor = _commit(push_repo, "first policy base")
+    _git(push_repo, "checkout", "-b", "topic")
+    (push_repo / "src.py").write_text("value = 2\n", encoding="utf-8")
+    if plan_base == "uncovered":
+        (push_repo / "extra.py").write_text("", encoding="utf-8")
+    _commit(push_repo, "branch change")
+    _git(push_repo, "checkout", "main")
+    (push_repo / "main.py").write_text("", encoding="utf-8")
+    push_base = _commit(push_repo, "advance main")
+    _git(push_repo, "update-ref", "refs/remotes/origin/main", push_base)
+    _git(push_repo, "checkout", "topic")
+    _git(push_repo, "merge", "--no-edit", "main")
+    tree = _tree(push_repo)
+    base = _git(push_repo, "rev-parse", "HEAD^1") if plan_base == "diverged" else ancestor
+    _receipt(
+        push_repo,
+        tree,
+        plan={
+            "schema_version": 1,
+            "base_commit": base,
+            "snapshot_tree": tree,
+            "mode": "selective",
+            "required_files": [SELECTOR],
+            "missing_files": [],
+            "run_argv": [*PREFIX, SELECTOR],
+        },
+        deselected=0,
+    )
+    return tree
+
+
+@pytest.mark.parametrize(
+    ("plan_base", "message"),
+    [("older", "older base"), ("uncovered", "older base"), ("diverged", "different base")],
+)
+def test_merge_of_default_branch_rejects_a_receipt_from_another_plan_base(push_repo, capsys, plan_base, message):
+    _merged_push(push_repo, plan_base)
+    code, result = _single(push_repo, capsys)
+    assert (code, result["status"]) == (1, "rejected"), result
+    assert message in result["reason"] and "Run it again after the merge" in result["reason"]
+    assert "brigade work verify run" in result["remedy"]
+    assert json.dumps([*PREFIX, SELECTOR]) in result["remedy"]
+
+
+@pytest.mark.parametrize("case", ["merge", "pass", "missing"])
+def test_push_check_never_starts_the_planner(push_repo, capsys, monkeypatch, case):
+    def unexpected(*args, **kwargs):
+        pytest.fail("push-check started the test planner")
+
+    monkeypatch.setattr(verify_required, "plan_snapshot", unexpected)
+    if case == "merge":
+        _merged_push(push_repo, "older")
+        expected = (1, "rejected")
+    elif case == "pass":
+        _policy(push_repo)
+        _receipt(push_repo, _tree(push_repo))
+        expected = (0, "ok")
+    else:
+        _policy(push_repo)
+        expected = (1, "missing_receipt")
+    code, result = _single(push_repo, capsys)
+    assert (code, result["status"]) == expected, result
 
 
 def test_only_offline_git_is_called(push_repo, capsys, monkeypatch):
