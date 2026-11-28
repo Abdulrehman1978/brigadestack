@@ -253,19 +253,17 @@ _PATH_SPLIT = re.compile(r"[/\\._\-]")
 
 # Risk is deliberately separate from route size. These classes are telemetry
 # only during the shadow rollout: they must not add a stage, hold, or approval.
-_CRITICAL_RISK_SEGMENTS = _AUTH_SEGMENTS | {
-    "credential",
-    "crypto",
-    "cryptography",
-    "encryption",
-    "decrypt",
-    "encrypt",
-}
-_RAISED_RISK_SEGMENTS = {"timeout", "timeouts", "ratelimit", "ratelimits"}
-_CRITICAL_RISK_PATTERN = re.compile(
-    r"\b(cryptography|crypto(graphic)?|encrypt(ion|ed|ing)?|decrypt(ed|ing)?|private key|signing key)\b"
-)
-_RAISED_RISK_PATTERN = re.compile(r"\b(timeouts?|rate[ -]?limits?|ratelimits?|throttl(e|ing))\b")
+_CREDENTIAL_SEGMENTS = {"secret", "secrets", "credentials", "keyring"}
+_CRYPTO_SEGMENTS = {"crypto", "cryptography", "signing", "hmac", "cipher"}
+_AUTH_RISK_SEGMENTS = _AUTH_SEGMENTS - {"secret", "secrets", "credentials"}
+_TIMEOUT_SEGMENTS = {"timeout", "timeouts", "deadline", "deadlines"}
+_RATE_LIMIT_SEGMENTS = {"ratelimit", "ratelimits", "throttle", "throttles"}
+_CREDENTIAL_PATTERN = re.compile(r"\b(secret|password|credential|api key|private key|keyring)s?\b")
+_CRYPTO_PATTERN = re.compile(r"\b(encrypt(ion|ed|ing)?|decrypt(ed|ing)?|cipher|hmac|signature|signing|nonce|tls)\b")
+_MIGRATION_DATA_PATTERN = re.compile(r"\b(backfill|drop column|delete rows|rewrite data)\b")
+_MIGRATION_PATTERN = re.compile(r"\b(migration|migrate|schema|alter table|backfill|data model)\b")
+_TIMEOUT_PATTERN = re.compile(r"\b(timeout|deadline|ttl|keepalive|retry budget)s?\b")
+_RATE_LIMIT_PATTERN = re.compile(r"\b(rate[ -]?limits?|throttl(e|ing)|quota|backoff)\b")
 
 
 def _path_segments(raw: str) -> set[str]:
@@ -275,18 +273,48 @@ def _path_segments(raw: str) -> set[str]:
 def derive_risk(signals, task: str, changed_paths=()) -> tuple[str, tuple[str, ...]]:
     """Return the shadow risk band and the stable evidence that selected it."""
     signal_set = set(signals)
-    critical = [signal for signal in ("auth-surface", "migration", "destructive-op") if signal in signal_set]
-    raised: list[str] = []
     segments = set().union(*(_path_segments(path) for path in changed_paths)) if changed_paths else set()
-    if segments & _CRITICAL_RISK_SEGMENTS or _CRITICAL_RISK_PATTERN.search(task.lower()):
-        critical.append("path:credentials-or-crypto")
-    path_text = " ".join(str(path).lower() for path in changed_paths)
-    if (
-        segments & _RAISED_RISK_SEGMENTS
-        or _RAISED_RISK_PATTERN.search(task.lower())
-        or _RAISED_RISK_PATTERN.search(path_text)
-    ):
-        raised.append("path:timeouts-or-rate-limits")
+    task_text = task.lower()
+    docs_task = "docs" in signal_set
+    critical: list[str] = []
+    raised: list[str] = []
+
+    if "destructive-op" in signal_set:
+        critical.append("destructive")
+    if segments & _CREDENTIAL_SEGMENTS or (not docs_task and _CREDENTIAL_PATTERN.search(task_text)):
+        critical.append("credentials")
+    if segments & _CRYPTO_SEGMENTS or (not docs_task and _CRYPTO_PATTERN.search(task_text)):
+        critical.append("crypto")
+
+    migration_hit = "migration" in signal_set or bool(segments & _MIGRATION_SEGMENTS)
+    if not docs_task and (_MIGRATION_PATTERN.search(task_text) or _MIGRATION_DATA_PATTERN.search(task_text)):
+        migration_hit = True
+    if migration_hit:
+        if not docs_task and _MIGRATION_DATA_PATTERN.search(task_text):
+            critical.append("migration:data-change")
+        else:
+            raised.append("migration")
+
+    auth_path = segments & _AUTH_RISK_SEGMENTS
+    if not docs_task and "auth-surface" in signal_set and _CREDENTIAL_PATTERN.search(task_text):
+        critical.append("credentials")
+    elif auth_path or ("auth-surface" in signal_set and not (segments & _CREDENTIAL_SEGMENTS)):
+        raised.append("auth")
+
+    if segments & _TIMEOUT_SEGMENTS or (not docs_task and _TIMEOUT_PATTERN.search(task_text)):
+        raised.append("timeouts")
+    rate_pair = any(
+        a == "rate" and b in {"limit", "limits"}
+        for path in changed_paths
+        for a, b in zip(
+            _PATH_SPLIT.split(str(path).lower()),
+            _PATH_SPLIT.split(str(path).lower())[1:],
+            strict=False,
+        )
+    )
+    if segments & _RATE_LIMIT_SEGMENTS or rate_pair or (not docs_task and _RATE_LIMIT_PATTERN.search(task_text)):
+        raised.append("rate-limits")
+
     evidence = tuple(dict.fromkeys(critical or raised))
     return ("critical", evidence) if critical else (("raised", evidence) if raised else ("routine", ()))
 

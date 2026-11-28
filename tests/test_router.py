@@ -6,7 +6,7 @@ import json
 import re
 
 from brigade import route_catalog, router
-from brigade.route_catalog import DEFAULT_CATALOG, derive_signals, route_brief, uncovered_stages
+from brigade.route_catalog import DEFAULT_CATALOG, derive_risk, derive_signals, route_brief, uncovered_stages
 
 
 def _catalog(stages: dict) -> dict:
@@ -380,7 +380,7 @@ def test_risk_band_is_independent_of_route_size() -> None:
 
     assert small_risky.size == "S"
     assert small_risky.risk_band == "critical"
-    assert small_risky.risk_signals == ("path:credentials-or-crypto",)
+    assert small_risky.risk_signals == ("crypto",)
     assert large_safe.size == "M"
     assert large_safe.risk_band == "routine"
     assert large_safe.risk_signals == ()
@@ -391,9 +391,58 @@ def test_risk_band_records_raised_path_class_without_changing_route() -> None:
     raised = route_brief("adjust helper", changed_paths=["src/client/timeouts.py"])
 
     assert raised.risk_band == "raised"
-    assert raised.risk_signals == ("path:timeouts-or-rate-limits",)
+    assert raised.risk_signals == ("timeouts",)
     assert raised.route == plain.route
     assert raised.held == plain.held
+
+
+def test_risk_classes_follow_shadow_design_table() -> None:
+    cases = [
+        # Auth class: routine, raised by auth evidence, critical by credentials.
+        ("adjust helper", ["code"], [], "routine", ()),
+        ("improve login flow", ["code", "auth-surface"], [], "raised", ("auth",)),
+        ("rotate the password", ["code", "auth-surface"], [], "critical", ("credentials",)),
+        ("adjust helper", ["code"], ["src/keyring/store.py"], "critical", ("credentials",)),
+        # Migration is raised unless task text names a data-changing operation.
+        ("adjust helper", ["code"], [], "routine", ()),
+        ("add a schema migration", ["code", "migration"], [], "raised", ("migration",)),
+        ("delete rows in the migration", ["code", "migration"], [], "critical", ("migration:data-change",)),
+        ("drop column from schema", ["code", "migration"], [], "critical", ("migration:data-change",)),
+        # Retry/deadline classes are raised. A concurrent critical class wins.
+        ("adjust helper", ["code"], [], "routine", ()),
+        ("change retry budget", ["code"], [], "raised", ("timeouts",)),
+        ("change retry budget and cipher", ["code"], [], "critical", ("crypto",)),
+        ("adjust helper", ["code"], ["src/client/deadlines.py"], "raised", ("timeouts",)),
+        # Path classes: ordinary paths are routine, auth paths raised, and
+        # credential paths critical. Unrelated paths do not mask task classes.
+        ("adjust helper", ["code"], ["src/helpers.py"], "routine", ()),
+        ("adjust helper", ["code"], ["src/auth/session.py"], "raised", ("auth",)),
+        ("adjust helper", ["code"], ["src/secrets/store.py"], "critical", ("credentials",)),
+        ("adjust helper", ["code"], ["src/crypto/nonce.py"], "critical", ("crypto",)),
+        ("adjust helper", ["code"], ["src/schema/record.py"], "raised", ("migration",)),
+        # Remaining classes and exact path matching from the design table.
+        ("encrypt payload", ["code"], [], "critical", ("crypto",)),
+        ("adjust helper", ["code"], ["src/rate_limit.py"], "raised", ("rate-limits",)),
+        ("adjust helper", ["code"], ["src/deadlines.py"], "raised", ("timeouts",)),
+        ("adjust helper", ["code"], ["src/ratelimit/guard.py"], "raised", ("rate-limits",)),
+        ("drop database", ["code", "destructive-op"], [], "critical", ("destructive",)),
+        # Docs ignore task keywords while changed paths remain classifiable.
+        ("document login timeout", ["docs"], [], "routine", ()),
+        ("document login", ["docs"], ["src/auth/login.py"], "raised", ("auth",)),
+    ]
+    for task, signals, paths, expected_band, expected_evidence in cases:
+        assert derive_risk(signals, task, paths) == (expected_band, expected_evidence), (task, paths)
+
+    assert derive_risk(["code"], "change hash keys", ["src/hash_keys.py"]) == ("routine", ())
+    assert derive_risk(["code"], "prepare release", ["src/release.py"]) == ("routine", ())
+    assert derive_risk(["code"], "polish helper", ["src/tokenizer.py"]) == ("routine", ())
+
+    baseline = route_brief("adjust helper")
+    crypto_path = route_brief("adjust helper", changed_paths=["src/crypto/store.py"])
+    assert crypto_path.risk_band == "critical"
+    assert crypto_path.route == baseline.route
+    assert crypto_path.held == baseline.held
+    assert crypto_path.size == baseline.size
 
 
 def test_uncovered_stages_reports_missing() -> None:
