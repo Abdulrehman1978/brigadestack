@@ -1709,6 +1709,7 @@ def _transition_locked(
     actor_type: str = "operator",
     node_id: str | None = None,
     now: str | None = None,
+    check_claim: bool = False,
 ) -> dict[str, Any]:
     """Apply one legal lifecycle edge inside a transaction the caller already holds.
 
@@ -1722,6 +1723,10 @@ def _transition_locked(
             f"cannot transition from {current['status']} to {to_status}",
             code="invalid-transition",
         )
+    if check_claim and to_status == "claimed":
+        from .worklore_edges import assert_claimable
+
+        assert_claimable(conn, work_id)
     if to_status == "ready":
         assert_ready({"acceptance": current["effective_acceptance"]})
     now = _utc_now() if now is None else now
@@ -1775,6 +1780,7 @@ def transition(
             actor_id=actor_id,
             actor_type=actor_type,
             node_id=node_id,
+            check_claim=True,
         ),
     )
 

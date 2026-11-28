@@ -567,6 +567,9 @@ def register(sub: argparse._SubParsersAction) -> None:
             "show": _dispatch_work_show,
             "list": _dispatch_work_list,
             "burn": _dispatch_work_burn,
+            "ready": _dispatch_work_ready,
+            "edge_add": _dispatch_work_edge_add,
+            "edge_remove": _dispatch_work_edge_remove,
             "next": _dispatch_work_next,
             "patch": _dispatch_work_patch,
             "transition": _dispatch_work_transition,
@@ -1654,9 +1657,17 @@ def _print_work_payload(payload: object, *, json_output: bool) -> int:
         if isinstance(item, dict) and item.get("work_id"):
             print(f"{item.get('status') or 'ok'} {item['work_id']}")
             return 0
+        edge = payload.get("edge")
+        if isinstance(edge, dict) and edge.get("id"):
+            print(_safe_table_cell(edge["id"]))
+            return 0
         items = payload.get("items")
         if isinstance(items, list):
             print(f"{len(items)} item(s)")
+            if "ready_count" in payload:
+                for entry in items:
+                    if isinstance(entry, dict) and "work_id" in entry:
+                        print(_safe_table_cell(f"{entry['work_id']} {entry.get('title', '')}"))
             return 0
         link = payload.get("link")
         if isinstance(link, dict) and link.get("link_id"):
@@ -1726,6 +1737,24 @@ def _dispatch_work_burn(args: argparse.Namespace) -> int:
         args,
         lambda: worklore_client.burn_queue(limit=getattr(args, "limit", None), cursor=getattr(args, "cursor", None)),
     )
+
+
+def _dispatch_work_ready(args: argparse.Namespace) -> int:
+    from .. import worklore_client
+
+    return _run_work(args, worklore_client.ready_queue)
+
+
+def _dispatch_work_edge_add(args: argparse.Namespace) -> int:
+    from .. import worklore_client
+
+    return _run_work(args, lambda: worklore_client.add_edge(args.source, args.target, args.edge_type))
+
+
+def _dispatch_work_edge_remove(args: argparse.Namespace) -> int:
+    from .. import worklore_client
+
+    return _run_work(args, lambda: worklore_client.delete_edge(args.edge_id))
 
 
 def _dispatch_work_next(args: argparse.Namespace) -> int:

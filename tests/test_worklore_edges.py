@@ -1,0 +1,128 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Barrier
+
+import pytest
+
+from brigade import fleet_hub
+from brigade import worklore_edges as edges
+from brigade import worklore_store as store
+from brigade import cli
+
+
+def _conn(tmp_path):
+    conn = fleet_hub.init_db(tmp_path / "work.db")
+    store.ensure_schema(conn)
+    return conn
+
+
+def _item(conn, title):
+    item = store.create_item(
+        conn, {"title": title, "kind": "other", "acceptance": ["Evidence recorded"]}, actor_id="operator"
+    )
+    store.transition(conn, item["work_id"], to_status="ready", expected_version=1, actor_id="operator")
+    return item["work_id"]
+
+
+def test_edge_add_remove_and_cycle_rejection(tmp_path):
+    conn = _conn(tmp_path)
+    first = _item(conn, "First")
+    second = _item(conn, "Second")
+
+    edge, created = edges.add_edge(conn, {"source": first, "target": second, "type": "blocks"})
+    assert created is True
+    duplicate, duplicate_created = edges.add_edge(conn, {"source": first, "target": second, "type": "blocks"})
+    assert duplicate_created is False
+    assert duplicate["id"] == edge["id"]
+    with pytest.raises(store.WorkloreConflict, match="cycle") as refusal:
+        edges.add_edge(conn, {"source": second, "target": first, "type": "blocks"})
+    assert refusal.value.code == "dependency-cycle"
+
+    assert edges.remove_edge(conn, edge["id"])["id"] == edge["id"]
+    assert {item["work_id"] for item in edges.ready(conn)["items"]} == {first, second}
+
+
+def test_ancestor_blocker_refuses_claim_then_completion_releases_dependent(tmp_path):
+    conn = _conn(tmp_path)
+    blocker = _item(conn, "Blocker")
+    parent = _item(conn, "Parent")
+    child = _item(conn, "Child")
+    edges.add_edge(conn, {"source": blocker, "target": parent, "type": "blocks"})
+    edges.add_edge(conn, {"source": parent, "target": child, "type": "parent-child"})
+
+    assert [item["work_id"] for item in edges.ready(conn)["items"]] == [blocker]
+    with pytest.raises(store.WorkloreConflict, match="parent work item"):
+        store.transition(conn, parent, to_status="claimed", expected_version=2, actor_id="operator")
+    with pytest.raises(store.WorkloreConflict, match="open blockers") as refusal:
+        store.record_attempt(
+            conn,
+            child,
+            action="started",
+            expected_version=2,
+            actor_id="operator",
+            is_operator=True,
+        )
+    assert refusal.value.code == "open-blockers"
+    with pytest.raises(store.WorkloreConflict, match="open blockers"):
+        store.transition(
+            conn,
+            child,
+            to_status="claimed",
+            expected_version=2,
+            actor_id="operator",
+        )
+
+    store.complete_item(conn, blocker, expected_version=2, actor_id="operator")
+    assert [item["work_id"] for item in edges.ready(conn)["items"]] == [child]
+    claimed = store.record_attempt(
+        conn,
+        child,
+        action="started",
+        expected_version=2,
+        actor_id="operator",
+        is_operator=True,
+    )
+    assert claimed["version"] == 3
+
+
+def test_ready_cli_is_read_only(monkeypatch, capsys):
+    expected = {"items": [{"work_id": "wl-fixture", "title": "Ready"}], "ready_count": 1}
+    monkeypatch.setattr("brigade.worklore_client.ready_queue", lambda: expected)
+
+    assert cli.main(["fleet", "work", "ready", "--json"]) == 0
+    assert '"ready_count": 1' in capsys.readouterr().out
+    assert cli.main(["fleet", "work", "ready"]) == 0
+    assert "wl-fixture Ready" in capsys.readouterr().out
+
+
+def test_attempt_start_checks_blocked_record_after_status_changes(tmp_path):
+    conn = _conn(tmp_path)
+    blocker = _item(conn, "Blocker")
+    target = _item(conn, "Target")
+    store.transition(conn, target, to_status="claimed", expected_version=2, actor_id="operator")
+    edges.add_edge(conn, {"source": blocker, "target": target, "type": "blocks"})
+
+    with pytest.raises(store.WorkloreConflict, match="open blockers"):
+        store.record_attempt(conn, target, action="started", expected_version=3, actor_id="operator")
+
+
+def test_concurrent_opposing_edges_cannot_create_cycle(tmp_path):
+    path = tmp_path / "work.db"
+    with closing(fleet_hub.init_db(path)) as conn:
+        first = _item(conn, "First")
+        second = _item(conn, "Second")
+    start = Barrier(2)
+
+    def add(source, target):
+        with closing(fleet_hub.open_db(path)) as conn:
+            start.wait(timeout=5)
+            try:
+                edges.add_edge(conn, {"source": source, "target": target, "type": "blocks"})
+            except store.WorkloreConflict as exc:
+                return exc.code
+            return "created"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        forward = executor.submit(add, first, second)
+        reverse = executor.submit(add, second, first)
+        assert sorted([forward.result(timeout=10), reverse.result(timeout=10)]) == ["created", "dependency-cycle"]

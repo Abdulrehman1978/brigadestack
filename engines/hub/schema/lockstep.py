@@ -156,6 +156,7 @@ def use_lazy_features(conn: sqlite3.Connection) -> None:
         fleet_policy_migration,
         fleet_project_board,
         fleet_skills_review,
+        worklore_edges,
     )
     from tests.fixtures import fleet_project_board as board_fixture
 
@@ -175,6 +176,7 @@ def use_lazy_features(conn: sqlite3.Connection) -> None:
     fleet_skills_review.load_view(conn)
     fleet_project_board.store_snapshot(conn, board_fixture.snapshot())
     fleet_policy_migration.ensure_schema(conn)
+    worklore_edges.ensure_schema(conn)
     conn.commit()
 
 

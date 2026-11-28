@@ -219,7 +219,18 @@ whatever the token. The drive pins that default on `GET /work/items`.
 | GET | /work/campaigns/{key} | bearer | none | campaign | not yet |
 | GET | /work/events | bearer | query filters | events | not yet |
 | GET | /work/queue/burn | bearer | query filters | burn queue | not yet |
+| GET | /work/queue/ready | bearer | none | claimable items whose direct or ancestral blockers are terminal | Python HTTP test, additive v1 route |
+| POST | /work/edges | operator or admin | `{source,target,type}` | created or existing dependency edge, with cycles refused | Python HTTP test, additive v1 route |
+| DELETE | /work/edges/{edge} | operator or admin | none | removed dependency edge | Python HTTP test, additive v1 route |
 | POST | /work/imports | node | import batch | import result | not yet |
+
+`work_edges` is an optional Worklore table created on the first edge write.
+`blocks` edges hold their target while the source is open. `parent-child` edges
+keep parents out of the ready set and propagate blockers on ancestors to their
+descendants. Claim operations check the graph under the write transaction.
+Completing or canceling a blocker releases its dependents without rewriting
+their records. The ready route reads a single snapshot and works on databases
+created before edge support.
 
 ### Browser surfaces (HTML)
 

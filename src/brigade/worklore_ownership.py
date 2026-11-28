@@ -717,6 +717,9 @@ def ownership_action(
                 "ownership event capacity exhausted; successor item required", code="ownership-capacity-exhausted"
             )
         if action in {"accept", "take"}:
+            from .worklore_edges import assert_claimable
+
+            assert_claimable(conn, work_id)
             accepted = conn.execute(
                 "SELECT detail_json FROM work_events WHERE work_id=? AND event_type IN ('ownership-accepted','ownership-taken') ORDER BY seq LIMIT ?",
                 (work_id, ITEM_MAX_OWNERSHIP_TOTAL),
