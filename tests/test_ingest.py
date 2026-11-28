@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests._fifo import make_fifo
+from tests._home import set_home
 from brigade import handoff_case_probe, handoff_cmd, ingest as ingest_mod
 from brigade.install import install_selection
 from brigade.selection import Selection
@@ -2140,6 +2141,29 @@ def test_tracked_symlink_does_not_protect_untracked_handoff(tmp_path: Path):
     assert not handoff.exists()
     assert tracked_link.is_symlink()
     assert (inbox / "processed" / handoff.name).is_file()
+
+
+def test_untracked_symlink_to_indexed_handoff_is_tracked(tmp_path: Path, monkeypatch):
+    set_home(monkeypatch, tmp_path / "home")
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    _git(tmp_path, "init", "-q")
+    indexed = _write_handoff(inbox, "indexed.md", _PLAIN_HANDOFF)
+    alias = inbox / "alias.md"
+    try:
+        alias.symlink_to(indexed.name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks are unavailable: {exc}")
+    _git(tmp_path, "add", "--", "inbox/indexed.md")
+
+    handoffs, tracked = ingest_mod._list_handoffs(inbox)
+    assert handoffs == []
+    assert tracked == [alias, indexed]
+    with pytest.raises(ingest_mod.TrackedHandoffError):
+        ingest_mod._archive(alias, inbox / "processed")
+    assert indexed.is_file()
+    assert alias.is_symlink()
+    assert not (inbox / "processed").exists()
 
 
 def test_archive_refuses_tracked_handoff_after_transient_identity_error(tmp_path: Path, monkeypatch, capsys):

@@ -1865,14 +1865,14 @@ def _is_tracked(path: Path, tracked: _TrackedIndex | None) -> bool:
     # another spelling, so keep the fail-closed casefold comparison.
     if path.name.casefold() in {name.casefold() for name in tracked.unread}:
         return True
-    # A case-insensitive filesystem, or one where the probe could not decide,
-    # cannot tell these spellings apart either. Elsewhere they are distinct
-    # names and only an identical identity protects them.
+    # Preserve identity aliases on case-insensitive or unknown filesystems.
     if tracked.case_aliases is not False and path.name.casefold() in {name.casefold() for name in tracked.names}:
         return True
     try:
         st = path.stat()
     except OSError:
+        return True
+    if path.is_symlink() and (st.st_dev, st.st_ino) in tracked.identities:
         return True
     return tracked.case_aliases is not False and (st.st_dev, st.st_ino) in tracked.alias_identities
 
