@@ -2,10 +2,14 @@
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
-from brigade import care_cmd, outcome_ratchet_report, runbook_cmd
+import pytest
+
+from brigade import care_cmd, instruction_staleness, outcome_ratchet_report, runbook_cmd
+from brigade.cli import main
 from brigade.center_cmd.dashboard.views import outcome_rank
 from brigade.skills_cmd import inbox
 from brigade.work_cmd.session import briefing
@@ -45,8 +49,6 @@ rules_roots = ["rules", "missing"]
 
 
 def test_scanner_finds_names_and_budgets_only_the_instruction_chain(tmp_path, monkeypatch):
-    from brigade import instruction_staleness
-
     target, home = _seed(tmp_path, monkeypatch)
     _write(home, ".openclaw/workspace/SOUL.md", "x" * 61)
     _write(target, "AGENTS.md", "Use example/example-v1-dated. Ignore example-v10.")
@@ -69,8 +71,6 @@ def test_scanner_finds_names_and_budgets_only_the_instruction_chain(tmp_path, mo
 
 
 def test_configured_roots_and_unavailable_roster(tmp_path, monkeypatch):
-    from brigade import instruction_staleness
-
     target, _home = _seed(tmp_path, monkeypatch)
     work = tmp_path / "other-workspace"
     _write(work, "CLAUDE.md", "x" * 61)
@@ -105,6 +105,104 @@ roster_file = "missing.json"
     }
     assert instruction_staleness.report_payload(result) == result
     assert not (target / ".brigade/skills").exists()
+
+
+@pytest.mark.parametrize("binary_suffix", [b"\x00", b"\xff"])
+def test_binary_markdown_is_skipped(tmp_path, monkeypatch, binary_suffix):
+    target, _home = _seed(tmp_path, monkeypatch)
+    path = _write(target, "rules/binary.md", "")
+    path.write_bytes(b"Use example-v1." + binary_suffix)
+    result = instruction_staleness.scan(target, file_proposals=True)
+    assert result["skipped_files"] == 1
+    assert result["findings"] == []
+    assert not (target / ".brigade/skills/inbox").exists()
+
+
+def test_copying_the_workspace_keeps_cleanup_proposal_identity(tmp_path, monkeypatch):
+    target, _home = _seed(tmp_path, monkeypatch)
+    _write(target, "AGENTS.md", "Use example-v1.")
+    first = instruction_staleness.scan(target, file_proposals=True)
+    copy = tmp_path / "relocated"
+    shutil.copytree(target, copy)
+    second = instruction_staleness.scan(copy, file_proposals=True)
+    assert second["counts"] == {"filed": 0, "existing": 1, "failed": 0}
+    assert second["findings"][0]["proposal_id"] == first["findings"][0]["proposal_id"]
+
+
+def test_nested_target_scans_inherited_instructions_within_repository(tmp_path, monkeypatch):
+    target, _home = _seed(tmp_path, monkeypatch)
+    (target / ".git").mkdir()
+    nested = target / "project" / "nested"
+    _write(nested, "roster.json", (target / "roster.json").read_text())
+    _write(nested, ".brigade/memory-care.toml", (target / ".brigade/memory-care.toml").read_text())
+    _write(target, "AGENTS.md", "Use example-v1.")
+    _write(target, "project/CLAUDE.md", "x" * 61)
+    _write(tmp_path, "CLAUDE.md", "Use example-v1.")
+    result = instruction_staleness.scan(nested)
+    assert {(row["path"].split("/", 1)[1], row["kind"]) for row in result["findings"]} == {
+        ("AGENTS.md", "retired-model"),
+        ("project/CLAUDE.md", "over-budget"),
+    }
+
+
+def test_card_roots_inherit_memory_care_and_support_scan_override(tmp_path, monkeypatch):
+    target, _home = _seed(tmp_path, monkeypatch)
+    config = target / ".brigade/memory-care.toml"
+    config.write_text('card_roots = ["care-cards"]\n' + config.read_text(), encoding="utf-8")
+    _write(target, "memory/cards/default.md", "Use example-v1.")
+    _write(target, "care-cards/care.md", "Use example-v1.")
+    _write(target, "scan-cards/scan.md", "Use example-v1.")
+    assert [row["path"] for row in instruction_staleness.scan(target)["findings"]] == ["care-cards/care.md"]
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write('card_roots = ["scan-cards"]\n')
+    assert [row["path"] for row in instruction_staleness.scan(target)["findings"]] == ["scan-cards/scan.md"]
+
+
+def test_follow_up_candidate_retains_its_own_review(tmp_path, monkeypatch, capsys):
+    target, _home = _seed(tmp_path, monkeypatch)
+    instruction = _write(target, "rules/sample/SKILL.md", "Use example-v1.")
+    result = instruction_staleness.scan(target, file_proposals=True)
+    request = result["findings"][0]["proposal_id"]
+    proposal_dir = target / ".brigade/skills/inbox" / request
+    before = {path: path.read_bytes() for path in target.rglob("*") if path.is_file()}
+    assert inbox.inbox_accept(target=target, proposal_id=request, json_output=True) == 0
+    acknowledged = json.loads(capsys.readouterr().out)
+    assert acknowledged["status"] == "acknowledged"
+    assert "acknowledged_at" in acknowledged
+    after = {path: path.read_bytes() for path in target.rglob("*") if path.is_file()}
+    assert after.keys() == before.keys()
+    assert [path for path in after if after[path] != before[path]] == [proposal_dir / "proposal.json"]
+
+    candidate = _write(
+        target, "draft/SKILL.md", "---\nname: sample\ndescription: A revised sample.\n---\nUse the current model.\n"
+    )
+    assert (
+        main(
+            [
+                "skills",
+                "inbox",
+                "add",
+                str(candidate),
+                "--target",
+                str(target),
+                "--cleanup-request",
+                request,
+                "--behavioral-contract-json",
+                json.dumps(acknowledged["behavioral_contract"]),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    filed = json.loads(capsys.readouterr().out)
+    assert filed["status"] == "pending"
+    assert filed["cleanup_request_id"] == request
+    assert not (target / ".brigade/skills/registry").exists()
+    assert inbox.inbox_accept(target=target, proposal_id=filed["proposal_id"], json_output=True) == 0
+    accepted = json.loads(capsys.readouterr().out)
+    assert accepted["status"] == "accepted"
+    assert accepted["cleanup_request_id"] == request
+    assert instruction.read_text() == "Use example-v1."
 
 
 def test_weekly_run_files_deduped_review_requests_and_surfaces_findings(tmp_path, monkeypatch, capsys):

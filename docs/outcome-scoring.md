@@ -412,27 +412,32 @@ that category, and missing roots are skipped.
 | --- | --- |
 | `byte_budget` | `20000` bytes per always-loaded file, a review threshold aligned with Brigade's default instruction budget. |
 | `home_root` | The current user's home for the user-level instruction chain and skill directories. |
-| `workspace_roots` | The target and the default OpenClaw workspace under `home_root`. Add other workspace roots or nested project directories here. |
+| `workspace_roots` | The target and the default OpenClaw workspace under `home_root`. Each workspace includes inherited instruction files up to its repository or workspace boundary. |
 | `rules_roots` | `rules/` in each workspace root. |
 | `skill_roots` | The installed-skill directories in each workspace root and the supported user profiles' skill directories. |
-| `card_roots` | `memory/cards/` in each workspace root. |
+| `card_roots` | The top-level memory-care `card_roots` for each workspace root, which default to `memory/cards/`. |
 | `roster_file` | The authenticated fleet roster, with its validated cache fallback. An optional JSON file containing the roster's `retired_models` array supports offline workspaces. |
 
 When the roster is unavailable, the report says so and the tool-name and budget
 checks continue. The packaged [retired tools list](../src/brigade/templates/memory-care/retired-tools.json)
 holds the tool names. The scan matches model families and tool names
 case-insensitively at identifier boundaries. It reads up to 1 MiB of text per
-file and counts files it cannot read for name matching. An always-loaded file
+file. Files containing NUL bytes or invalid UTF-8 count as skipped. An always-loaded file
 with a known size still receives a budget finding if it is too large to scan.
 
 Each finding creates a cleanup request with a behavioral contract in
-`brigade skills inbox`. The same path, finding kind and retired name reuse the
-same request on later weeks, including after acceptance or rejection. Use
-`brigade skills inbox show` to inspect the request. Inbox acceptance records a
-review decision for follow-up. The approved content change goes through the
-owner's normal review path. The scheduled step writes the report and inbox
-records only. Run the scan without `--report` to inspect findings without
-filing proposals.
+`brigade skills inbox`. The dedupe key includes the root identifier, relative
+path, finding kind and retired name, so an inbox copied with its workspace
+reuses its requests. Use `brigade skills inbox show` to inspect the evidence and
+`brigade skills inbox accept <request-id>` to record it as `acknowledged`.
+The acknowledgment changes the inbox record only. For a follow-up skill
+revision, submit a candidate with `brigade skills inbox add <source>
+--cleanup-request <request-id>` and supply a behavioral contract in the package
+or with `--behavioral-contract-json`. The candidate stays pending for separate
+review, and acceptance verifies its link to the acknowledged evidence.
+Other instruction changes go through the owner's usual content review. The
+scheduled step writes the report and inbox records only. Run the scan without
+`--report` to inspect findings without filing proposals.
 
 ## Regression proposals
 
