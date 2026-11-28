@@ -598,7 +598,7 @@ def live_campaign(tmp_path, monkeypatch):
         path,
         tokens["admin"],  # content-guard: allow loopback-ipv4
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     def request(work_id, tail, body, *, node="node-a", headers=None, method="POST"):
