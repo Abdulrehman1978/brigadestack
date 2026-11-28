@@ -99,5 +99,5 @@ python -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"
 Write a handoff only when the session produced durable knowledge absent from the
 repo, git history, or existing cards (check `brigade memory search` first). Write
 it with `brigade handoff draft` (atomic write; see `docs/handoff-promotion.md`
-and `src/brigade/templates/claude/memory-handoffs/TEMPLATE.md`). Otherwise end
+and the [packaged handoff template](src/brigade/templates/claude/memory-handoffs/TEMPLATE.md)). Otherwise end
 with `Nothing durable: <reason>` and write no file.
