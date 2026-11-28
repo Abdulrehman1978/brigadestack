@@ -325,9 +325,10 @@ Bash command to restore it. If the hook has no block, pass
 `STDIN_REFS="$(cat)"` line. An upgrade requires exactly one gate invocation
 inside the markers. Install and dry run refuse to change the hook if a
 line outside the block contains the `push-gate` token. An odd number of
-trailing backslashes continues a line. A line starting with a comment ends
-the continuation and is skipped. The report names the first physical line of
-each match. Move or remove the calls before running the command again.
+trailing backslashes continues a line. The scanner skips a line that starts
+with `#` after optional whitespace when that line starts a new logical line.
+The report names the first physical line of each match. Move or remove the
+calls before running the command again.
 Status reports the block version, identifies a customised hook as
 unverified, and lists any lines with the token outside the block.
 

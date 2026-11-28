@@ -328,7 +328,7 @@ def _outside_gate_lines(raw: bytes, markers: list[re.Match[bytes]]) -> list[int]
             trailing = len(content) - len(content.rstrip(b"\\"))
             if trailing % 2 == 0:
                 break
-            if start <= offset < end or physical[index].lstrip().startswith(b"#"):
+            if start <= offset < end:
                 break
             parts.append(content[:-1])
             line = physical[index]

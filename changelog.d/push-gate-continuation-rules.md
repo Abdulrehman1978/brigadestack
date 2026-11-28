@@ -1,2 +1,2 @@
-- In block-only installation and status, join lines with an odd number of trailing backslashes and stop at comment lines.
+- In block-only installation and status, continue a hook line only when it ends with an odd number of backslashes.
 - The push gate rejects a receipt from an older or diverged plan base.

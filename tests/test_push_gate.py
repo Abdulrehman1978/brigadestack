@@ -1661,11 +1661,20 @@ def test_block_only_refuses_token_split_by_line_continuation(push_repo, capsys, 
         (b"echo C:" + b"\\" * 2 + b"\n# note about push-gate\n", None),
         (b"echo C:" + b"\\" * 2 + b"\nbrigade work verify push-gate run\n", 3),
         (b"echo " + b"\\" * 3 + b"\nbrigade work verify push-gate run\n", 2),
-        (b"echo \\\n  # note about push-gate\n", None),
+        (b"echo \\\n  # note about push-gate\n", 2),
         (b"echo \\\n  brigade work verify push-gate run\n", 2),
         (b"brigade work verify push-gate run \\\n  # note\n", 2),
+        (b"  # note about push-gate \\\nbrigade work verify push-gate run\n", 3),
     ],
-    ids=["even-comment", "even-token", "odd-token", "continued-comment", "continued-token", "token-before-comment"],
+    ids=[
+        "even-backslashes-before-comment",
+        "even-backslashes-before-token",
+        "odd-token",
+        "continued-comment",
+        "continued-token",
+        "token-before-comment",
+        "comment-starts-logical-line",
+    ],
 )
 def test_block_only_scans_shell_continuations(push_repo, capsys, custom_hook, newline, body, line):
     original = (b"#!/bin/bash\n" + body + _V1_BLOCK + _CUSTOM_SUFFIX).replace(b"\n", newline)
@@ -1683,14 +1692,25 @@ def test_block_only_scans_shell_continuations(push_repo, capsys, custom_hook, ne
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
-def test_block_only_reports_token_after_a_commented_continuation(push_repo, capsys, custom_hook, newline):
+def test_block_only_reports_token_at_start_of_chain_containing_hash_line(push_repo, capsys, custom_hook, newline):
     body = b"echo \\\n  # note about push-gate \\\nbrigade work verify push-gate run\n"
     original = (_CUSTOM_PREFIX + body + _CUSTOM_SUFFIX).replace(b"\n", newline)
     custom_hook.write_bytes(original)
     assert _gate(push_repo, "install", "--block-only") == 1
     error = capsys.readouterr().err
-    assert "Brigade gate invocation on line 6 is outside the marked block." in error
-    assert "line 4" not in error
+    assert "Brigade gate invocation on line 4 is outside the marked block." in error
+    assert custom_hook.read_bytes() == original
+    assert not list(custom_hook.parent.glob("pre-push.*.bak"))
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_block_only_reports_token_after_continued_quoted_text(push_repo, capsys, custom_hook, newline):
+    # The second physical line starts inside the quoted text.
+    body = b'echo "label \\\n# details" && brigade work verify push-gate run\n'
+    original = (_CUSTOM_PREFIX + body + _V1_BLOCK + _CUSTOM_SUFFIX).replace(b"\n", newline)
+    custom_hook.write_bytes(original)
+    assert _gate(push_repo, "install", "--block-only") == 1
+    assert "Brigade gate invocation on line 4 is outside the marked block." in capsys.readouterr().err
     assert custom_hook.read_bytes() == original
     assert not list(custom_hook.parent.glob("pre-push.*.bak"))
 
