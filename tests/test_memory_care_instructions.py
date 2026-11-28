@@ -15,6 +15,7 @@ from brigade.instruction_inventory import FileOverride, InstructionsConfig, disc
 from brigade.memory_care_instructions import (
     alert_lines,
     apply,
+    brief_payload,
     config_change_line,
     config_error_detail,
     encode_value,
@@ -133,6 +134,35 @@ def test_tend_runs_the_stage_and_saves_it(tmp_path, monkeypatch):
     assert {path: path.read_bytes() for path in before} == before  # nothing written
 
 
+def test_pin_shrink_skips_one_instructions_pass(tmp_path, monkeypatch):
+    ws, home, _env = field_workspace(tmp_path)
+    set_home(monkeypatch, home)
+    config_path = ws / ".brigade" / "memory-care.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text('[instructions.files."USER.md"]\npin_headings = []\n', encoding="utf-8")
+    state_path = ws / memory_care_tend.STATE_REL
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps({"stages": {"instructions": {"files": [{"path": "USER.md", "pin_headings_count": 2}]}}}),
+        encoding="utf-8",
+    )
+
+    assert any("config-changed" in alert for alert in brief_payload(ws)["alerts"])
+    first = memory_care_tend.run(ws, stages=["instructions"], today=TODAY)
+    first_user = next(row for row in first["stages"]["instructions"]["files"] if row["path"] == "USER.md")
+    assert first_user["pin_headings_count"] == 0
+    assert first_user["action"] == "skipped"
+    assert first_user["reason"] == "pins-changed"
+    assert any("config-changed" in alert for alert in brief_payload(ws)["alerts"])
+
+    second = memory_care_tend.run(ws, stages=["instructions"], today=TODAY)
+    second_user = next(row for row in second["stages"]["instructions"]["files"] if row["path"] == "USER.md")
+    assert second_user["pin_headings_count"] == 0
+    assert second_user.get("reason") != "pins-changed"
+    assert second_user.get("action") != "skipped"
+    assert not any("config-changed" in alert for alert in brief_payload(ws)["alerts"])
+
+
 def test_disabled_stage_reports_nothing(tmp_path, monkeypatch):
     ws, home, env = field_workspace(tmp_path)
     set_home(monkeypatch, home)
@@ -215,6 +245,16 @@ def test_keys_that_move_every_limit_are_named(tmp_path):
     assert config_change_line(inventory) == (
         "instruction_budget: config-changed overrides-rejected=0 limits-clamped=0 excluded=0 "
         f"config=act_at_percent,trim_to_percent {NEXT}"
+    )
+
+
+def test_pin_heading_count_is_named_in_the_config_change_line(tmp_path):
+    ws, home, env = field_workspace(tmp_path)
+    config = InstructionsConfig(files=(("USER.md", FileOverride(None, None, ("## Keep", "## Follow-up"))),))
+    inventory = discover(ws, config, home=home, environ=env)
+    assert config_change_line(inventory) == (
+        "instruction_budget: config-changed overrides-rejected=0 limits-clamped=0 excluded=0 "
+        f"config=pin_headings-2 {NEXT}"
     )
 
 

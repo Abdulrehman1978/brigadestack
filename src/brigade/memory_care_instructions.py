@@ -30,6 +30,7 @@ one `config-changed` line while any of them holds.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
@@ -324,6 +325,53 @@ def file_row(file: InstructionFile, *, target: Path) -> dict[str, Any]:
     return row
 
 
+def _last_instruction_rows(target: Path) -> dict[str, tuple[int | None, str | None, str | None]]:
+    """The prior pass's pin count and one-pass skip marker, indexed by display path."""
+    from .memory_care_tend import STATE_REL
+
+    read = read_regular_file(target / STATE_REL, max_bytes=INSPECTION_CEILING, require_stable=True)
+    if read.data is None:
+        return {}
+    try:
+        payload = json.loads(read.data)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    stages = payload.get("stages")
+    instructions = stages.get("instructions") if isinstance(stages, dict) else None
+    rows = instructions.get("files") if isinstance(instructions, dict) else None
+    if not isinstance(rows, list):
+        return {}
+    prior: dict[str, tuple[int | None, str | None, str | None]] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        path, count = item.get("path"), item.get("pin_headings_count")
+        action, reason = item.get("action"), item.get("reason")
+        valid_count = count if type(count) is int and count >= 0 else None
+        valid_action = action if isinstance(action, str) else None
+        valid_reason = reason if isinstance(reason, str) else None
+        if isinstance(path, str) and (
+            valid_count is not None or (valid_action == "skipped" and valid_reason == "pins-changed")
+        ):
+            prior[path] = valid_count, valid_action, valid_reason
+    return prior
+
+
+def _pin_change_pending(inventory: Inventory, target: Path) -> bool:
+    """Whether the brief should surface a pin shrink before the next pass can move sections."""
+    previous = _last_instruction_rows(target)
+    for file in inventory.files:
+        prior = previous.get(file.display)
+        if prior is None:
+            continue
+        count, action, reason = prior
+        if (count is not None and len(file.pin_headings) < count) or (action == "skipped" and reason == "pins-changed"):
+            return True
+    return False
+
+
 def config_changes(inventory: Inventory) -> dict[str, Any]:
     """What configuration did to protection in this inventory, as counts and names."""
     rejected = [note for note in inventory.override_notes if note.action == "forced-report"]
@@ -425,9 +473,22 @@ def apply(
     if not config.enabled:
         return {"enabled": False}
     inventory = discover(target, config, home=home, environ=environ)
+    previous_rows = _last_instruction_rows(target)
+    rows: list[dict[str, Any]] = []
+    for item in inventory.files:
+        row = file_row(item, target=target)
+        previous = previous_rows.get(item.display)
+        previous_count = previous[0] if previous is not None else None
+        current_count = len(item.pin_headings)
+        if current_count or previous_count is not None:
+            row["pin_headings_count"] = current_count
+        if previous_count is not None and current_count < previous_count:
+            row["action"] = "skipped"
+            row["reason"] = "pins-changed"
+        rows.append(row)
     return {
         "enabled": True,
-        "files": [file_row(item, target=target) for item in inventory.files],
+        "files": rows,
         "totals": [total_row(total, inventory.loader_reason) for total in inventory.totals],
         "alerts": alert_lines(inventory),
         "override_notes": [
@@ -542,9 +603,14 @@ def _budget_payload(target: Path) -> dict[str, Any]:
         except ValueError as exc:
             return {"alerts": [invalid_config_line(exc, target=target)]}
         inventory = discover(target, config)
+        alerts = alert_lines(inventory)
+        if _pin_change_pending(inventory, target) and not any("config-changed" in line for line in alerts):
+            alerts.append(
+                f"instruction_budget: config-changed overrides-rejected=0 limits-clamped=0 excluded=0 "
+                f"config=pin_headings-0 {_NEXT}"
+            )
         if not config.enabled:
-            change = config_change_line(inventory)
-            return {"alerts": [change] if change else []}
-        return {"alerts": alert_lines(inventory)}
+            return {"alerts": [line for line in alerts if "config-changed" in line]}
+        return {"alerts": alerts}
     except _STAGE_ERRORS as exc:
         return {"alerts": [inventory_failed_line(exc)], "error": type(exc).__name__}

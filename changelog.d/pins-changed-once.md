@@ -1,0 +1,1 @@
+- Skip an instructions file for one pass after its configured pinned heading set shrinks, and surface the change in the work brief.
