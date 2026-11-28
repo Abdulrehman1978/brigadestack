@@ -1654,15 +1654,53 @@ def test_block_only_refuses_token_split_by_line_continuation(push_repo, capsys, 
         assert not list(custom_hook.parent.glob("pre-push.*.bak"))
 
 
-def test_block_only_reports_token_after_a_commented_continuation(push_repo, capsys, custom_hook):
-    original = _CUSTOM_PREFIX + b"# note about push-gate \\\nbrigade work verify push-gate run\n" + _CUSTOM_SUFFIX
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        (b"echo C:" + b"\\" * 2 + b"\n# note about push-gate\n", None),
+        (b"echo C:" + b"\\" * 2 + b"\nbrigade work verify push-gate run\n", 3),
+        (b"echo " + b"\\" * 3 + b"\nbrigade work verify push-gate run\n", 2),
+        (b"echo \\\n  # note about push-gate\n", None),
+        (b"echo \\\n  brigade work verify push-gate run\n", 2),
+        (b"brigade work verify push-gate run \\\n  # note\n", 2),
+    ],
+    ids=["even-comment", "even-token", "odd-token", "continued-comment", "continued-token", "token-before-comment"],
+)
+def test_block_only_scans_shell_continuations(push_repo, capsys, custom_hook, newline, body, line):
+    original = (b"#!/bin/bash\n" + body + _V1_BLOCK + _CUSTOM_SUFFIX).replace(b"\n", newline)
+    custom_hook.write_bytes(original)
+    if line is None:
+        assert _gate(push_repo, "install", "--block-only") == 0
+        assert custom_hook.read_bytes() == original.replace(
+            _V1_BLOCK.replace(b"\n", newline), push_gate._snippet().replace(b"\n", newline)
+        )
+    else:
+        assert _gate(push_repo, "install", "--block-only") == 1
+        assert f"Brigade gate invocation on line {line} is outside the marked block." in capsys.readouterr().err
+        assert custom_hook.read_bytes() == original
+        assert not list(custom_hook.parent.glob("pre-push.*.bak"))
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_block_only_reports_token_after_a_commented_continuation(push_repo, capsys, custom_hook, newline):
+    body = b"echo \\\n  # note about push-gate \\\nbrigade work verify push-gate run\n"
+    original = (_CUSTOM_PREFIX + body + _CUSTOM_SUFFIX).replace(b"\n", newline)
     custom_hook.write_bytes(original)
     assert _gate(push_repo, "install", "--block-only") == 1
     error = capsys.readouterr().err
-    assert "Brigade gate invocation on line 5 is outside the marked block." in error
+    assert "Brigade gate invocation on line 6 is outside the marked block." in error
     assert "line 4" not in error
     assert custom_hook.read_bytes() == original
     assert not list(custom_hook.parent.glob("pre-push.*.bak"))
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_outside_gate_lines_scans_long_continuation_chain(tmp_path, newline):
+    hook = tmp_path / "pre-push"
+    chain = (b"x" * 64 + b"\\" + newline) * 20_000
+    hook.write_bytes(b"#!/bin/bash" + newline + b"echo " + chain + b" push-gate" + newline)
+    assert push_gate._outside_gate_lines(hook.read_bytes(), []) == [2]
 
 
 def test_status_and_plain_install_with_outside_token(push_repo, monkeypatch, capsys):

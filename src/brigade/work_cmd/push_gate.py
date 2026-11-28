@@ -322,14 +322,20 @@ def _outside_gate_lines(raw: bytes, markers: list[re.Match[bytes]]) -> list[int]
         if start <= line_start < end or line.lstrip().startswith(b"#"):
             # A comment line does not continue in the shell, so never join after it.
             continue
-        logical = line
-        while logical.endswith((b"\\", b"\\\r")) and index < len(physical):
-            logical = logical.removesuffix(b"\r").removesuffix(b"\\")
+        parts = []
+        while index < len(physical):
+            content = line.removesuffix(b"\r")
+            trailing = len(content) - len(content.rstrip(b"\\"))
+            if trailing % 2 == 0:
+                break
+            if start <= offset < end or physical[index].lstrip().startswith(b"#"):
+                break
+            parts.append(content[:-1])
             line = physical[index]
             offset += len(line) + 1
             index += 1
-            logical += line
-        if _GATE_TOKEN.search(logical):
+        parts.append(line)
+        if _GATE_TOKEN.search(b"".join(parts)):
             lines.append(number)
     return lines
 
