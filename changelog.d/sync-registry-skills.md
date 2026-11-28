@@ -1,0 +1,1 @@
+- Synced bundled registry skills (`bug-hunt`, `latent-premises`, `reduce`, `retry-safety`) with `escoffier-labs/skillet` `main` (`cdb4c9e`).
