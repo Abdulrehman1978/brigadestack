@@ -46,13 +46,7 @@ from tests._posix import requires_process_groups
 from tests.paired_live_fake import GOOD_STEPS, make_fake, records, render_script
 from tests.thread_sync import join_thread, start_thread
 
-pytestmark = [
-    pytest.mark.allow_agent_cli,  # launches only the fake claude from tests/paired_live_fake.py
-    pytest.mark.skipif(
-        os.name == "nt",
-        reason="native Windows: the fake CLI waits on its MCP server and never exits (issue #2793)",
-    ),
-]
+pytestmark = pytest.mark.allow_agent_cli  # launches only the fake claude from tests/paired_live_fake.py
 
 FIXTURES = Path(__file__).parents[1] / "src/brigade/fixtures/paired-brigade-work"
 LIVE = FIXTURES / "live-claude.json"
@@ -62,10 +56,11 @@ LIVE_TEST_TIMEOUT = 20 if os.name == "nt" else 60
 WINDOWS_BASICS = {
     k: os.environ[k] for k in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT") if k in os.environ
 }
+WINDOWS_GIT = shutil.which("git") if os.name == "nt" else None
 ENVIRON = {
     **WINDOWS_BASICS,
-    # The Boundary's `work brief` and `outcome capture` call git by name, so the arm PATH must reach it.
-    "PATH": os.environ["PATH"] if os.name == "nt" else "/usr/bin:/bin",
+    # The Boundary needs Git. Keep Windows host CLIs out of the fake arm's PATH.
+    "PATH": str(Path(WINDOWS_GIT).parent) if WINDOWS_GIT else "/usr/bin:/bin",
     "CLAUDE_CODE_OAUTH_TOKEN": SECRET_TOKEN,
     "ANTHROPIC_API_KEY": "sentinel-api-key",
     "ANTHROPIC_AUTH_TOKEN": "sentinel-auth",
@@ -920,7 +915,7 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
 
     exe = make_fake(tmp_path / "fake")
     work_dirs = _track_work_dirs(monkeypatch)
-    monkeypatch.setattr(model_trial_claude, "os", types.SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(model_trial_claude, "os", types.SimpleNamespace(name="nt", path=os.path, lstat=os.lstat))
     monkeypatch.setattr(
         model_trial_claude, "threading", types.SimpleNamespace(Thread=TrackedThread, Event=threading.Event)
     )
@@ -971,12 +966,14 @@ def test_windows_paired_tool_captures_output_when_its_cli_leaves_a_pipe_writer(m
         "print('brief diagnostic', file=sys.stderr, flush=True)\n"
     )
     command = [sys.executable, "-c", script]
-    real_run = subprocess.run
+
+    def run_with_pipe_writer(_args, **kwargs):
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        return subprocess.run(command, **{**kwargs, "timeout": 2})
+
     monkeypatch.setattr(model_trial_paired, "os", types.SimpleNamespace(name="nt", environ=ENVIRON))
     monkeypatch.setattr(
-        model_trial_paired,
-        "subprocess",
-        types.SimpleNamespace(run=lambda _args, **kwargs: real_run(command, **{**kwargs, "timeout": 2})),
+        model_trial_paired, "subprocess", types.SimpleNamespace(run=run_with_pipe_writer, DEVNULL=subprocess.DEVNULL)
     )
     boundary = model_trial_paired.Boundary(tmp_path, "passing-verify", {("SKILL.md",): b"# fake skill"})
     assert boundary.call("brief", {}) == {
@@ -2002,6 +1999,10 @@ def test_a_leader_that_never_reports_exit_is_not_waited_on_forever(monkeypatch, 
             super().__init__(*args, **kwargs)
             children.append(self)
 
+        def poll(self):
+            # The Windows arm checks poll() in place of the POSIX reap helper.
+            return None if os.name == "nt" else super().poll()
+
     def blocked_wait(self, timeout=None):
         if timeout is None:
             raise AssertionError("unbounded wait on a leader that will not exit")
@@ -2019,7 +2020,8 @@ def test_a_leader_that_never_reports_exit_is_not_waited_on_forever(monkeypatch, 
     env = {key: os.environ[key] for key in ENV_PASSTHROUGH if key in os.environ}
     try:
         started = time.monotonic()
-        run = _run_process([sys.executable, "-c", "pass"], env, tmp_path, "", 30, observer, "tok")
+        timeout = 0.25 if os.name == "nt" else 30
+        run = _run_process([sys.executable, "-c", "pass"], env, tmp_path, "", timeout, observer, "tok")
         elapsed = time.monotonic() - started
     finally:
         for child in children:
@@ -2032,6 +2034,7 @@ def test_the_bounded_drain_re_signals_members_on_every_poll(monkeypatch):
     calls = []
     alive = [True, True, False]
 
+    monkeypatch.setattr(model_trial_claude.signal, "SIGKILL", 9, raising=False)
     monkeypatch.setattr(model_trial_claude, "drain_supported", lambda: True, raising=False)
     monkeypatch.setattr(model_trial_claude, "kill_group_members", lambda pgid, sig: calls.append(pgid), raising=False)
     monkeypatch.setattr(

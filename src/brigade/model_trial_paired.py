@@ -174,12 +174,24 @@ class Boundary:
     def _cli(self, args: list[str]) -> dict[str, Any]:
         env = dict(os.environ)
         env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+        # A fresh target must not discover a repository above the trial directory.
+        env["GIT_CEILING_DIRECTORIES"] = str(self.target.parent.resolve())
         command = [sys.executable, "-m", "brigade", *args, "--target", str(self.target)]
         if os.name == "nt":
             # A descendant can retain an inherited output handle after the tool exits.
             # Files let us collect the output without waiting for a pipe to reach EOF.
+            # Python startup can also block on the inherited MCP stdin while the
+            # server's reader is waiting on that same Windows pipe.
             with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-                completed = subprocess.run(command, cwd=self.target, env=env, stdout=stdout, stderr=stderr, timeout=45)
+                completed = subprocess.run(
+                    command,
+                    cwd=self.target,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=stdout,
+                    stderr=stderr,
+                    timeout=45,
+                )
                 return {
                     "exit_code": completed.returncode,
                     "stdout": _cli_output_tail(stdout, 24000),
