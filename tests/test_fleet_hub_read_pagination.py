@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import threading
 import urllib.error
@@ -8,7 +9,7 @@ import urllib.request
 
 import pytest
 
-from brigade import fleet_hub, fleet_hub_sessions
+from brigade import fleet_client, fleet_hub, fleet_hub_sessions
 
 NODE = "00000000-0000-4000-8000-000000000001"
 
@@ -123,3 +124,53 @@ def test_read_endpoints_reject_malformed_tampered_and_out_of_range_pages(hub, pa
     if page["next_cursor"]:
         tampered = page["next_cursor"][:-1] + ("A" if page["next_cursor"][-1] != "A" else "B")
         assert _get(base, f"{path}?limit=1&cursor={tampered}")[0] == 400
+
+
+@pytest.mark.parametrize(
+    ("path", "collection", "fetch"),
+    [
+        ("/status", "runs", fleet_client.fetch_status),
+        ("/claims", "claims", fleet_client.fetch_claims),
+        ("/sessions", "sessions", fleet_client.fetch_sessions),
+    ],
+)
+def test_client_reads_follow_all_pages(monkeypatch, path, collection, fetch):
+    rows = [{"id": index} for index in range(250)]
+    pages = {
+        None: {collection: rows[:100], "next_cursor": "cursor-two"},
+        "cursor-two": {collection: rows[100:200], "next_cursor": "cursor-three"},
+        "cursor-three": {collection: rows[200:], "next_cursor": None},
+    }
+    requested_cursors = []
+    monkeypatch.setattr(fleet_client, "load_fleet_config", lambda: {"hub_url": "http://hub", "token": "fixture"})
+
+    def open_page(request, *, timeout):
+        del timeout
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        cursor = query.get("cursor", [None])[0]
+        assert urllib.parse.urlsplit(request.full_url).path == path
+        assert query.get("all") == ["1"]
+        assert query.get("limit") == ["100"]
+        requested_cursors.append(cursor)
+        return io.BytesIO(json.dumps(pages[cursor]).encode("utf-8"))
+
+    monkeypatch.setattr(fleet_client, "_hub_open", open_page)
+    result = fetch(include_all=True)
+
+    assert result == rows
+    assert requested_cursors == [None, "cursor-two", "cursor-three"]
+
+
+def test_client_read_rejects_a_repeated_cursor(monkeypatch):
+    calls = []
+    monkeypatch.setattr(fleet_client, "load_fleet_config", lambda: {"hub_url": "http://hub", "token": "fixture"})
+
+    def repeated_page(request, *, timeout):
+        del timeout
+        calls.append(urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query).get("cursor", [None])[0])
+        return io.BytesIO(json.dumps({"runs": [], "next_cursor": "repeat-me"}).encode("utf-8"))
+
+    monkeypatch.setattr(fleet_client, "_hub_open", repeated_page)
+    with pytest.raises(fleet_client.FleetClientError, match="pagination cursor repeated"):
+        fleet_client.fetch_status()
+    assert calls == [None, "repeat-me"]

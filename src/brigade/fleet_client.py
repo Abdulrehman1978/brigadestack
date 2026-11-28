@@ -121,6 +121,7 @@ from .fleet_client_spool_entry import flush_spool as flush_spool
 from .fleet_client_spool_entry import spool_path as spool_path
 from .fleet_client_spool_lock import _spool_lock as _spool_lock
 from .fleet_client_spool_lock import _validate_spool_lock_timeout as _validate_spool_lock_timeout
+from .fleet_client_read_pages import fetch_hub_read_pages as _fetch_hub_read_pages
 
 from .fleet_claim_lifecycle import (
     CLAIM_FENCE_REFUSALS,
@@ -823,20 +824,25 @@ def report_external_event(
 
 
 def fetch_status(*, hub_url: str | None = None, include_all: bool = False) -> list[dict[str, Any]]:
-    """GET /status from the hub; raises FleetClientError when unreachable."""
+    """GET every /status page from the hub; raises FleetClientError on failure."""
     config = load_fleet_config()
     hub = hub_url or config["hub_url"]
     if not hub:
         raise FleetClientError("no fleet hub configured (~/.brigade/fleet.toml [fleet] hub_url)")
-    url = hub.rstrip("/") + ("/status?all=1" if include_all else "/status")
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {config['token']}"})
-    try:
-        with _hub_open(request, timeout=REPORT_TIMEOUT_SECONDS) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
-        raise FleetClientError(f"fleet hub status failed: {exc}") from exc
-    runs = payload.get("runs") if isinstance(payload, dict) else None
-    return list(runs) if isinstance(runs, list) else []
+    runs, _payload = _fetch_hub_read_pages(
+        hub=hub,
+        token=config["token"],
+        path="/status",
+        include_all=include_all,
+        collection="runs",
+        what="status",
+        open_hub=_hub_open,
+        request_factory=urllib.request.Request,
+        timeout=REPORT_TIMEOUT_SECONDS,
+        error_type=FleetClientError,
+        bounded_reader=_read_bounded_response,
+    )
+    return runs
 
 
 def fetch_run_preference(*, hub_url: str | None = None) -> dict[str, Any]:
@@ -1399,21 +1405,25 @@ def fetch_sessions(
     hub = hub_url or config["hub_url"]
     if not hub:
         raise FleetClientError("no fleet hub configured (~/.brigade/fleet.toml [fleet] hub_url)")
-    url = hub.rstrip("/") + ("/sessions?all=1" if include_all else "/sessions")
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {config['token']}"})
-    try:
-        with _hub_open(request, timeout=REPORT_TIMEOUT_SECONDS) as response:
-            limit = MAX_SESSION_HISTORY_RESPONSE_BYTES if include_all else MAX_ACTIVE_SESSIONS_RESPONSE_BYTES
-            raw = _read_bounded_response(response, limit=limit)
-            payload = json.loads(raw.decode("utf-8"))
-    except FleetClientError:
-        raise
-    except Exception as exc:
-        raise FleetClientError(f"fleet hub sessions failed: {type(exc).__name__}") from exc
-    sessions = payload.get("sessions") if isinstance(payload, dict) else None
+    limit = MAX_SESSION_HISTORY_RESPONSE_BYTES if include_all else MAX_ACTIVE_SESSIONS_RESPONSE_BYTES
+    sessions, payload = _fetch_hub_read_pages(
+        hub=hub,
+        token=config["token"],
+        path="/sessions",
+        include_all=include_all,
+        collection="sessions",
+        what="sessions",
+        open_hub=_hub_open,
+        request_factory=urllib.request.Request,
+        timeout=REPORT_TIMEOUT_SECONDS,
+        error_type=FleetClientError,
+        bounded_reader=_read_bounded_response,
+        response_limit=limit,
+        redact_error_detail=True,
+    )
     if extras is not None and isinstance(payload, dict):
         extras.update({k: payload[k] for k in ("nodes_unknown", "nodes_unknown_error") if k in payload})
-    return list(sessions) if isinstance(sessions, list) else []
+    return sessions
 
 
 def fetch_claims(*, hub_url: str | None = None, include_all: bool = False) -> list[dict[str, Any]]:
@@ -1422,15 +1432,20 @@ def fetch_claims(*, hub_url: str | None = None, include_all: bool = False) -> li
     hub = hub_url or config["hub_url"]
     if not hub:
         raise FleetClientError("no fleet hub configured (~/.brigade/fleet.toml [fleet] hub_url)")
-    url = hub.rstrip("/") + ("/claims?all=1" if include_all else "/claims")
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {config['token']}"})
-    try:
-        with _hub_open(request, timeout=REPORT_TIMEOUT_SECONDS) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
-        raise FleetClientError(f"fleet hub claims failed: {exc}") from exc
-    claims = payload.get("claims") if isinstance(payload, dict) else None
-    return list(claims) if isinstance(claims, list) else []
+    claims, _payload = _fetch_hub_read_pages(
+        hub=hub,
+        token=config["token"],
+        path="/claims",
+        include_all=include_all,
+        collection="claims",
+        what="claims",
+        open_hub=_hub_open,
+        request_factory=urllib.request.Request,
+        timeout=REPORT_TIMEOUT_SECONDS,
+        error_type=FleetClientError,
+        bounded_reader=_read_bounded_response,
+    )
+    return claims
 
 
 # --- per-node credentials (issue #1150): admin-token control plane ----------
