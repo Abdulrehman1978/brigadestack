@@ -1601,7 +1601,7 @@ def test_block_only_inserts_after_capturing_refs_with_confirmation(push_repo, ca
         (
             _CUSTOM_PREFIX + b"brigade work verify push-gate run\n",
             ["--confirm-insert"],
-            "Brigade gate invocation on line 4 is outside the marked block.",
+            "Brigade gate command is mentioned on line 4 outside the marked block.",
         ),
         (b"#!/bin/bash\n", ["--confirm-insert"], "needs one STDIN_REFS"),
         (_CUSTOM_PREFIX + b'STDIN_REFS="$(cat)"\n', ["--confirm-insert"], "needs one STDIN_REFS"),
@@ -1618,25 +1618,23 @@ def test_block_only_refuses_unsafe_hook_contents(push_repo, capsys, custom_hook,
 
 
 @pytest.mark.parametrize(
-    ("body", "line"),
+    ("body", "location"),
     [
-        (b"cat <<'END'\n" + _V1_BLOCK + b"END\nbrigade work verify push-gate run\n", 9),
+        (b"cat <<'END'\n" + _V1_BLOCK + b"END\nbrigade work verify push-gate run\n", "line 9"),
         (
             b"".join(b"# " + line for line in _V1_BLOCK.splitlines(keepends=True))
             + b"brigade work verify push-gate run\n",
-            7,
+            "lines 5, 7",
         ),
-        (_V1_BLOCK + b"\n'brigade' work \"verify\" 'push-gate' run\n", 8),
-        (b"brigade work verify push-gate run\n" + _V1_BLOCK, 4),
+        (_V1_BLOCK + b"\n'brigade' work \"verify\" 'push-gate' run\n", "line 8"),
+        (b"brigade work verify push-gate run\n" + _V1_BLOCK, "line 4"),
     ],
 )
-def test_block_only_refuses_gate_invocation_outside_markers(push_repo, capsys, custom_hook, body, line):
+def test_block_only_refuses_gate_mentions_outside_markers(push_repo, capsys, custom_hook, body, location):
     original = _CUSTOM_PREFIX + body
     custom_hook.write_bytes(original)
     assert _gate(push_repo, "install", "--block-only", "--confirm-insert") == 1
-    assert (
-        f"Brigade gate invocation on line {line} is outside the marked block. Move it inside the markers or remove it."
-    ) in capsys.readouterr().err
+    assert (f"Brigade gate command is mentioned on {location} outside the marked block.") in capsys.readouterr().err
     assert custom_hook.read_bytes() == original
     assert not list(custom_hook.parent.glob("pre-push.*.bak"))
 
@@ -1647,9 +1645,7 @@ def test_block_only_refuses_token_split_by_line_continuation(push_repo, capsys, 
     custom_hook.write_bytes(original)
     for options in ((), ("--dry-run",)):
         assert _gate(push_repo, "install", "--block-only", *options) == 1
-        assert (
-            "Brigade gate invocation on line 4 is outside the marked block. Move it inside the markers or remove it."
-        ) in capsys.readouterr().err
+        assert ("Brigade gate command is mentioned on line 4 outside the marked block.") in capsys.readouterr().err
         assert custom_hook.read_bytes() == original
         assert not list(custom_hook.parent.glob("pre-push.*.bak"))
 
@@ -1658,13 +1654,13 @@ def test_block_only_refuses_token_split_by_line_continuation(push_repo, capsys, 
 @pytest.mark.parametrize(
     ("body", "line"),
     [
-        (b"echo C:" + b"\\" * 2 + b"\n# note about push-gate\n", None),
+        (b"echo C:" + b"\\" * 2 + b"\n# note about push-gate\n", 3),
         (b"echo C:" + b"\\" * 2 + b"\nbrigade work verify push-gate run\n", 3),
         (b"echo " + b"\\" * 3 + b"\nbrigade work verify push-gate run\n", 2),
         (b"echo \\\n  # note about push-gate\n", 2),
         (b"echo \\\n  brigade work verify push-gate run\n", 2),
         (b"brigade work verify push-gate run \\\n  # note\n", 2),
-        (b"  # note about push-gate \\\nbrigade work verify push-gate run\n", 3),
+        (b"  # note about push-gate \\\nbrigade work verify push-gate run\n", 2),
     ],
     ids=[
         "even-backslashes-before-comment",
@@ -1679,16 +1675,10 @@ def test_block_only_refuses_token_split_by_line_continuation(push_repo, capsys, 
 def test_block_only_scans_shell_continuations(push_repo, capsys, custom_hook, newline, body, line):
     original = (b"#!/bin/bash\n" + body + _V1_BLOCK + _CUSTOM_SUFFIX).replace(b"\n", newline)
     custom_hook.write_bytes(original)
-    if line is None:
-        assert _gate(push_repo, "install", "--block-only") == 0
-        assert custom_hook.read_bytes() == original.replace(
-            _V1_BLOCK.replace(b"\n", newline), push_gate._snippet().replace(b"\n", newline)
-        )
-    else:
-        assert _gate(push_repo, "install", "--block-only") == 1
-        assert f"Brigade gate invocation on line {line} is outside the marked block." in capsys.readouterr().err
-        assert custom_hook.read_bytes() == original
-        assert not list(custom_hook.parent.glob("pre-push.*.bak"))
+    assert _gate(push_repo, "install", "--block-only") == 1
+    assert f"Brigade gate command is mentioned on line {line} outside the marked block." in capsys.readouterr().err
+    assert custom_hook.read_bytes() == original
+    assert not list(custom_hook.parent.glob("pre-push.*.bak"))
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
@@ -1698,7 +1688,7 @@ def test_block_only_reports_token_at_start_of_chain_containing_hash_line(push_re
     custom_hook.write_bytes(original)
     assert _gate(push_repo, "install", "--block-only") == 1
     error = capsys.readouterr().err
-    assert "Brigade gate invocation on line 4 is outside the marked block." in error
+    assert "Brigade gate command is mentioned on line 4 outside the marked block." in error
     assert custom_hook.read_bytes() == original
     assert not list(custom_hook.parent.glob("pre-push.*.bak"))
 
@@ -1710,7 +1700,19 @@ def test_block_only_reports_token_after_continued_quoted_text(push_repo, capsys,
     original = (_CUSTOM_PREFIX + body + _V1_BLOCK + _CUSTOM_SUFFIX).replace(b"\n", newline)
     custom_hook.write_bytes(original)
     assert _gate(push_repo, "install", "--block-only") == 1
-    assert "Brigade gate invocation on line 4 is outside the marked block." in capsys.readouterr().err
+    assert "Brigade gate command is mentioned on line 4 outside the marked block." in capsys.readouterr().err
+    assert custom_hook.read_bytes() == original
+    assert not list(custom_hook.parent.glob("pre-push.*.bak"))
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_block_only_reports_token_on_hash_initial_line_inside_quoted_text(push_repo, capsys, custom_hook, newline):
+    # The second physical line starts inside the quoted text and ends with a command.
+    body = b'echo "label\n# details" && brigade work verify push-gate run\n'
+    original = (_CUSTOM_PREFIX + body + _V1_BLOCK + _CUSTOM_SUFFIX).replace(b"\n", newline)
+    custom_hook.write_bytes(original)
+    assert _gate(push_repo, "install", "--block-only") == 1
+    assert "Brigade gate command is mentioned on line 5 outside the marked block." in capsys.readouterr().err
     assert custom_hook.read_bytes() == original
     assert not list(custom_hook.parent.glob("pre-push.*.bak"))
 
@@ -1737,15 +1739,17 @@ def test_status_and_plain_install_with_outside_token(push_repo, monkeypatch, cap
         "last push=none, last 7 days gate errors=0"
     )
 
+    assert _status(push_repo, capsys)["outside_gate_lines"] == []
+
     original = _CUSTOM_PREFIX + b"brigade work verify push-\\\ngate run\n" + _V1_BLOCK + _CUSTOM_SUFFIX
     hook.write_bytes(original)
     hook.chmod(0o755)
     assert _gate(push_repo, "status") == 0
-    assert "Brigade gate invocation on line 4 is outside the marked block." in capsys.readouterr().out
+    assert "Brigade gate command is mentioned on line 4 outside the marked block." in capsys.readouterr().out
 
     assert _gate(push_repo, "install") == 0
     output = capsys.readouterr()
-    assert "Brigade gate invocation on line 4 is outside the marked block." in output.out + output.err
+    assert "Brigade gate command is mentioned on line 4 outside the marked block." in output.out + output.err
     assert hook.read_bytes() == original
     assert not list(hook.parent.glob("pre-push.*.bak"))
 
@@ -1765,18 +1769,22 @@ def test_block_only_checks_indirect_gate_mentions(push_repo, capsys, custom_hook
 
     assert _gate(push_repo, "status") == 0
     summary = capsys.readouterr().out
-    assert ("outside the marked block" in summary) == (placement == "outside")
-
-    if placement == "outside":
+    if placement != "inside":
+        location = "lines 4, 8" if placement == "outside" else "line 4"
+        message = f"Brigade gate command is mentioned on {location} outside the marked block."
+        remedy = "Each mention must be moved inside the markers, removed, or reworded before the block can be replaced."
+        assert message in summary
+        assert remedy in summary
         for options in ((), ("--dry-run",)):
             assert _gate(push_repo, "install", "--block-only", *options) == 1
             error = capsys.readouterr().err
-            assert "lines 4, 8" in error
-            assert "Move them inside the markers or remove them." in error
+            assert message in error
+            assert remedy in error
             assert "Then run the command again." in error
             assert custom_hook.read_bytes() == original
             assert not list(custom_hook.parent.glob("pre-push.*.bak"))
     else:
+        assert "outside the marked block" not in summary
         assert _gate(push_repo, "install", "--block-only") == 0
         assert push_gate._snippet() in custom_hook.read_bytes()
 

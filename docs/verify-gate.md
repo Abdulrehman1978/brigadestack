@@ -323,12 +323,10 @@ configuration. It saves a timestamped backup beside the hook and prints a
 Bash command to restore it. If the hook has no block, pass
 `--confirm-insert` to insert it immediately after its single
 `STDIN_REFS="$(cat)"` line. An upgrade requires exactly one gate invocation
-inside the markers. Install and dry run refuse to change the hook if a
-line outside the block contains the `push-gate` token. An odd number of
-trailing backslashes continues a line. The scanner skips a line that starts
-with `#` after optional whitespace when that line starts a new logical line.
-The report names the first physical line of each match. Move or remove the
-calls before running the command again.
+inside the markers. Block-only install and dry run stop when the gate
+command is mentioned anywhere outside the marked block, including in a
+comment, and print the line numbers. An odd number of trailing backslashes
+continues a line, and the report gives the first physical line of each match.
 Status reports the block version, identifies a customised hook as
 unverified, and lists any lines with the token outside the block.
 
