@@ -999,6 +999,17 @@ def _skill_drift_line(ratchet: object) -> str:
     return line
 
 
+def _instruction_staleness_line(ratchet: dict[str, Any]) -> str:
+    from ... import instruction_staleness
+
+    result = instruction_staleness.report_payload(ratchet.get("instruction_staleness"))
+    if result is None:
+        return "instruction_staleness: no scheduled scan recorded yet"
+    line = "instruction_staleness: " + instruction_staleness.summary(result)
+    findings = instruction_staleness.finding_lines(result, limit=3)
+    return line + (" (" + "; ".join(findings) + ")" if findings else "")
+
+
 def _outcome_proposals_line(ratchet: object) -> str:
     """Return the one-line brief summary of inbox proposals filed by the last ratchet run."""
     report = ratchet if isinstance(ratchet, dict) else {}
@@ -1239,6 +1250,7 @@ def _render_brief_text(*, target: Path, limit: int, emit: Any) -> int:
         print(_outcome_ratchet_line(ratchet))
         print(_outcome_proposals_line(ratchet))
         print(_skill_drift_line(ratchet))
+        print(_instruction_staleness_line(ratchet))
     elif _brief_section_failed(payload, "outcome-ratchet"):
         print("outcome_ratchet: unavailable (section timed out or failed)")
 

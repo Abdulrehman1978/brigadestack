@@ -56,7 +56,7 @@ With the hooks and the schedule on, this happens with no operator command:
 
 1. **Verify is routed with automatic attribution.** In a hook-enabled Claude Code session, the hook denies a raw test command and supplies the Brigade replacement: `brigade work verify run --target . --command "<check>" --capture auto`. The receipt records the real exit code. `auto` writes one `session_observed` row for each skill the session read or invoked. When nothing resolves, it writes one `caller_typed` `brigade-work` row instead. If the session state already holds an artifact id from an earlier typed capture, the replacement uses that id. Neither kind of row can promote a skill. See [Attribution sources](#attribution-sources).
 2. **A manifest subject change gets the manifest verify.** When the working tree changes the exact `subject_path` of a tracked manifest, the same deny adds `brigade work verify run --manifest <manifest> --capture auto` beside the agent's own check. A match on `scope_globs` alone does not count. The Stop gate then holds closeout until a completed receipt from that manifest postdates the write. If the hook session wrote the subject itself and no other session did, that receipt can be a scoreable trial. See [Producer session for a manifest trial](#producer-session-for-a-manifest-trial).
-3. **The weekly ratchet runs.** The `weekly-outcome-ratchet` care entry fires Monday at 07:00 local time and runs two steps from its shipped runbook: `brigade outcome rank --target .`, then `brigade outcome reconcile --target . --report --proposals`. Both are dry runs. Reconcile evaluates every scored artifact (it reloads records, scorecards and status itself and reads nothing `rank` writes). A verified regression produces `regression_hold` on a candidate or `regression_rollback` on a promoted artifact, and bounded session-observed hurt vetoes an install or bump as `observed_regression_hold`. Reconcile writes the [ratchet report](#weekly-ratchet-report) and files a skills inbox proposal for a verified regression on a Brigade-bundled skill, at most one per skill text, so a later regression on unchanged text reports `existing` (see [Regression proposals](#regression-proposals)).
+3. **The weekly ratchet runs.** The `weekly-outcome-ratchet` care entry fires Monday at 07:00 local time and starts with two steps from its shipped runbook: `brigade outcome rank --target .`, then `brigade outcome reconcile --target . --report --proposals`. Both are dry runs. Reconcile evaluates every scored artifact (it reloads records, scorecards and status itself and reads nothing `rank` writes). A verified regression produces `regression_hold` on a candidate or `regression_rollback` on a promoted artifact, and bounded session-observed hurt vetoes an install or bump as `observed_regression_hold`. Reconcile writes the [ratchet report](#weekly-ratchet-report) and files a skills inbox proposal for a verified regression on a Brigade-bundled skill, at most one per skill text, so a later regression on unchanged text reports `existing` (see [Regression proposals](#regression-proposals)).
 4. **The report is shown.** `brigade work brief` prints an `outcome_ratchet:` line, the Center dashboard outcomes view shows a ratchet panel, and `brigade outcome ratchet --target .` prints the report. A report older than seven days is labeled stale on the dashboard.
 
 To check that the loop ran, run `brigade care status --target .` and look for a completed receipt on `weekly-outcome-ratchet`, then run `brigade outcome ratchet --target .` and read its `generated_at`.
@@ -391,6 +391,48 @@ Three surfaces read it, all read-only:
 - The Center dashboard outcomes view adds a panel below the ranking with the report age, mode, summary counts, ineligibility rate and the regression rows. A report older than seven days is labeled stale.
 
 The report file lives under the target workspace, so the scored agent can write it. Its trial counts are reported values and are never recomputed at read time. `brigade outcome ratchet` and the Center panel label them as coming from the report file, and show `not recorded` when a key is absent. `outcome rank` reads receipts directly and is not subject to this limit.
+
+## Weekly instruction staleness
+
+After installed skill drift, the weekly runbook runs
+`brigade outcome instruction-staleness --target . --report`. The scan checks for
+retired names in always-loaded instruction files and Markdown under rules,
+installed skills and memory cards. It also flags each always-loaded file whose
+size exceeds the configured byte budget. Its `instruction_staleness` report block
+records the scan time, roster source, skipped-file count, total findings, proposal
+counts and up to 20 finding rows. The work brief and Center Outcomes dashboard
+read that block. Reconcile preserves it until the next scan.
+
+An optional `[instruction_staleness]` table in `.brigade/memory-care.toml` overrides
+the defaults below. Paths are relative to the target unless absolute or prefixed
+with `~/`. A root array replaces that category's defaults. An empty array skips
+that category, and missing roots are skipped.
+
+| Key | Default |
+| --- | --- |
+| `byte_budget` | `20000` bytes per always-loaded file, a review threshold aligned with Brigade's default instruction budget. |
+| `home_root` | The current user's home for the user-level instruction chain and skill directories. |
+| `workspace_roots` | The target and the default OpenClaw workspace under `home_root`. Add other workspace roots or nested project directories here. |
+| `rules_roots` | `rules/` in each workspace root. |
+| `skill_roots` | The installed-skill directories in each workspace root and the supported user profiles' skill directories. |
+| `card_roots` | `memory/cards/` in each workspace root. |
+| `roster_file` | The authenticated fleet roster, with its validated cache fallback. An optional JSON file containing the roster's `retired_models` array supports offline workspaces. |
+
+When the roster is unavailable, the report says so and the tool-name and budget
+checks continue. The packaged [retired tools list](../src/brigade/templates/memory-care/retired-tools.json)
+holds the tool names. The scan matches model families and tool names
+case-insensitively at identifier boundaries. It reads up to 1 MiB of text per
+file and counts files it cannot read for name matching. An always-loaded file
+with a known size still receives a budget finding if it is too large to scan.
+
+Each finding creates a cleanup request with a behavioral contract in
+`brigade skills inbox`. The same path, finding kind and retired name reuse the
+same request on later weeks, including after acceptance or rejection. Use
+`brigade skills inbox show` to inspect the request. Inbox acceptance records a
+review decision for follow-up. The approved content change goes through the
+owner's normal review path. The scheduled step writes the report and inbox
+records only. Run the scan without `--report` to inspect findings without
+filing proposals.
 
 ## Regression proposals
 

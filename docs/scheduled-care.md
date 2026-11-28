@@ -485,14 +485,16 @@ On Linux, install writes `brigade-care-<hash>-weekly-outcome-ratchet.service` an
 
 ### What it runs
 
-The runbook has two steps, run in order in one approved run:
+The runbook executes these four steps in one approved run:
 
 ```bash
 brigade outcome rank --target .
 brigade outcome reconcile --target . --report --proposals
+brigade skills fleet drift --target . --report
+brigade outcome instruction-staleness --target . --report
 ```
 
-Both steps are dry runs. `reconcile` is dry-run by default and the runbook never passes `--apply`, so a scheduled run changes no skill status, no route policy and no skill file. It evaluates every scored artifact (it does not read `rank` output), writes the advisory report, and `--proposals` files a skills inbox review request for a verified regression on a Brigade-bundled skill, at most one per skill text (see [Outcome scoring](outcome-scoring.md#regression-proposals)). A proposal is a review request only.
+Rank and reconcile run in dry-run mode. `reconcile` is dry-run by default and the runbook never passes `--apply`, so a scheduled run changes no skill status, no route policy and no skill file. It evaluates every scored artifact (it does not read `rank` output), writes the advisory report, and `--proposals` files a skills inbox review request for a verified regression on a Brigade-bundled skill, at most one per skill text (see [Outcome scoring](outcome-scoring.md#regression-proposals)). A proposal is a review request only.
 
 `--apply` is routing only and stays a deliberate operator choice. It records promotion and demotion status and route policy. It never installs or rolls back a skill file, and it lists the `brigade skills install` or `brigade skills rollback` commands an operator would run (also counted as `pending_physical_actions` in the ratchet report and the session brief):
 
@@ -512,7 +514,7 @@ See [Outcome scoring](outcome-scoring.md#weekly-ratchet-report) for the fields.
 
 ### Installed skill drift check
 
-The same runbook ends with a third step, `skill-drift`, which runs `brigade skills fleet drift --target . --report`. It replaces the manual `brigade skills fleet status` run: nobody has to remember to look for stale installed copies. I put it in the weekly ratchet runbook and not in `daily-care-pass` because the ratchet already owns the report the brief and dashboard read, and a weekly cadence is enough for copies that only change on a Brigade upgrade. The step runs after `reconcile`, so its result is written into the report that `reconcile --report` just produced.
+The third step, `skill-drift`, which runs `brigade skills fleet drift --target . --report`. It replaces the manual `brigade skills fleet status` run: nobody has to remember to look for stale installed copies. I put it in the weekly ratchet runbook and not in `daily-care-pass` because the ratchet already owns the report the brief and dashboard read, and a weekly cadence is enough for copies that only change on a Brigade upgrade. The step runs after `reconcile`, so its result is written into the report that `reconcile --report` just produced.
 
 The step is read-only. It flags and lists copies and never writes one. It does not call `skills install`, `brigade init`, the skill placer, or anything that replaces, quarantines or deletes a file under a skill directory. The only file it writes is `ratchet-report.json`, and only with `--report`. Unattended refresh is deferred on purpose: a receipt under the workspace is a workspace-writable file, so it cannot prove who wrote it and cannot authorize replacing a skill directory. Refresh stays with `brigade init` and `brigade skills install`, run by an operator.
 
@@ -545,6 +547,20 @@ An existing install picks up the new step when `brigade care install` runs again
 
 ```json
 {"id": "skill-drift", "run": "brigade skills fleet drift --target . --report"}
+```
+
+### Instruction staleness check
+
+The final step scans for retired names in the instruction chain, rules, installed
+skills and memory cards. It flags always-loaded files over the byte budget and
+files one inbox cleanup request for each finding. The findings appear in the
+ratchet report, work brief and Center Outcomes dashboard. See the
+[scan scope and configuration](outcome-scoring.md#weekly-instruction-staleness).
+
+For a customized weekly runbook, add this step after `skill-drift`:
+
+```json
+{"id": "instruction-staleness", "run": "brigade outcome instruction-staleness --target . --report"}
 ```
 
 ### How to check it ran

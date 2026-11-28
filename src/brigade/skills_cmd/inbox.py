@@ -410,6 +410,37 @@ def proposal_for_dedupe_key(target: Path, dedupe_key: str) -> dict[str, Any] | N
         return None
 
 
+_CLEANUP_KIND = "instruction-cleanup"
+
+
+def file_cleanup_request(*, target: Path, dedupe_key: str, contract: dict[str, Any]) -> tuple[str, bool]:
+    """File an evidence-only cleanup request in the existing review inbox."""
+    _validate_contract(contract)
+    with skill_mutation(target), _registry_mod._held_state_root(target) as anchor:
+        _registry_mod._require_plain_state_dirs(anchor, "skills", "inbox")
+        prior = _find_proposal_by_dedupe_key(anchor, dedupe_key)
+        if prior is not None:
+            return str(prior["proposal_id"]), False
+        created = _now()
+        stamp = created[:19].replace(":", "").replace("-", "").lower()
+        proposal_id = f"{stamp}-{_CLEANUP_KIND}-{uuid.uuid4().hex[:8]}"
+        proposal = {
+            "proposal_id": proposal_id,
+            "kind": _CLEANUP_KIND,
+            "status": "pending",
+            "summary": contract["addressed_failure"],
+            "created_at": created,
+            "dedupe_key": dedupe_key,
+            "behavioral_contract": contract,
+            "contract_identity": canonical_json_digest(contract),
+            "contract_status": "complete",
+        }
+        _registry_mod._write_state_file(
+            anchor, "skills", "inbox", proposal_id, "proposal.json", data=_registry_mod._json_bytes(proposal)
+        )
+        return proposal_id, True
+
+
 def _report_proposal(proposal: dict[str, Any], *, json_output: bool, valid: bool = True, deduped: bool = False) -> int:
     if json_output:
         # ``deduped`` marks an existing proposal returned instead of a new filing; it is never stored.
@@ -430,7 +461,9 @@ def inbox_list(*, target: Path, json_output: bool = False) -> int:
         return 0
     print(f"skill inbox: {target}")
     for proposal in proposals:
-        print(f"- {proposal.get('proposal_id')} [{proposal.get('status')}] {proposal.get('skill_id')}")
+        print(
+            f"- {proposal.get('proposal_id')} [{proposal.get('status')}] {proposal.get('skill_id') or proposal.get('kind')}"
+        )
     if not proposals:
         print("no skill proposals")
     return 0
@@ -446,9 +479,13 @@ def inbox_show(*, target: Path, proposal_id: str, json_output: bool = False) -> 
         print(json.dumps(proposal, indent=2, sort_keys=True))
         return 0
     print(f"skill proposal: {proposal.get('proposal_id')}")
-    print(f"skill_id: {proposal.get('skill_id')}")
+    if proposal.get("kind") == _CLEANUP_KIND:
+        print(f"kind: {_CLEANUP_KIND}")
+    else:
+        print(f"skill_id: {proposal.get('skill_id')}")
     print(f"status: {proposal.get('status')}")
-    print(f"fingerprint: {proposal.get('fingerprint')}")
+    if proposal.get("kind") != _CLEANUP_KIND:
+        print(f"fingerprint: {proposal.get('fingerprint')}")
     if proposal.get("requires_revision"):
         print("requires_revision: yes (staged text is the unrevised skill; file a revised candidate)")
     print("behavioral_contract: " + json.dumps(proposal.get("behavioral_contract") or "incomplete", sort_keys=True))
@@ -461,6 +498,13 @@ def inbox_diff(*, target: Path, proposal_id: str, json_output: bool = False) -> 
     if name is None or proposal is None:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    if proposal.get("kind") == _CLEANUP_KIND:
+        if json_output:
+            print(json.dumps({**proposal, "diff": []}, indent=2, sort_keys=True))
+        else:
+            print("behavioral_contract: " + json.dumps(proposal.get("behavioral_contract"), sort_keys=True))
+            print("No patch is attached to this cleanup request.")
+        return 0
     skill_id = _registry_mod._slug(str(proposal.get("skill_id") or name))
     proposed_display = _registry_mod._inbox_root(target) / name / "skill" / "SKILL.md"
     existing_display = _registry_mod._skill_path(target, skill_id) / "SKILL.md"
@@ -521,6 +565,8 @@ def inbox_accept(*, target: Path, proposal_id: str, force: bool = False, json_ou
                 print(f"error: skill proposal is not pending: {current.get('status')}", file=sys.stderr)
                 return 2
             proposal = current
+            if proposal.get("kind") == _CLEANUP_KIND:
+                return _accept_cleanup_request(state_anchor, name, proposal, json_output=json_output)
             # The proposal's skill tree is read back through the anchor and
             # staged from those collected bytes; a symlinked proposal
             # component can never redirect the import outside the held state
@@ -613,6 +659,26 @@ def inbox_accept(*, target: Path, proposal_id: str, force: bool = False, json_ou
     print("status: accepted")
     print(f"skill_id: {proposal.get('skill_id')}")
     return rc
+
+
+def _accept_cleanup_request(anchor: Any, name: str, proposal: dict[str, Any], *, json_output: bool) -> int:
+    try:
+        contract = _validate_contract(proposal.get("behavioral_contract"))
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if proposal.get("contract_identity") != canonical_json_digest(contract):
+        print("error: behavioral_contract changed; review a new proposal", file=sys.stderr)
+        return 2
+    proposal.update(status="accepted", accepted_at=_now())
+    _registry_mod._write_state_file(
+        anchor, "skills", "inbox", name, "proposal.json", data=_registry_mod._json_bytes(proposal)
+    )
+    if json_output:
+        print(json.dumps(proposal, indent=2, sort_keys=True))
+    else:
+        print(f"instruction cleanup proposal {name} accepted for follow-up")
+    return 0
 
 
 @skill_command

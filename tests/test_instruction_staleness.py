@@ -1,0 +1,149 @@
+"""Scheduled detection of stale instructions and review of its findings."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from brigade import care_cmd, outcome_ratchet_report, runbook_cmd
+from brigade.center_cmd.dashboard.views import outcome_rank
+from brigade.skills_cmd import inbox
+from brigade.work_cmd.session import briefing
+from tests._home import set_home
+
+
+def _write(root, name, contents):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents, encoding="utf-8")
+    return path
+
+
+def _seed(tmp_path, monkeypatch):
+    target = tmp_path / "workspace"
+    home = tmp_path / "home"
+    home.mkdir()
+    set_home(monkeypatch, home)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("BRIGADE_EXTRAS", "1")
+    _write(
+        target,
+        "roster.json",
+        json.dumps({"retired_models": [{"provider": "example", "family": "example-v1", "match_kind": "family"}]}),
+    )
+    _write(
+        target,
+        ".brigade/memory-care.toml",
+        """
+[instruction_staleness]
+byte_budget = 60
+roster_file = "roster.json"
+rules_roots = ["rules", "missing"]
+""",
+    )
+    return target, home
+
+
+def test_scanner_finds_names_and_budgets_only_the_instruction_chain(tmp_path, monkeypatch):
+    from brigade import instruction_staleness
+
+    target, home = _seed(tmp_path, monkeypatch)
+    _write(home, ".openclaw/workspace/SOUL.md", "x" * 61)
+    _write(target, "AGENTS.md", "Use example/example-v1-dated. Ignore example-v10.")
+    _write(target, ".claude/skills/sample/SKILL.md", "Use GraphTrail.")
+    _write(target, ".pi/skills/sample/SKILL.md", "Use example-v1.")
+    _write(target, "rules/current.md", "GraphTrailX " + "x" * 100)
+    _write(target, "memory/cards/old.md", "Use example-v1.")
+    _write(target, "memory/cards/current.md", "Use example-v10.")
+
+    report = instruction_staleness.scan(target)
+    assert report["roster"] == "file"
+    assert report["skipped_files"] == 0
+    assert {(row["path"], row["kind"], row["detail"]) for row in report["findings"]} == {
+        ("~/.openclaw/workspace/SOUL.md", "over-budget", "61 / 60 bytes"),
+        ("AGENTS.md", "retired-model", "example-v1"),
+        (".claude/skills/sample/SKILL.md", "retired-tool", "graphtrail"),
+        (".pi/skills/sample/SKILL.md", "retired-model", "example-v1"),
+        ("memory/cards/old.md", "retired-model", "example-v1"),
+    }
+
+
+def test_configured_roots_and_unavailable_roster(tmp_path, monkeypatch):
+    from brigade import instruction_staleness
+
+    target, _home = _seed(tmp_path, monkeypatch)
+    work = tmp_path / "other-workspace"
+    _write(work, "CLAUDE.md", "x" * 61)
+    _write(target, "home/AGENTS.md", "x" * 61)
+    _write(target, "AGENTS.md", "x" * 61)
+    _write(target, "policies/current.md", "Use fleet keys.")
+    _write(target, "local-skills/sample/SKILL.md", "Use fleet keys.")
+    _write(target, "cards/sample.md", "Use fleet keys.")
+    config = target / ".brigade/memory-care.toml"
+    config.write_text(
+        f"""
+[instruction_staleness]
+byte_budget = 60
+home_root = "home"
+workspace_roots = [{json.dumps(str(work))}]
+rules_roots = ["policies"]
+skill_roots = ["local-skills"]
+card_roots = ["cards"]
+roster_file = "missing.json"
+""",
+        encoding="utf-8",
+    )
+    result = instruction_staleness.scan(target)
+    assert result["roster"] == "unavailable"
+    assert result["skipped_files"] == 0
+    assert {row["path"] for row in result["findings"]} == {
+        "<root-1>/CLAUDE.md",
+        "home/AGENTS.md",
+        "policies/current.md",
+        "local-skills/sample/SKILL.md",
+        "cards/sample.md",
+    }
+    assert instruction_staleness.report_payload(result) == result
+    assert not (target / ".brigade/skills").exists()
+
+
+def test_weekly_run_files_deduped_review_requests_and_surfaces_findings(tmp_path, monkeypatch, capsys):
+    target, _home = _seed(tmp_path, monkeypatch)
+    scanned = [
+        _write(target, "AGENTS.md", "Use example-v1."),
+        _write(target, "CLAUDE.md", "x" * 61),
+    ]
+    original = {path: path.read_bytes() for path in scanned}
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+    assert care_cmd._ensure_memory_care_runbooks(target) == 0
+    runbook = target / ".brigade/memory-care/runbooks/weekly-outcome-ratchet.json"
+
+    assert runbook_cmd.run(target=target, runbook=runbook, approved=True) == 0
+    report = outcome_ratchet_report.load_report(target)
+    result = report["instruction_staleness"]
+    assert result["counts"] == {"filed": 2, "existing": 0, "failed": 0}
+    assert report["summary"]["decisions"] == 0
+    assert {row["kind"] for row in result["findings"]} == {"retired-model", "over-budget"}
+    proposal_ids = {row["proposal_id"] for row in result["findings"]}
+    capsys.readouterr()
+    assert inbox.inbox_list(target=target, json_output=True) == 0
+    proposals = json.loads(capsys.readouterr().out)["proposals"]
+    assert {row["proposal_id"] for row in proposals} == proposal_ids
+    assert all(row["behavioral_contract"]["expected_observable_behavior"] for row in proposals)
+    assert all(row["status"] == "pending" for row in proposals)
+
+    brief = outcome_ratchet_report.brief_payload(report)
+    assert "AGENTS.md" in briefing._instruction_staleness_line(brief)
+    assert "retired-model" in briefing._instruction_staleness_line(brief)
+    panel = outcome_rank._ratchet_panel(report)
+    assert "Instruction staleness" in panel and "AGENTS.md" in panel and "61 / 60 bytes" in panel
+
+    accepted, rejected = sorted(proposal_ids)
+    assert inbox.inbox_accept(target=target, proposal_id=accepted) == 0
+    assert inbox.inbox_reject(target=target, proposal_id=rejected, reason="Test decision") == 0
+    assert runbook_cmd.run(target=target, runbook=runbook, approved=True) == 0
+    result = outcome_ratchet_report.load_report(target)["instruction_staleness"]
+    assert result["counts"] == {"filed": 0, "existing": 2, "failed": 0}
+    assert {row["proposal_id"] for row in result["findings"]} == proposal_ids
+    assert not (target / ".brigade/skills/registry").exists()
+    assert {path: path.read_bytes() for path in scanned} == original
