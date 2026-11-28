@@ -1,0 +1,1 @@
+- Add exact-task work dispatch so programmatic callers can launch one complete task ID without reconciling unrelated saved sessions.

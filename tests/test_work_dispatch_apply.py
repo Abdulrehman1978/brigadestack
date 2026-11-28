@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from brigade import cli, localio, runguard, work_cmd
+from brigade.work_cmd.dispatch import dispatch
 from tests._posix import requires_process_groups
 from tests.test_work_dispatch import _tasks, dispatch_target, requires_dispatch_apply  # noqa: F401
 from tests.work_cmd_test_helpers import _init_git_repo
@@ -91,6 +92,60 @@ def _intents(target):
         json.loads(path.read_text())
         for path in sorted((target / ".brigade/dispatch").glob("dispatch-*/intents/*.json"))
     ]
+
+
+@requires_dispatch_apply
+def test_exact_apply_launches_only_selected_task_without_touching_unrelated_session(apply_target, capsys):
+    tasks = _tasks(apply_target, [["other.txt"], ["base.txt"]])
+    work_cmd._write_task_ledger(apply_target, {"version": 2, "tasks": tasks, "edges": []})
+    unrelated = apply_target / ".brigade" / "dispatch" / "dispatch-unrelated"
+    (unrelated / "intents").mkdir(parents=True)
+    localio.write_json(
+        unrelated / "session.json",
+        {"created_at": "2026-01-01T00:00:00+00:00", "dispatch_id": "dispatch-unrelated"},
+    )
+    localio.write_json(
+        unrelated / "intents" / "prior.json",
+        {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "intent_id": "prior",
+            "task_id": "task-0",
+            "state": "unknown",
+        },
+    )
+    before = {path.relative_to(unrelated): path.read_bytes() for path in unrelated.rglob("*") if path.is_file()}
+
+    assert (
+        dispatch(
+            target=apply_target,
+            worker="coder",
+            json_output=True,
+            only_tasks=["task-1"],
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert [row["task_id"] for row in _intents(apply_target) if row["intent_id"] != "prior"] == ["task-1"]
+    assert {path.relative_to(unrelated): path.read_bytes() for path in unrelated.rglob("*") if path.is_file()} == before
+
+
+@requires_dispatch_apply
+def test_exact_apply_refuses_unknown_prior_for_selected_task_without_new_intent(apply_target, capsys):
+    prior = apply_target / ".brigade" / "dispatch" / "dispatch-prior" / "intents" / "prior.json"
+    prior.parent.mkdir(parents=True)
+    localio.write_json(
+        prior,
+        {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "intent_id": "prior",
+            "task_id": "task-0",
+            "state": "unknown",
+        },
+    )
+
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"]) == 2
+    assert "unresolved prior dispatch" in capsys.readouterr().err
+    assert _intents(apply_target) == [localio.read_json_dict(prior)]
 
 
 @requires_dispatch_apply
