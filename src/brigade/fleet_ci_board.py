@@ -236,6 +236,7 @@ def validate_snapshot(raw: Any) -> dict[str, Any]:
 
 
 def normalize_local_gate(raw: Any, *, node_id: str, now: str) -> dict[str, Any]:
+    # TODO(#1878): Verify node receipt signatures before accepting signed evidence.
     fields = {"repo", "run_id", "head_sha", "receipt_digest", "command_digest", "result", "scoreable"}
     if not isinstance(raw, dict) or set(raw) != fields:
         raise ValueError("invalid local gate receipt")
@@ -399,10 +400,12 @@ def store(conn: sqlite3.Connection, raw: Any, *, now: str | None = None, node_id
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 gate_values,
             )
+            # Trim the UTC suffix so whole seconds sort before their fractional parts.
             conn.execute(
-                "DELETE FROM ci_local_gates WHERE repo=? AND rowid NOT IN "
-                "(SELECT rowid FROM ci_local_gates WHERE repo=? ORDER BY observed_at DESC, run_id DESC LIMIT ?)",
-                (row["repo"], row["repo"], LOCAL_GATE_LIMIT),
+                "DELETE FROM ci_local_gates WHERE repo=? AND node_id=? AND rowid NOT IN "
+                "(SELECT rowid FROM ci_local_gates WHERE repo=? AND node_id=? "
+                "ORDER BY rtrim(observed_at, 'Z') DESC, rowid DESC LIMIT ?)",
+                (*gate_values[:2], *gate_values[:2], LOCAL_GATE_LIMIT),
             )
         for row in events:
             conn.execute("INSERT OR IGNORE INTO ci_repo_state(repo) VALUES (?)", (row["repo"],))
@@ -878,34 +881,36 @@ def load_view(conn: sqlite3.Connection, *, operator: bool = False, now: str | No
                 last_event_received=last_event,
                 last_reconciled=last_reconciled,
                 refresh_requested=refresh,
-                local_gate=_local_gate_view(conn, repo, head, head_fresh=head_fact["freshness"] == "fresh", now=now),
+                local_gates=_local_gate_claims(conn, repo, head, head_fresh=head_fact["freshness"] == "fresh", now=now),
             )
         )
     return {"repositories": rows, "as_of": now}
 
 
-def _local_gate_view(
+def _local_gate_claims(
     conn: sqlite3.Connection, repo: str, head: str | None, *, head_fresh: bool, now: str
-) -> dict[str, Any] | None:
-    row = conn.execute(
-        "SELECT run_id, head_sha, receipt_digest, command_digest, result, scoreable, observed_at "
-        "FROM ci_local_gates WHERE repo=? ORDER BY observed_at DESC, run_id DESC LIMIT 1",
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT node_id, run_id, head_sha, receipt_digest, command_digest, result, observed_at FROM ("
+        "SELECT *, row_number() OVER (PARTITION BY node_id ORDER BY rtrim(observed_at, 'Z') DESC, rowid DESC) AS rank "
+        "FROM ci_local_gates WHERE repo=?) WHERE rank=1 ORDER BY node_id",
         (repo,),
-    ).fetchone()
-    if row is None:
-        return None
-    return fact(
-        source="node-local-verify",
-        observed_at=row[6],
-        now=now,
-        run_id=row[0],
-        head_sha=row[1],
-        receipt_digest=row[2],
-        command_digest=row[3],
-        result=row[4],
-        scoreable=bool(row[5]),
-        current=head_fresh and head is not None and row[1] == head,
     )
+    return [
+        fact(
+            source="node-claim",
+            observed_at=observed_at,
+            now=now,
+            node_id=node_id,
+            run_id=run_id,
+            head_sha=head_sha,
+            receipt_digest=receipt_digest,
+            command_digest=command_digest,
+            result=result,
+            current=head_fresh and head_sha == head,
+        )
+        for node_id, run_id, head_sha, receipt_digest, command_digest, result, observed_at in rows
+    ]
 
 
 def request_refresh(conn: sqlite3.Connection, repo: str, *, now: str | None = None) -> None:

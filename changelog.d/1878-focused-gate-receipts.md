@@ -1,1 +1,1 @@
-- Add node-token publication and a separate, exact-head local focused-gate result on the Fleet CI board.
+- Add node-token publication and show the latest local focused-gate claim from each node on the Fleet CI board.

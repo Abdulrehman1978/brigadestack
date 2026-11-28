@@ -37,20 +37,15 @@ def provenance(fact: dict[str, Any]) -> str:
     )
 
 
-def local_gate(gate: dict[str, Any] | None) -> str:
-    if gate is None:
-        return '<section class="ci-fact ci-local"><h3 class="ci-label">Local focused gate</h3><span class="ci-value">No node receipt observed.</span></section>'
-    status = "current head" if gate["current"] else "stale head · not current coverage"
-    scoreability = "scoreable" if gate["scoreable"] else "non-scoreable"
+def local_gate_claim(gate: dict[str, Any]) -> str:
+    status = "current head" if gate["current"] else "head not confirmed current"
     return (
-        '<section class="ci-fact ci-local"><h3 class="ci-label">Local focused gate</h3>'
-        f'<strong class="ci-value">Local gate: {esc(gate["result"])} at SHA</strong>'
-        f'<code class="ci-sha">{esc(gate["head_sha"])}</code>'
-        f'<span class="ci-chip">{esc(status)}</span> <span class="ci-chip">{esc(scoreability)}</span>'
+        "<div>"
+        f'<strong class="ci-value">Local gate: {esc(gate["result"])} at '
+        f'<code class="ci-sha">{esc(gate["head_sha"])}</code> claimed by {esc(gate["node_id"])}</strong>'
+        f'<span class="ci-chip">{esc(status)}</span>'
         f'<p class="ci-meta">Command digest: <code class="ci-sha">{esc(gate["command_digest"])}</code><br>'
-        f'Receipt digest: <code class="ci-sha">{esc(gate["receipt_digest"])}</code></p>'
-        + provenance(gate)
-        + "</section>"
+        f'Receipt digest: <code class="ci-sha">{esc(gate["receipt_digest"])}</code></p>' + provenance(gate) + "</div>"
     )
 
 
@@ -87,9 +82,12 @@ def render(view: dict[str, Any], *, nonce: str) -> str:
             )
         else:
             body.append('<span class="ci-value">unknown</span><p class="ci-meta">Latest workflow identity unknown.</p>')
-        body.append("</section>")
-        body.append(local_gate(repo.get("local_gate")))
-        body.append("</div>")
+        body.append('</section><section class="ci-fact ci-local"><h3 class="ci-label">Local focused gate claims</h3>')
+        if repo["local_gates"]:
+            body.extend(local_gate_claim(gate) for gate in repo["local_gates"])
+        else:
+            body.append('<span class="ci-value">No node claims observed.</span>')
+        body.append("</section></div>")
         history = [
             r
             for r in repo["runs"]

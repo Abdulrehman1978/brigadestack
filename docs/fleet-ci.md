@@ -1,6 +1,6 @@
 # Fleet CI and local focused gates
 
-The Hub CI board keeps GitHub required checks and node-local verification in
+The Hub CI board keeps GitHub required checks and node-local gate claims in
 separate fields. GitHub remains authoritative for required checks and merge
 readiness. A local receipt never changes a GitHub check result.
 
@@ -23,8 +23,11 @@ node token. It sends no command text, logs, or receipt body. Publication is
 an explicit CLI action after verification. It does not run from a Git push
 hook and starts no scheduler or daemon.
 
-On `/deck/ci`, the local focused-gate result appears in its own column beside
-the GitHub facts. The entry names its SHA and is marked stale when that SHA is
-not the fresh observed default-branch head. A stale receipt is never current
-coverage. Receipts produced with `--command` remain non-scoreable under the
-existing verification eligibility rules.
+The Hub authenticates the posting node through its enrollment token and stores
+the receipt fields as that node's claim. The Hub cannot verify the receipt
+contents. Hub verification of signed receipts is a follow-up tracked in #1878.
+
+`/deck/ci` and `GET /ci` show the latest claim from each node for each
+repository, with the node ID and claimed SHA. The current-head indicator
+reflects a match with the fresh observed default-branch SHA. These claims
+provide no verified coverage, and neither view displays scoreability.
