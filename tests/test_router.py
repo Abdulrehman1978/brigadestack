@@ -374,6 +374,28 @@ def test_route_brief_payload_shape() -> None:
     assert isinstance(payload["waves"], list)
 
 
+def test_risk_band_is_independent_of_route_size() -> None:
+    small_risky = route_brief("adjust helper", changed_paths=["src/crypto/key.py"])
+    large_safe = route_brief("implement a new export module", template="vertical-slice")
+
+    assert small_risky.size == "S"
+    assert small_risky.risk_band == "critical"
+    assert small_risky.risk_signals == ("path:credentials-or-crypto",)
+    assert large_safe.size == "M"
+    assert large_safe.risk_band == "routine"
+    assert large_safe.risk_signals == ()
+
+
+def test_risk_band_records_raised_path_class_without_changing_route() -> None:
+    plain = route_brief("adjust helper")
+    raised = route_brief("adjust helper", changed_paths=["src/client/timeouts.py"])
+
+    assert raised.risk_band == "raised"
+    assert raised.risk_signals == ("path:timeouts-or-rate-limits",)
+    assert raised.route == plain.route
+    assert raised.held == plain.held
+
+
 def test_uncovered_stages_reports_missing() -> None:
     class FakeAssignment:
         def __init__(self, covers):

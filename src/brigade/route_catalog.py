@@ -251,9 +251,44 @@ _AUTH_SEGMENTS = {
 }
 _PATH_SPLIT = re.compile(r"[/\\._\-]")
 
+# Risk is deliberately separate from route size. These classes are telemetry
+# only during the shadow rollout: they must not add a stage, hold, or approval.
+_CRITICAL_RISK_SEGMENTS = _AUTH_SEGMENTS | {
+    "credential",
+    "crypto",
+    "cryptography",
+    "encryption",
+    "decrypt",
+    "encrypt",
+}
+_RAISED_RISK_SEGMENTS = {"timeout", "timeouts", "ratelimit", "ratelimits"}
+_CRITICAL_RISK_PATTERN = re.compile(
+    r"\b(cryptography|crypto(graphic)?|encrypt(ion|ed|ing)?|decrypt(ed|ing)?|private key|signing key)\b"
+)
+_RAISED_RISK_PATTERN = re.compile(r"\b(timeouts?|rate[ -]?limits?|ratelimits?|throttl(e|ing))\b")
+
 
 def _path_segments(raw: str) -> set[str]:
     return {segment for segment in _PATH_SPLIT.split(raw.lower()) if segment}
+
+
+def derive_risk(signals, task: str, changed_paths=()) -> tuple[str, tuple[str, ...]]:
+    """Return the shadow risk band and the stable evidence that selected it."""
+    signal_set = set(signals)
+    critical = [signal for signal in ("auth-surface", "migration", "destructive-op") if signal in signal_set]
+    raised: list[str] = []
+    segments = set().union(*(_path_segments(path) for path in changed_paths)) if changed_paths else set()
+    if segments & _CRITICAL_RISK_SEGMENTS or _CRITICAL_RISK_PATTERN.search(task.lower()):
+        critical.append("path:credentials-or-crypto")
+    path_text = " ".join(str(path).lower() for path in changed_paths)
+    if (
+        segments & _RAISED_RISK_SEGMENTS
+        or _RAISED_RISK_PATTERN.search(task.lower())
+        or _RAISED_RISK_PATTERN.search(path_text)
+    ):
+        raised.append("path:timeouts-or-rate-limits")
+    evidence = tuple(dict.fromkeys(critical or raised))
+    return ("critical", evidence) if critical else (("raised", evidence) if raised else ("routine", ()))
 
 
 # Templates whose changes carry logic and therefore need tests written first.
@@ -414,6 +449,8 @@ class RouteBrief:
     waves: tuple[tuple[str, ...], ...] = ()
     held: dict = field(default_factory=dict)
     size: str = "empty"
+    risk_band: str = "routine"
+    risk_signals: tuple[str, ...] = ()
     triggered_by: dict = field(default_factory=dict)
     dependencies: dict[str, tuple[str, ...]] = field(default_factory=dict)
     confidence: str = ROUTE_DECISION_CONFIDENCE
@@ -432,6 +469,8 @@ class RouteBrief:
             "waves": [list(w) for w in self.waves],
             "held": dict(self.held),
             "size": self.size,
+            "risk_band": self.risk_band,
+            "risk_signals": list(self.risk_signals),
             "triggered_by": dict(self.triggered_by),
             "dependencies": {k: list(v) for k, v in self.dependencies.items()},
             "confidence": self.confidence,
@@ -455,9 +494,13 @@ def route_brief(
     granted = tuple(a for a in approvals if a in APPROVAL_SIGNALS)
     live = list(signals) + list(granted)
     result = router.compute_route(catalog, live, available=["task"])
+    risk_band, risk_signals = derive_risk(signals, task, changed_paths)
     stages = catalog["stages"]
     lines = [ROUTE_HEADING]
-    lines.append(f"Signals: {', '.join(signals)}. Route size: {result['size']}.")
+    risk_reason = ", ".join(risk_signals) if risk_signals else "none"
+    lines.append(
+        f"Signals: {', '.join(signals)}. Route size: {result['size']}. Risk band (shadow): {risk_band} ({risk_reason})."
+    )
     lines.append("Required stages, in dependency order (same wave = may run in parallel):")
     for index, wave in enumerate(result["waves"], start=1):
         for name in wave:
@@ -485,6 +528,8 @@ def route_brief(
         waves=tuple(tuple(w) for w in result["waves"]),
         held=result["held"],
         size=result["size"],
+        risk_band=risk_band,
+        risk_signals=risk_signals,
         triggered_by=result["triggered_by"],
         dependencies={name: tuple(sorted(preds)) for name, preds in deps.items()},
     )

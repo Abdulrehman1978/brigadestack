@@ -52,6 +52,8 @@ def test_route_decision_payload_reads_route_from_run_json():
             "size": "S",
             "confidence": ROUTE_DECISION_CONFIDENCE,
             "template_version": ROUTE_TEMPLATE_VERSION,
+            "risk_band": "critical",
+            "risk_signals": ["auth-surface"],
         }
     }
     payload = route_decision_payload(run_receipt, _roster())
@@ -60,6 +62,8 @@ def test_route_decision_payload_reads_route_from_run_json():
         "chosen_route": ["implement", "correctness-review", "verify"],
         "confidence": ROUTE_DECISION_CONFIDENCE,
         "template_version": ROUTE_TEMPLATE_VERSION,
+        "risk_band": "critical",
+        "risk_signals": ["auth-surface"],
         "admissible_seats": ["coder", "researcher", "reviewer"],
     }
 
@@ -69,6 +73,8 @@ def test_route_decision_payload_no_route_nulls_route_fields():
     assert payload["chosen_route"] is None
     assert payload["confidence"] is None
     assert payload["template_version"] is None
+    assert payload["risk_band"] is None
+    assert payload["risk_signals"] is None
     assert payload["admissible_seats"] == ["coder", "researcher", "reviewer"]
 
 
@@ -109,7 +115,15 @@ def test_write_route_decision_preserves_field_order(tmp_path):
     )
     write_route_decision(output_dir, _roster())
     text = (output_dir / "route-decision.json").read_text()
-    keys = ["schema_version", "chosen_route", "confidence", "template_version", "admissible_seats"]
+    keys = [
+        "schema_version",
+        "chosen_route",
+        "confidence",
+        "template_version",
+        "risk_band",
+        "risk_signals",
+        "admissible_seats",
+    ]
     positions = [text.index(f'"{key}"') for key in keys]
     assert positions == sorted(positions)
 
@@ -172,6 +186,10 @@ def test_run_cli_writes_route_decision_for_routed_run(tmp_path, monkeypatch):
     assert decision["template_version"] == ROUTE_TEMPLATE_VERSION
     assert run_meta["route"]["confidence"] == ROUTE_DECISION_CONFIDENCE
     assert run_meta["route"]["template_version"] == ROUTE_TEMPLATE_VERSION
+    assert run_meta["route"]["risk_band"] == "routine"
+    assert run_meta["route"]["risk_signals"] == []
+    assert decision["risk_band"] == "routine"
+    assert decision["risk_signals"] == []
     assert decision["admissible_seats"] == ["coder", "reviewer"]  # roster.toml has no endpoint seat
 
 
