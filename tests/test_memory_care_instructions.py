@@ -7,9 +7,11 @@ from tests.memory_read_fixtures import windows_scheduler as windows_scheduler
 import json
 import os
 from datetime import date
+from pathlib import Path
 
 import pytest
 
+from brigade import instruction_moved_cards
 from brigade import memory_care_tend
 from brigade.instruction_inventory import FileOverride, InstructionsConfig, discover, find
 from brigade.instruction_trim import MAX_MOVED_CARDS_PER_FILE
@@ -136,6 +138,30 @@ def test_moved_card_cap_is_reported_with_a_fixed_reason(tmp_path):
     assert rows["USER.md"]["moved_cards"] == MAX_MOVED_CARDS_PER_FILE
     assert rows["USER.md"]["move_reason"] == "moved_card_cap_reached"
     assert f'instruction_budget: move-stopped path="USER.md" reason=moved_card_cap_reached {NEXT}' in payload["alerts"]
+
+
+def test_apply_scans_moved_card_folder_once_for_multiple_append_files(tmp_path, monkeypatch):
+    ws, home, env = field_workspace(tmp_path)
+    sized(ws / "TOOLS.md", 2048, head="# Tools\n")
+    cards = ws / "memory/cards/instructions"
+    cards.mkdir(parents=True)
+    real_scandir = os.scandir
+    traversals = []
+
+    def tracked_scandir(path):
+        if Path(path) == cards:
+            traversals.append(Path(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(instruction_moved_cards.os, "scandir", tracked_scandir)
+
+    payload, rows = _rows(ws, home, env, InstructionsConfig(files=(("TOOLS.md", FileOverride("append")),)))
+
+    append_rows = [row for row in payload["files"] if row["class"] == "append"]
+    assert {row["path"] for row in append_rows} >= {"USER.md", "TOOLS.md"}
+    assert len(traversals) == 1
+    assert rows["USER.md"]["moved_cards"] == 0
+    assert rows["TOOLS.md"]["moved_cards"] == 0
 
 
 def test_tend_runs_the_stage_and_saves_it(tmp_path, monkeypatch):
