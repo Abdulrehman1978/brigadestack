@@ -6,13 +6,17 @@ from tests.memory_read_fixtures import windows_scheduler as windows_scheduler
 
 import json
 import os
+from dataclasses import replace
 from datetime import date
+from pathlib import Path
 
 import pytest
 
+from brigade import instruction_moved_cards
 from brigade import memory_care_tend
 from brigade import memory_care_instructions as instructions
 from brigade.instruction_inventory import FileOverride, InstructionsConfig, discover, find
+from brigade.instruction_trim import MAX_MOVED_CARDS_PER_FILE
 from brigade.memory_care_instructions import (
     alert_lines,
     apply,
@@ -24,6 +28,7 @@ from brigade.memory_care_instructions import (
     severity,
     shorten,
     state_of,
+    _pending_pointers,
 )
 from tests._home import set_home
 from tests._instruction_fixtures import (
@@ -120,6 +125,97 @@ def test_pending_pointers_list_overflow_cards_the_file_does_not_name(tmp_path):
     assert _rows(ws, home, env)[1]["USER.md"]["pending_pointers"] == [
         "memory/cards/instructions/user-md--overflow-preference.md"
     ]
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_pending"),
+    [
+        ("outside-target", True),
+        ("long-key", True),
+        ("symlink-folder", True),
+        ("newline-in-wildcard", True),
+        ("trailing-newline", False),
+    ],
+)
+def test_shared_pending_scan_matches_parent_glob_behavior(tmp_path, case, expected_pending):
+    if case == "symlink-folder" and os.name == "nt":
+        pytest.skip("POSIX symlinks")
+    if case in ("newline-in-wildcard", "trailing-newline") and os.name == "nt":
+        pytest.skip("Windows filenames cannot contain newlines")
+    ws, home, env = field_workspace(tmp_path)
+    file = find(discover(ws, InstructionsConfig(), home=home, environ=env), "USER.md")
+    assert file is not None
+    key = "user-md"
+    folder = ws / "memory/cards/instructions"
+    if case == "symlink-folder":
+        real_folder = tmp_path / "real-cards"
+        real_folder.mkdir()
+        folder.parent.mkdir(parents=True)
+        folder.symlink_to(real_folder, target_is_directory=True)
+        folder = real_folder
+    else:
+        folder.mkdir(parents=True)
+    if case == "outside-target":
+        outside = tmp_path / "outside" / "USER.md"
+        outside.parent.mkdir()
+        outside.write_text("# Outside\n", encoding="utf-8")
+        file = replace(file, real_path=outside)
+    elif case == "long-key":
+        key = "k" * 70
+        file = replace(file, key=key)
+    name = {
+        "newline-in-wildcard": f"{key}--overflow-a\nb.md",
+        "trailing-newline": f"{key}--overflow-name.md\n",
+    }.get(case, f"{key}--overflow-name.md")
+    (folder / name).write_text("# overflow\n", encoding="utf-8")
+
+    parent_result = _pending_pointers(file, ws)
+    shared_scan = instruction_moved_cards.scan(ws, (), overflow_keys=(file.key,))
+    shared_result = _pending_pointers(file, ws, cards=shared_scan.overflow_cards[file.key])
+
+    assert bool(parent_result) is expected_pending
+    assert shared_result == parent_result
+
+
+def test_moved_card_cap_is_reported_with_a_fixed_reason(tmp_path):
+    ws, home, env = field_workspace(tmp_path)
+    cards = ws / "memory/cards/instructions"
+    cards.mkdir(parents=True)
+    for index in range(MAX_MOVED_CARDS_PER_FILE):
+        (cards / f"user-md--moved-{index}.md").write_text(
+            "---\ntitle: moved\ntags: [moved-instructions, user-md, moved]\nsource_file: USER.md\n---\nsection\n",
+            encoding="utf-8",
+        )
+
+    payload, rows = _rows(ws, home, env)
+
+    assert rows["USER.md"]["moved_cards"] == MAX_MOVED_CARDS_PER_FILE
+    assert rows["USER.md"]["move_reason"] == "moved_card_cap_reached"
+    assert f'instruction_budget: move-stopped path="USER.md" reason=moved_card_cap_reached {NEXT}' in payload["alerts"]
+
+
+def test_apply_scans_moved_card_folder_once_for_multiple_append_files(tmp_path, monkeypatch):
+    ws, home, env = field_workspace(tmp_path)
+    sized(ws / "TOOLS.md", 2048, head="# Tools\n")
+    cards = ws / "memory/cards/instructions"
+    cards.mkdir(parents=True)
+    real_scandir = os.scandir
+    traversals = []
+
+    def tracked_scandir(path):
+        if Path(path) == cards:
+            traversals.append(Path(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(instruction_moved_cards.os, "scandir", tracked_scandir)
+
+    payload, rows = _rows(ws, home, env, InstructionsConfig(files=(("TOOLS.md", FileOverride("append")),)))
+
+    append_rows = [row for row in payload["files"] if row["class"] == "append"]
+    assert {row["path"] for row in append_rows} >= {"USER.md", "TOOLS.md"}
+    assert len(traversals) == 1
+    assert rows["USER.md"]["moved_cards"] == 0
+    assert rows["TOOLS.md"]["moved_cards"] == 0
 
 
 def test_tend_runs_the_stage_and_saves_it(tmp_path, monkeypatch):

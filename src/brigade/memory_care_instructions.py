@@ -274,24 +274,38 @@ def non_file_names(target: Path) -> list[tuple[str, str]]:
     return found
 
 
-def _pending_pointers(file: InstructionFile, target: Path) -> list[str]:
-    folder = target / "memory" / "cards" / "instructions"
-    try:
-        cards = sorted(
-            f"memory/cards/instructions/{path.name}"
-            for path in folder.glob(f"{file.key}--overflow-*.md")
-            if path.is_file()
-        )
-    except OSError:
-        return []
+def _pending_pointers(
+    file: InstructionFile,
+    target: Path,
+    *,
+    cards: tuple[str, ...] | None = None,
+) -> list[str]:
+    if cards is None:
+        folder = target / "memory" / "cards" / "instructions"
+        try:
+            cards = tuple(
+                sorted(
+                    f"memory/cards/instructions/{path.name}"
+                    for path in folder.glob(f"{file.key}--overflow-*.md")
+                    if path.is_file()
+                )
+            )
+        except OSError:
+            return []
     if not cards:
         return []
     read = read_regular_file(file.real_path, max_bytes=INSPECTION_CEILING)
     text = read.data.decode("utf-8", "replace") if read.data is not None else ""
-    return [card for card in cards if card not in text]
+    return [card for card in sorted(cards) if card not in text]
 
 
-def file_row(file: InstructionFile, *, target: Path) -> dict[str, Any]:
+def file_row(
+    file: InstructionFile,
+    *,
+    target: Path,
+    moved_counts: Mapping[tuple[str, str], int] | None = None,
+    pending_cards: Mapping[str, tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
     state, reason = state_of(file)
     row: dict[str, Any] = {
         "path": file.display,
@@ -327,8 +341,53 @@ def file_row(file: InstructionFile, *, target: Path) -> dict[str, Any]:
         row["size_known"] = False
     if file.bootstrap_names:
         row["bootstrap_names"] = list(file.bootstrap_names)
-    row["pending_pointers"] = _pending_pointers(file, target)
+    row["pending_pointers"] = _pending_pointers(
+        file,
+        target,
+        cards=None if pending_cards is None else pending_cards.get(file.key, ()),
+    )
+    source = _moved_card_source(file, target)
+    moved = moved_counts.get(source) if moved_counts is not None and source is not None else None
+    if moved is not None:
+        row["moved_cards"] = moved
+        from .instruction_trim import CAP_REASON, MAX_MOVED_CARDS_PER_FILE
+
+        if moved >= MAX_MOVED_CARDS_PER_FILE:
+            row["move_reason"] = CAP_REASON
     return row
+
+
+def _moved_card_source(file: InstructionFile, target: Path) -> tuple[str, str] | None:
+    """The source pair for moved cards only when this append file is inside the target."""
+    if file.file_class != "append" or not inside_target(file, target):
+        return None
+    try:
+        source_name = file.real_path.relative_to(target).as_posix()
+    except ValueError:
+        return None
+    return file.key, source_name
+
+
+def moved_card_alert_lines(
+    inventory: Inventory,
+    *,
+    target: Path,
+    moved_counts: Mapping[tuple[str, str], int],
+) -> list[str]:
+    """Report the fixed stop reason when an append file has reached its live-card cap."""
+    from .instruction_trim import CAP_REASON, MAX_MOVED_CARDS_PER_FILE
+
+    lines = []
+    for item in inventory.files:
+        if item.excluded:
+            continue
+        source = _moved_card_source(item, target)
+        moved = moved_counts.get(source) if source is not None else None
+        if moved is not None and moved >= MAX_MOVED_CARDS_PER_FILE:
+            lines.append(
+                f"instruction_budget: move-stopped {field('path', text_name(item))} reason={CAP_REASON} {_NEXT}"
+            )
+    return lines
 
 
 def _last_instruction_rows(
@@ -533,10 +592,18 @@ def apply(
     if not config.enabled:
         return {"enabled": False}
     inventory = discover(target, config, home=home, environ=environ)
+    from .instruction_moved_cards import scan as scan_moved_cards
+
+    sources = {source for item in inventory.files if (source := _moved_card_source(item, target)) is not None}
+    scan = scan_moved_cards(
+        target,
+        sources,
+        overflow_keys=(item.key for item in inventory.files),
+    )
     previous_rows, state_error = _last_instruction_rows(target)
     rows: list[dict[str, Any]] = []
     for item in inventory.files:
-        row = file_row(item, target=target)
+        row = file_row(item, target=target, moved_counts=scan.moved_counts, pending_cards=scan.overflow_cards)
         previous = previous_rows.get(item.display)
         previous_count = previous[0] if previous is not None else None
         current_count = len(item.pin_headings)
@@ -548,7 +615,10 @@ def apply(
             row["action"] = "skipped"
             row["reason"] = "pins-changed"
         rows.append(row)
-    alerts = alert_lines(inventory)
+    alerts = [
+        *alert_lines(inventory),
+        *moved_card_alert_lines(inventory, target=target, moved_counts=scan.moved_counts),
+    ]
     if state_error is not None:
         alerts.append(f"{_PIN_STATE_ALERT} reason={state_error} {_NEXT}")
     return {
