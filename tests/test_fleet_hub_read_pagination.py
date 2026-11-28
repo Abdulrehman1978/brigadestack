@@ -142,8 +142,23 @@ def test_read_endpoints_use_stable_key_pages_and_end_with_null_cursor(hub):
         status, last = _get(base, f"{path}?limit=2&cursor={cursor}")
         assert status == 200
         assert len(last[field]) == 1
-        assert last["next_cursor"] is None
+        assert "next_cursor" not in last
         assert not ({key(row) for row in first[field]} & {key(row) for row in last[field]})
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_keys"),
+    [
+        ("/status", {"claim_fencing", "runs"}),
+        ("/claims", {"claims"}),
+        ("/sessions", {"sessions", "nodes_unknown"}),
+    ],
+)
+def test_read_endpoints_omit_cursor_when_no_next_page(hub, path, expected_keys):
+    base, _db = hub
+    status, payload = _get(base, path)
+    assert status == 200
+    assert set(payload) == expected_keys
 
 
 @pytest.mark.parametrize("path", ["/status", "/claims", "/sessions"])
@@ -156,7 +171,7 @@ def test_read_endpoints_reject_malformed_tampered_and_out_of_range_pages(hub, pa
 
     status, page = _get(base, path + "?limit=1")
     assert status == 200
-    if page["next_cursor"]:
+    if page.get("next_cursor"):
         tampered = page["next_cursor"][:-1] + ("A" if page["next_cursor"][-1] != "A" else "B")
         assert _get(base, f"{path}?limit=1&cursor={tampered}")[0] == 400
 
@@ -174,7 +189,7 @@ def test_client_reads_follow_all_pages(monkeypatch, path, collection, fetch):
     pages = {
         None: {collection: rows[:100], "next_cursor": "cursor-two"},
         "cursor-two": {collection: rows[100:200], "next_cursor": "cursor-three"},
-        "cursor-three": {collection: rows[200:], "next_cursor": None},
+        "cursor-three": {collection: rows[200:]},
     }
     requested_cursors = []
     monkeypatch.setattr(fleet_client, "load_fleet_config", lambda: {"hub_url": "http://hub", "token": "fixture"})

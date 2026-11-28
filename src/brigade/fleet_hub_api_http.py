@@ -140,11 +140,9 @@ def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
                 endpoint=path,
                 include_all=include_all,
             )
-            payload = {
-                "claim_fencing": claim_fencing_status(conn),
-                "runs": runs,
-                "next_cursor": next_cursor,
-            }
+            payload = {"claim_fencing": claim_fencing_status(conn), "runs": runs}
+            if next_cursor is not None:
+                payload["next_cursor"] = next_cursor
         elif path == "/cloud":
             if parse_qs(query).get("view", [""])[0] == "capabilities":
                 # Fixed-size preflight, independent of leases and provider policy rows.
@@ -204,10 +202,11 @@ def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
                 )
                 payload = {
                     "sessions": sessions,
-                    "next_cursor": next_cursor,
                     # Nodes whose native T3 observer stopped reporting: absent sessions are unknown, not zero.
                     **fleet_t3_health.unknown_view(conn, datetime.fromtimestamp(_hub._now_epoch(), timezone.utc)),
                 }
+                if next_cursor is not None:
+                    payload["next_cursor"] = next_cursor
             finally:
                 conn.rollback()
                 conn.execute("PRAGMA query_only=ON" if prior_query_only else "PRAGMA query_only=OFF")
@@ -249,7 +248,9 @@ def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
                 endpoint=path,
                 include_all=include_all,
             )
-            payload = {"claims": [claim for _key, claim in selected], "next_cursor": next_cursor}
+            payload = {"claims": [claim for _key, claim in selected]}
+            if next_cursor is not None:
+                payload["next_cursor"] = next_cursor
     except fleet_hub_read_paging.PagingError as exc:
         request._send_json(400, {"error": str(exc)})
         return
