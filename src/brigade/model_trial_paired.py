@@ -175,7 +175,19 @@ class Boundary:
         env = dict(os.environ)
         env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
         # A fresh target must not discover a repository above the trial directory.
-        env["GIT_CEILING_DIRECTORIES"] = str(self.target.parent.resolve())
+        ceiling = str(self.target.parent.resolve())
+        if os.pathsep in ceiling:
+            raise RuntimeError("paired trial parent path contains the Git path-list separator")
+        env["GIT_CEILING_DIRECTORIES"] = ceiling
+        for name in (
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ):
+            env.pop(name, None)
         command = [sys.executable, "-m", "brigade", *args, "--target", str(self.target)]
         if os.name == "nt":
             # A descendant can retain an inherited output handle after the tool exits.
@@ -201,6 +213,7 @@ class Boundary:
             command,
             cwd=self.target,
             env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=45,

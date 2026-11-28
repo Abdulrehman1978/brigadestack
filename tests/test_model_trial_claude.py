@@ -815,15 +815,23 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
 ):
     released = threading.Event()
     reading = threading.Event()
+    stdin_ready = threading.Event()
+    stdout_ready = threading.Event()
+    stderr_ready = threading.Event()
     actions = []
     code = None
     workers = []
     outcomes = []
 
     class HeldPipe(io.BytesIO):
+        def __init__(self, content, ready):
+            super().__init__(content)
+            self.ready = ready
+
         def readline(self, size=-1):
             if line := super().readline(size):
                 return line
+            self.ready.set()
             reading.set()
             released.wait(2)
             return b""
@@ -837,9 +845,14 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
         returncode = None
 
         def __init__(self):
-            self.stdin = io.BytesIO()
-            self.stdout = HeldPipe(b" \n")
-            self.stderr = HeldPipe(b"diagnostic\n")
+            class TrackedStdin(io.BytesIO):
+                def close(self):
+                    stdin_ready.set()
+                    super().close()
+
+            self.stdin = TrackedStdin()
+            self.stdout = HeldPipe(b" \n", stdout_ready)
+            self.stderr = HeldPipe(b"diagnostic\n", stderr_ready)
 
         def poll(self):
             nonlocal code
@@ -860,6 +873,9 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
 
     class Job:
         def active_processes(self):
+            assert stdin_ready.wait(1)
+            assert stdout_ready.wait(1)
+            assert stderr_ready.wait(1)
             if leader_exited:
                 return None
             assert code is None  # Query before terminating the leader and descendant.
@@ -891,6 +907,9 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
         nonlocal code
         code = None
         reading.clear()
+        stdin_ready.clear()
+        stdout_ready.clear()
+        stderr_ready.clear()
         released.clear()
         actions.append(("launch", kwargs.get("creationflags")))
         child = Child()
@@ -971,7 +990,11 @@ def test_windows_paired_tool_captures_output_when_its_cli_leaves_a_pipe_writer(m
         assert kwargs["stdin"] == subprocess.DEVNULL
         return subprocess.run(command, **{**kwargs, "timeout": 2})
 
-    monkeypatch.setattr(model_trial_paired, "os", types.SimpleNamespace(name="nt", environ=ENVIRON))
+    monkeypatch.setattr(
+        model_trial_paired,
+        "os",
+        types.SimpleNamespace(name="nt", environ=ENVIRON, pathsep=os.pathsep),
+    )
     monkeypatch.setattr(
         model_trial_paired, "subprocess", types.SimpleNamespace(run=run_with_pipe_writer, DEVNULL=subprocess.DEVNULL)
     )
@@ -981,6 +1004,44 @@ def test_windows_paired_tool_captures_output_when_its_cli_leaves_a_pipe_writer(m
         "stdout": "brief output\n",
         "stderr": "brief diagnostic\n",
     }
+
+
+def test_paired_boundary_refuses_git_ceiling_parent_with_path_separator(monkeypatch, tmp_path):
+    if os.name != "posix":
+        pytest.skip("colon path-list separator behavior is POSIX-specific")
+    from tests._home import set_home
+
+    set_home(monkeypatch, tmp_path / "home")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    parent = tmp_path / "cache:trial"
+    parent.mkdir()
+    target = parent / "target"
+    target.mkdir()
+    boundary = model_trial_paired.Boundary(target, "passing-verify", {("SKILL.md",): b"# fake skill"})
+    with pytest.raises(RuntimeError, match="Git path-list separator"):
+        boundary._cli(["work", "brief"])
+
+
+def test_paired_boundary_does_not_inherit_git_directory_overrides(monkeypatch, tmp_path):
+    from tests._home import set_home
+
+    set_home(monkeypatch, tmp_path / "home")
+    env = dict(os.environ)
+    env["GIT_DIR"] = str(tmp_path / "host-repo" / ".git")
+    monkeypatch.setattr(model_trial_paired.os, "environ", env)
+    observed = {}
+
+    def run(_command, **kwargs):
+        observed.update(kwargs["env"])
+        return subprocess.CompletedProcess([], 0, "ok", "")
+
+    monkeypatch.setattr(model_trial_paired.subprocess, "run", run)
+    target = tmp_path / "target"
+    target.mkdir()
+    boundary = model_trial_paired.Boundary(target, "passing-verify", {("SKILL.md",): b"# fake skill"})
+    boundary._cli(["work", "brief"])
+    assert "GIT_DIR" not in observed
+    assert observed["GIT_CEILING_DIRECTORIES"] == str(tmp_path.resolve())
 
 
 def test_windows_arm_declares_all_win32_job_and_thread_prototypes(monkeypatch, tmp_path):
