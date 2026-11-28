@@ -2101,23 +2101,45 @@ def test_tracking_check_matches_directory_case_alias(tmp_path: Path, monkeypatch
     assert (renamed / "processed" / untracked.name).is_file()
 
 
-def test_tracked_check_matches_by_file_identity_not_spelling(tmp_path: Path, monkeypatch):
-    # A hardlink stands in for a case-insensitive filesystem, where the index
-    # spelling `Tracked.md` and the listed `tracked.md` name the same file.
+def test_tracked_hardlink_does_not_protect_untracked_handoff(tmp_path: Path):
     inbox = tmp_path / "inbox"
     inbox.mkdir()
-    handoff = _write_handoff(inbox, "tracked.md", _PLAIN_HANDOFF)
-    if (inbox / "Tracked.md").exists():
-        pytest.skip("hardlink stand-in requires case-sensitive paths; this filesystem already aliases case")
-    os.link(handoff, inbox / "Tracked.md")
-    monkeypatch.setattr(ingest_mod, "_git_tracked_names", lambda directory: {"Tracked.md"})
+    _git(tmp_path, "init", "-q")
+    indexed = _write_handoff(inbox, "indexed.md", _PLAIN_HANDOFF)
+    handoff = inbox / "handoff.md"
+    try:
+        os.link(indexed, handoff)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"hardlinks are unavailable: {exc}")
+    _git(tmp_path, "add", "--", "inbox/indexed.md")
 
     handoffs, tracked = ingest_mod._list_handoffs(inbox)
-    assert handoff in tracked
-    assert handoff not in handoffs
-    with pytest.raises(ingest_mod.TrackedHandoffError):
-        ingest_mod._archive(handoff, inbox / "processed")
-    assert handoff.is_file()
+    assert handoffs == [handoff]
+    assert tracked == [indexed]
+    ingest_mod._archive(handoff, inbox / "processed")
+    assert not handoff.exists()
+    assert indexed.is_file()
+
+
+def test_tracked_symlink_does_not_protect_untracked_handoff(tmp_path: Path):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    _git(tmp_path, "init", "-q")
+    handoff = _write_handoff(inbox, "handoff.md", _PLAIN_HANDOFF)
+    tracked_link = inbox / "tracked-link.md"
+    try:
+        tracked_link.symlink_to(handoff.name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks are unavailable: {exc}")
+    _git(tmp_path, "add", "--", "inbox/tracked-link.md")
+
+    handoffs, tracked = ingest_mod._list_handoffs(inbox)
+    assert handoffs == [handoff]
+    assert tracked == [tracked_link]
+    ingest_mod._archive(handoff, inbox / "processed")
+    assert not handoff.exists()
+    assert tracked_link.is_symlink()
+    assert (inbox / "processed" / handoff.name).is_file()
 
 
 def test_archive_refuses_tracked_handoff_after_transient_identity_error(tmp_path: Path, monkeypatch, capsys):

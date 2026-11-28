@@ -1818,6 +1818,7 @@ class _TrackedIndex(NamedTuple):
     identities: set[tuple[int, int]]
     unread: set[str]
     case_aliases: bool | None
+    alias_identities: set[tuple[int, int]]
 
 
 def _git_tracked_files(directory: Path) -> _TrackedIndex | None:
@@ -1830,7 +1831,13 @@ def _git_tracked_files(directory: Path) -> _TrackedIndex | None:
     if names is None:
         return None
     identities: set[tuple[int, int]] = set()
+    alias_identities: set[tuple[int, int]] = set()
     unread: set[str] = set()
+    try:
+        directory_names = {entry.name for entry in directory.iterdir()}
+    except OSError as exc:
+        _warn_tracking_check_failed(directory, str(exc))
+        return None
     for name in names:
         try:
             st = (directory / name).stat()
@@ -1842,8 +1849,11 @@ def _git_tracked_files(directory: Path) -> _TrackedIndex | None:
             _warn_tracking_check_failed(directory, str(exc))
             return None
         identities.add((st.st_dev, st.st_ino))
+        # Only an absent spelling can be a filesystem alias.
+        if name not in directory_names:
+            alias_identities.add((st.st_dev, st.st_ino))
     case_aliases = handoff_case_probe.probe_case_aliases(directory) if names else None
-    return _TrackedIndex(names, identities, unread, case_aliases)
+    return _TrackedIndex(names, identities, unread, case_aliases, alias_identities)
 
 
 def _is_tracked(path: Path, tracked: _TrackedIndex | None) -> bool:
@@ -1864,7 +1874,7 @@ def _is_tracked(path: Path, tracked: _TrackedIndex | None) -> bool:
         st = path.stat()
     except OSError:
         return True
-    return (st.st_dev, st.st_ino) in tracked.identities
+    return tracked.case_aliases is not False and (st.st_dev, st.st_ino) in tracked.alias_identities
 
 
 def _list_handoffs(handoffs_dir: Path) -> tuple[List[Path], List[Path]]:
