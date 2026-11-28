@@ -581,7 +581,7 @@ def real_hub(tmp_path):
     server = fleet_hub.make_server(
         "127.0.0.1", 0, tmp_path / "http.db", "test-admin-token"
     )  # content-guard: allow loopback-ipv4
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield server

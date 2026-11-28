@@ -331,7 +331,7 @@ def _version_server():
         server.response_status = 200
         server.response_body = b'{"latest": "99.0.0"}'
         server.location = None
-        thread = Thread(target=server.serve_forever)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         try:
             yield server, requests
