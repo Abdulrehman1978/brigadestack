@@ -127,7 +127,7 @@ from .fleet_hub_status import (
     latest_status as latest_status,
 )
 
-SCHEMA_VERSION = 52  # v52: node-local focused-gate receipts
+SCHEMA_VERSION = 51
 DEFAULT_PORT = 3774
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
@@ -709,7 +709,7 @@ def _apply_schema(
     from . import fleet_hub_actions
 
     fleet_hub_actions.ensure_schema(conn)
-    # v37 -> v38: CI board tables. v51 -> v52 adds node-local gate receipts.
+    # v37 -> v38: CI board tables. Local gate receipts use additive repair at v51.
     from .fleet_ci_schema import ensure_schema as ensure_ci_schema
 
     ensure_ci_schema(conn)
