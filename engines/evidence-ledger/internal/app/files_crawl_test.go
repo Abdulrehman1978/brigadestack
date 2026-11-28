@@ -16,6 +16,7 @@ import (
 
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/adapter"
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/ingest"
+	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/sources"
 )
 
 func filesExporter(t *testing.T) {
@@ -34,9 +35,18 @@ if [ "$2" = "--file-list" ]; then
   unset FILES_CRAWL_GATE
   while IFS= read -r path; do
     "$0" files "$path" || exit $?
-    marker_warnings=0
-    if [ -n "$FILES_CRAWL_WARN" ] || [ -n "$FILES_CRAWL_BAD" ]; then marker_warnings=1; fi
-    printf '{"schema":"@SENTINEL@","file":{"path":"%s","records_generated":1,"warnings":%s}}\n' "$path" "$marker_warnings"
+    if [ "${path##*/}" = "$FILES_CRAWL_KILL_BEFORE_MARKER" ]; then
+      kill -KILL "$$"
+    fi
+    if [ -n "$FILES_CRAWL_WARN" ] || [ -n "$FILES_CRAWL_BAD" ]; then
+      printf '@MARKER_WARN@\n' "$path"
+    else
+      printf '@MARKER_OK@\n' "$path"
+    fi
+    if [ "${path##*/}" = "$FILES_CRAWL_KILL_AFTER_MARKER" ]; then
+      printf '{"schema":'
+      kill -KILL "$$"
+    fi
   done
   if [ -n "$list_gate" ]; then
     exec 1>&-
@@ -48,7 +58,15 @@ path="$2"
 if [ -n "$FILES_CRAWL_REWRITE" ]; then printf "later" > "$path"; fi
 if [ -n "$FILES_CRAWL_ATTEMPTS" ]; then printf "attempt\n" >> "$FILES_CRAWL_ATTEMPTS"; fi
 if [ -n "$FILES_CRAWL_SLOW" ] && [ "${path##*/}" = "001.txt" ]; then exec sleep 5; fi
-printf '{"schema":"@SCHEMA@","source":{"kind":"files","name":"files"},"collection":{"external_id":"fixture","kind":"files","name":"fixture"},"item":{"external_id":"%s","kind":"file","created_at":"2026-01-01T00:00:00Z","text":"fixture"},"raw":{"format":"text","path":"%s"}}\n' "$path" "$path"
+relations=''
+if [ -n "$FILES_CRAWL_RELATIONS" ]; then
+  case "${path##*/}" in
+    000.txt) target="${path%/*}/001.txt" ;;
+    *) target="${path%/*}/000.txt" ;;
+  esac
+  relations=$(printf ',"relations":[{"target_external_id":"%s","type":"references"}]' "$target")
+fi
+printf '{"schema":"@SCHEMA@","source":{"kind":"files","name":"files"},"collection":{"external_id":"fixture","kind":"files","name":"fixture"},"item":{"external_id":"%s","kind":"file","created_at":"2026-01-01T00:00:00Z","text":"fixture"},"raw":{"format":"text","path":"%s"}%s}\n' "$path" "$path" "$relations"
 if [ -n "$FILES_CRAWL_EMIT_SLOW" ]; then exec sleep 5; fi
 if [ -n "$FILES_CRAWL_GATE" ]; then
 exec 1>&-
@@ -63,7 +81,15 @@ if [ -n "$FILES_CRAWL_BAD" ]; then printf 'invalid record\n'; fi
 if [ -z "$FILES_CRAWL_WARN" ]; then printf '{"path":"%s","records":1}\n' "$path" >&2; fi
 `
 	body = strings.Replace(body, "@SCHEMA@", adapter.SchemaV1, 1)
-	body = strings.Replace(body, "@SENTINEL@", strings.Join([]string{"mise", "ledger.internal.source_scan.v1"}, ""), 1)
+	marker := func(warnings int) string {
+		var buf bytes.Buffer
+		scan := sources.FileScan{Path: "%s", Records: 1, Warnings: warnings}
+		if err := ingest.WriteSourceScanSentinel(&buf, scan); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSuffix(buf.String(), "\n")
+	}
+	body = strings.NewReplacer("@MARKER_WARN@", marker(1), "@MARKER_OK@", marker(0)).Replace(body)
 	if err := os.WriteFile(filepath.Join(dir, "sourceharvest"), []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +138,107 @@ func TestFilesCrawlRetriesTruncatedExport(t *testing.T) {
 	got = runJSON(t, "crawl", "files", root, "--json")
 	if got["complete"] != true || got["files_parsed"] != float64(2) || got["inserted_items"] != float64(2) {
 		t.Fatalf("retry did not import the incomplete suffix: %v", got)
+	}
+}
+
+func TestFilesCrawlResolvesRelationsAfterKilledExporter(t *testing.T) {
+	filesExporter(t)
+	t.Setenv("FILES_CRAWL_RELATIONS", "1")
+	root := t.TempDir()
+	for _, name := range []string{"000.txt", "001.txt", "002.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relations := func(t *testing.T) string {
+		t.Helper()
+		db, _, err := openMigrated()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var edges string
+		err = db.QueryRow(`select coalesce(group_concat(edge, '|'), '') from (
+			select source.external_id || ' -> ' || coalesce(target.external_id, '<unresolved>') as edge
+			from relations join items source on source.id = source_item_id
+			left join items target on target.id = target_item_id order by edge
+		)`).Scan(&edges)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return edges
+	}
+	withTempHome(t)
+	runJSON(t, "crawl", "files", root, "--json")
+	want := relations(t)
+	if strings.Count(want, " -> ") != 3 || strings.Contains(want, "<unresolved>") {
+		t.Fatalf("clean crawl should resolve all three relations: %s", want)
+	}
+	for _, tc := range []struct {
+		name, killEnv, file string
+		completed           float64
+	}{
+		{"unfinished suffix", "FILES_CRAWL_KILL_BEFORE_MARKER", "001.txt", 1},
+		{"all files cached", "FILES_CRAWL_KILL_AFTER_MARKER", "002.txt", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTempHome(t)
+			t.Setenv(tc.killEnv, tc.file)
+			start := runJSON(t, "crawl", "files", root, "--json")
+			if start["files_parsed"] != tc.completed || start["inserted_items"] != tc.completed {
+				t.Fatalf("interrupted crawl did not retain exactly the completed files: %v", start)
+			}
+			db, _, err := openMigrated()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var imports int
+			if err := db.QueryRow("select count(*) from imports").Scan(&imports); err != nil || imports != 0 {
+				t.Fatalf("interrupted stream wrote an import audit row: count=%d err=%v", imports, err)
+			}
+			t.Setenv(tc.killEnv, "")
+			resume := runJSON(t, "crawl", "files", root, "--json")
+			if resume["files_parsed"] != 3-tc.completed || resume["files_skipped"] != tc.completed {
+				t.Fatalf("resumed crawl did not reuse completed markers: %v", resume)
+			}
+			if got := relations(t); got != want {
+				t.Fatalf("resumed relations = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestFilesCrawlCompletionWritesRollBackTogether(t *testing.T) {
+	withTempHome(t)
+	filesExporter(t)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "000.txt"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, _, err := openMigrated()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := prepareFilesCrawlDB(db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`create trigger fixture_fail_cursor before insert on files_crawl_cursor
+		begin select raise(abort, 'fixture cursor write failed'); end`); err != nil {
+		t.Fatal(err)
+	}
+	var out, errw bytes.Buffer
+	if code := cmdCrawlFiles([]string{root, "--json"}, &out, &errw); code != 1 ||
+		!strings.Contains(errw.String(), "fixture cursor write failed") {
+		t.Fatalf("crawl did not report the checkpoint failure: code=%d output=%s error=%s", code, &out, &errw)
+	}
+	var items, scans, cache, cursors int
+	err = db.QueryRow(`select (select count(*) from items), (select count(*) from source_scans),
+		(select count(*) from files_crawl_cache), (select count(*) from files_crawl_cursor)`).
+		Scan(&items, &scans, &cache, &cursors)
+	if err != nil || items != 1 || scans != 0 || cache != 0 || cursors != 0 {
+		t.Fatalf("expected only the item commit: items=%d scans=%d cache=%d cursors=%d err=%v", items, scans, cache, cursors, err)
 	}
 }
 

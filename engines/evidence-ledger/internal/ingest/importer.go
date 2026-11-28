@@ -104,7 +104,7 @@ type ScanRecorder func(sourceKind, generatedHash string, file sources.FileScan) 
 // (INSERT OR IGNORE), so a crash mid-import loses at most the open batch and a
 // re-run safely resumes.
 func ImportAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, progress func(inserted int)) (AdapterResult, error) {
-	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, progress, nil)
+	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, progress, nil, 0)
 }
 
 // ImportNativeReaderProgress is ImportAdapterReaderProgress plus an
@@ -112,10 +112,16 @@ func ImportAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 // after each source file; the reader commits all records seen so far before
 // calling recordScan, so a scan row never gets ahead of its records.
 func ImportNativeReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, progress func(inserted int), recordScan ScanRecorder) (AdapterResult, error) {
-	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, progress, recordScan)
+	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, progress, recordScan, 0)
 }
 
-func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, progress func(inserted int), recordScan ScanRecorder) (result AdapterResult, retErr error) {
+// ImportFilesReader requires a completion marker for every requested file and
+// keeps unfinished relation resolution durable across crawl invocations.
+func ImportFilesReader(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, expectedFiles int, recordScan ScanRecorder) (AdapterResult, error) {
+	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, nil, recordScan, expectedFiles)
+}
+
+func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, progress func(inserted int), recordScan ScanRecorder, expectedFiles int) (result AdapterResult, retErr error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sourceKind := sourceOverride
 
@@ -142,6 +148,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	ordinal := int64(0)
 	warnedOverrideKinds := map[string]bool{}
 	nativeFileOpen := false
+	markers := 0
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -155,6 +162,13 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	}()
 	batchCount := 0
 	flush := func(report bool) error {
+		// Remember relation work in the same commit as the records, before a
+		// completion callback can make those records eligible for cache skips.
+		if expectedFiles > 0 && batchCount > 0 {
+			if _, err := tx.Exec(`insert or ignore into files_crawl_pending_relations values(1)`); err != nil {
+				return err
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -203,6 +217,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 					return err
 				}
 				nativeFileOpen = false
+				markers++
 				return nil
 			}
 		}
@@ -246,7 +261,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	if scanErr != nil {
 		return result, scanErr
 	}
-	if nativeFileOpen {
+	if nativeFileOpen || markers < expectedFiles {
 		return result, fmt.Errorf("%w: native stream ended before file completion marker", ErrTruncatedFinalRecord)
 	}
 	sourceHash := "sha256:" + hex.EncodeToString(h.Sum(nil))
@@ -258,6 +273,16 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	result.ImportID = importID
 	result.SourceHash = sourceHash
 
+	resolve := func() error {
+		if _, err := resolveRelations(tx); err != nil {
+			return err
+		}
+		if expectedFiles > 0 {
+			_, err := tx.Exec(`delete from files_crawl_pending_relations`)
+			return err
+		}
+		return nil
+	}
 	var exists int
 	err = tx.QueryRow("select count(*) from imports where source_kind = ? and source_hash = ? and completed_at is not null", sourceKind, sourceHash).Scan(&exists)
 	if err != nil {
@@ -268,7 +293,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 		// refreshed known-item ingest stamps (v1 -> v2 -> identical v1), so
 		// resolve relations before returning without writing a duplicate import
 		// row or minting items/events.
-		if _, err := resolveRelations(tx); err != nil {
+		if err := resolve(); err != nil {
 			return result, err
 		}
 		result.AlreadyKnown = true
@@ -287,7 +312,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 			return result, err
 		}
 	}
-	if _, err := resolveRelations(tx); err != nil {
+	if err := resolve(); err != nil {
 		return result, err
 	}
 	if _, err := tx.Exec(`update imports set completed_at = ?, item_count = ?, warning_count = ? where id = ?`, now, result.Inserted, len(result.Warnings), importID); err != nil {
@@ -319,6 +344,26 @@ func parseSourceScanSentinel(line []byte) (sources.FileScan, bool, error) {
 		return sources.FileScan{}, false, fmt.Errorf("source scan sentinel missing file path")
 	}
 	return sentinel.File, true, nil
+}
+
+// ResolvePendingFileRelations handles a replay that skips every cached file.
+func ResolvePendingFileRelations(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var pending bool
+	if err := tx.QueryRow(`select exists(select 1 from files_crawl_pending_relations)`).Scan(&pending); err != nil || !pending {
+		return err
+	}
+	if _, err := resolveRelations(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`delete from files_crawl_pending_relations`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func BackfillRelations(db *sql.DB) (int64, error) {
@@ -511,21 +556,24 @@ func LoadSourceScans(db *sql.DB, sourceKind string) (map[string]ScanRecord, erro
 }
 
 func RecordSourceScans(db *sql.DB, sourceKind, generatedHash string, files []sources.FileScan, imported bool) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := RecordSourceScansTx(tx, sourceKind, generatedHash, files, imported); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RecordSourceScansTx updates source scans within the caller's transaction.
+func RecordSourceScansTx(tx *sql.Tx, sourceKind, generatedHash string, files []sources.FileScan, imported bool) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	importedAt := any(nil)
 	if imported {
 		importedAt = now
 	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
 	upsert, err := tx.Prepare(`insert into source_scans(id, source_kind, path, size, mtime, content_hash, generated_hash, first_seen_at, last_seen_at, last_imported_at, records_generated, warnings)
 values(?,?,?,?,?,?,?,?,?,?,?,?)
 on conflict(source_kind, path) do update set
@@ -573,8 +621,7 @@ on conflict(source_kind, path) do update set
 			return err
 		}
 	}
-	committed = true
-	return tx.Commit()
+	return nil
 }
 
 func upsertRecord(tx *sql.Tx, rec adapter.Record, sourcePath string, ordinal int64, raw []byte) (bool, error) {

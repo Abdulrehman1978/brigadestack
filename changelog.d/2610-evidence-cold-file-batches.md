@@ -1,1 +1,1 @@
-- Batch cold evidence file exports and checkpoint only files with durable completion markers, so interrupted crawls replay safely with accurate committed counts.
+- Batch cold evidence file exports and checkpoint only files with durable completion markers, so interrupted crawls replay safely with accurate committed counts. Replays finish relation resolution even when every file is already cached.
