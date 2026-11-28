@@ -2200,7 +2200,7 @@ Out of scope and supported:
 
 S16a ran on 2026-11-03, read-only, on a copy of a frozen corpus and never on
 the production hub host. The method and every table are in
-[phase-v2-embedder-benchmark.md](phase-v2-embedder-benchmark.md) (#2217). What
+phase-v2-embedder-benchmark.md (historical `phase-v2-embedder-benchmark.md` in git history) (#2217). What
 this design takes from it:
 
 - `local` on CPU inside the 1 vCPU / 512 MB allotment fails the decision rule
@@ -4277,7 +4277,7 @@ reason the index moves into the Rust hub.
 ### Embedder benchmark
 
 S16a's measurements (2026-11-03) are in
-[phase-v2-embedder-benchmark.md](phase-v2-embedder-benchmark.md) (#2217), and
+phase-v2-embedder-benchmark.md (historical `phase-v2-embedder-benchmark.md` in git history) (#2217), and
 [Embedder benchmark and default](#embedder-benchmark-and-default) summarizes
 what this design takes from them.
 

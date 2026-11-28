@@ -411,7 +411,7 @@ With hub memory on (`mode = "read"` or `"sync"`), hits come from the hub only:
   hub `memory_card` reads answer `card_not_found`, and `memory_hits` is left
   out. Nothing is sent to the fleet hub.
 - The Grok Bot memory profile is deliberately different: grant-scoped, not
-  push-restricted. See [grokbot-memory-connector.md](grokbot-memory-connector.md).
+  push-restricted. See grokbot-memory-connector.md (historical `grokbot-memory-connector.md` in git history).
 - A local card is never pushed in these modes. An unavailable hub, a refusal
   (for example `memory_grant_missing` before the grant) or an unreadable `[hub]`
   table leaves the field out, with no local or replica fallback.

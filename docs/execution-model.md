@@ -50,13 +50,13 @@ for later use.
 | Mechanism | Who creates it | Who owns execution | Where identity and results are recorded | Started by | Current status |
 | --- | --- | --- | --- | --- | --- |
 | T3 app-owned child task | A parent T3 session | The T3 app: selected environment, app-owned worktree, provider run, cancellation, and completion wake | T3 retains task, thread, and run identities. A governed batch also retains Brigade claims, correlation, terminal results, and acknowledgements in the Brigade journal. | Native `delegate_task` tool in the parent session | Available natively and through [Brigade governance](t3-governed-delegation.md). The parent calls its own native tools and handles closeout. |
-| Remote fleet request | An operator, an agent, or `brigade run` routing a seat to another machine | The target machine's T3. The source keeps the orchestration receipt and takes no model lease. | `t3-fleet` request id and delegation id, the source `WorkerResult.remote` handoff, and Hub lifecycle observations through [`brigade fleet events report`](fleet-t3-events.md). | `t3-fleet submit`, directly or through the source transport in [fleet_t3_transport.py](../src/brigade/fleet_t3_transport.py) | Separate supported path. Remote `brigade run` routing needs an enrolled fleet, routing enabled, and the [deployment prerequisites](phase-fleet-remote-transport.md#deployment-prerequisites). There is no local fallback. |
+| Remote fleet request | An operator, an agent, or `brigade run` routing a seat to another machine | The target machine's T3. The source keeps the orchestration receipt and takes no model lease. | `t3-fleet` request id and delegation id, the source `WorkerResult.remote` handoff, and Hub lifecycle observations through [`brigade fleet events report`](fleet-t3-events.md). | `t3-fleet submit`, directly or through the source transport in [fleet_t3_transport.py](../src/brigade/fleet_t3_transport.py) | Separate supported path. Remote `brigade run` routing needs an enrolled fleet, routing enabled, and the deployment prerequisites (historical `phase-fleet-remote-transport.md` in git history). There is no local fallback. |
 | Ledger task | `brigade work task add` or a work import | Brigade: one `brigade run` child per task, in a linked worktree | Task id and claim generation in the work ledger, session and chained intent receipts under `.brigade/dispatch/<dispatch-id>/`, and child run artifacts | `brigade work dispatch` | Shipped. Successful children stay claimed and `in_progress` until the operator lands them. |
 | Durable run-lineage child | An operator or agent branching a checkpoint-covered parent lifecycle event | Brigade, under the new child run identity | New run id and the `run.json` `lineage` block (`kind`, `parent_run_id`, `branch_point_event_id`, `shared_prefix`), plus child artifacts and lifecycle journal, as defined in [run receipt schemas](receipt-schemas.md) | `brigade runs child <parent> <event-id>` | Shipped. It creates the branched run record and journal and does not launch workers. |
 | Explicit batch task | A caller or agent supplying a batch file | The Brigade run orchestrator, with no planner call and optional budgeted synthesis after the tasks settle | `request_id` and `task_id` under `.brigade/runs/batch-<request-hash>/`, with the lifecycle journal, per-task result references, and `batch-synthesis.json` when synthesis is requested, per [explicit task batches](run-batch.md) | `brigade run batch batch.json` | Shipped for 1 through 8 tasks. Synthesis is optional, separately budgeted and receipted, and never changes a task result. It does not dispatch ledger tasks or use the T3 route. |
 
 The Grok Bot `t3-dispatch` pack, an earlier front end for `t3-fleet`, is retired
-in 0.32.0 ([retirement notice](grokbot-t3-dispatch.md)).
+in 0.32.0 (retirement notice (historical `grokbot-t3-dispatch.md` in git history)).
 
 ## Scheduled memory application
 
@@ -240,7 +240,7 @@ separate Brigade stop subcommand for the foreground servers.
 The shipped hub command is `brigade fleet serve`. The listener requires its
 configured credentials. Grok Bot listeners also require pack setup and
 Cloudflare Access configuration. They take no bearer. The HTTP memory and skills servers require
-`BRIGADE_MCP_HTTP_TOKEN`. See the [Grok Bot operating guide](grokbot-operating-guide.md)
+`BRIGADE_MCP_HTTP_TOKEN`. See the Grok Bot operating guide (historical `grokbot-operating-guide.md` in git history)
 and [MCP transport guide](technical-guide.md#streamable-http-for-the-read-only-mcp-servers)
 for setup. These commands do not enable every service during installation.
 

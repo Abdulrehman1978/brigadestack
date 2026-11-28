@@ -698,5 +698,5 @@ Release refusals use the same one-line form. Codes include
 
 ## Related documents
 
-- [App-hosted design](phase-2046-native-t3-app-hosted-design.md)
-- [Governed native child contract](phase-2046-governed-native-child-contract.md)
+- App-hosted design (historical `phase-2046-native-t3-app-hosted-design.md` in git history)
+- Governed native child contract (historical `phase-2046-governed-native-child-contract.md` in git history)

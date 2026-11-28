@@ -47,11 +47,9 @@ See `memory/cards/workspace-file-maintenance.md`. Memory owner updates the named
 
 ## Memory Handoff (Mandatory)
 
-Write a handoff only for knowledge the repo, git history or a card lacks: a root cause, a decision with its reason, a new operational fact, a stated preference. Check `brigade memory search` first. Else end with `Nothing durable: <reason>`.
+Write a handoff only for knowledge the repo, git history, or a card lacks: a root cause, a decision with its reason, a new operational fact, or a stated preference. Check `brigade memory search` first. Else end with `Nothing durable: <reason>` and write no file.
 
-Write the handoff to your harness's inbox ({{handoff_inboxes}}) as `<YYYY-MM-DD-HHMM>-<slug>.md` using the format in that inbox's `TEMPLATE.md`. If the template is missing, run `brigade handoff-template` to print it.
-
-Do not wait to be reminded. Do not edit canonical memory directly unless this is the memory owner.
+Write handoffs with `brigade handoff draft` (or to your harness's inbox {{handoff_inboxes}} as `<YYYY-MM-DD-HHMM>-<slug>.md` using `TEMPLATE.md` / `brigade handoff-template`). Do not edit canonical memory directly unless this is the memory owner.
 
 ## Daily Work Loop (Mandatory)
 
