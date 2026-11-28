@@ -2,24 +2,122 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 import urllib.request
 import urllib.error
 import time
+import subprocess
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlencode, urlsplit
 
-from . import fleet_ci_board as board
+from . import fleet_ci_board as board, localio, receipt_json, receipt_signing
 from .fleet_ci_reconcile import reconcile_repo
 from .fleet_ci_relay import MAX_PAGE, page_batch
 from .github_reader import GitHubReader, SubprocessRunner
 from .github_read_ledger import BudgetLedger
 
 MAX_BYTES = 4 * 1024 * 1024
+
+
+def publish_gate(target: Path, *, run_id: str, hub_url: str, node_token: str) -> dict[str, Any]:
+    """Publish digests from one completed local verify receipt; never upload logs or commands."""
+    target = target.expanduser().resolve()
+    if not target.is_dir() or not re.fullmatch(r"[0-9]{8}-[0-9]{6}-work-verify-[a-f0-9]{6}", run_id):
+        raise ValueError("a repository target and exact verify run id are required")
+    from .fleet_session_presence import repository_identity
+
+    identity = repository_identity(target).value
+    if not isinstance(identity, str) or not identity.startswith("github.com/"):
+        raise ValueError("focused-gate receipts require a GitHub repository identity")
+    repo = board.repo_name(identity.removeprefix("github.com/"))
+    receipt_path = target / ".brigade" / "work" / "verify-runs" / run_id / "receipt.json"
+    try:
+        raw_bytes = receipt_path.read_bytes()
+        receipt = receipt_json.read(receipt_path)
+    except (OSError, ValueError, json.JSONDecodeError, RecursionError):
+        raise ValueError("local verify receipt is unavailable or malformed") from None
+    if not isinstance(receipt, dict) or receipt.get("run_id") != run_id:
+        raise ValueError("local verify receipt identity does not match the requested run")
+    if not receipt_signing.authentic_workspace_receipt(target, receipt):
+        raise ValueError("local verify receipt has no valid workspace signature")
+    try:
+        tree, head = localio.tree_fingerprint_with_head(target)
+        status = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+            cwd=target,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("repository state is unavailable") from None
+    if status.returncode != 0 or status.stdout or not head or tree != receipt.get("tree_fingerprint"):
+        raise ValueError("focused-gate receipt does not cover the clean current repository tree")
+    if receipt.get("tree_fingerprint_head") != head or receipt.get("baseline_commit") != head:
+        raise ValueError("focused-gate receipt does not match the current head SHA")
+    planned, commands = receipt.get("planned_commands"), receipt.get("commands")
+    if (
+        not isinstance(planned, list)
+        or not planned
+        or len(planned) > 64
+        or any(not isinstance(command, str) or not command for command in planned)
+        or not isinstance(commands, list)
+        or len(commands) != len(planned)
+        or any(
+            not isinstance(item, dict) or item.get("command") != command
+            for item, command in zip(commands, planned, strict=True)
+        )
+    ):
+        raise ValueError("verify receipt does not bind each executed command to its plan")
+    result = (
+        "pass"
+        if receipt.get("status") == "completed"
+        and all(item.get("status") == "completed" and item.get("exit_code") == 0 for item in commands)
+        else "fail"
+        if receipt.get("status") in {"failed", "rejected", "timed_out"}
+        or any(type(item.get("exit_code")) is int and item["exit_code"] != 0 for item in commands)
+        else "unknown"
+    )
+    scoreability = receipt.get("outcome_scoreability")
+    scoreable = isinstance(scoreability, dict) and scoreability.get("scoreable") is True
+    payload = {
+        "repo": repo,
+        "run_id": run_id,
+        "head_sha": head,
+        "receipt_digest": hashlib.sha256(raw_bytes).hexdigest(),
+        "command_digest": hashlib.sha256(
+            json.dumps(planned, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        ).hexdigest(),
+        "result": result,
+        "scoreable": scoreable,
+    }
+    try:
+        final_tree, final_head = localio.tree_fingerprint_with_head(target)
+        final_status = subprocess.run(
+            ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+            cwd=target,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("repository state is unavailable") from None
+    if final_status.returncode != 0 or final_status.stdout or (final_tree, final_head) != (tree, head):
+        raise ValueError("repository changed while preparing the focused-gate receipt")
+    response = fetch_json(
+        hub_url.rstrip("/") + "/ci",
+        token=node_token,
+        body={"local_gates": [payload]},
+    )
+    if response.get("local_gates") != 1:
+        raise ValueError("Hub did not acknowledge focused-gate receipt")
+    return {"repo": repo, "head_sha": head, "result": result, "scoreable": scoreable}
 
 
 class NodeState:

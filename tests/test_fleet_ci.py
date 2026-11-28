@@ -63,6 +63,59 @@ def put(conn, *, events=(), repositories=()):
     return ci.store(conn, {"events": list(events), "repositories": list(repositories)}, now=NOW)
 
 
+def test_local_gate_receipt_is_separate_and_bound_to_current_head(db):
+    from brigade import fleet_ci_board as ci, fleet_ci_page as page
+
+    put(db, repositories=[observation()])
+    receipt = {
+        "repo": "example/public",
+        "run_id": "20261021-120000-work-verify-a1b2c3",
+        "head_sha": HEAD,
+        "receipt_digest": "1" * 64,
+        "command_digest": "2" * 64,
+        "result": "pass",
+        "scoreable": False,
+    }
+    ci.store(db, {"local_gates": [receipt]}, now=NOW, node_id="node-a")
+    view = ci.load_view(db, now=NOW)["repositories"][0]
+    assert view["required"]["state"] == "unknown"
+    assert view["local_gate"] == {
+        **{key: value for key, value in receipt.items() if key != "repo"},
+        "observed_at": NOW,
+        "current": True,
+        "source": "node-local-verify",
+        "freshness": "fresh",
+    }
+    rendered = page.render(ci.load_view(db, now=NOW), nonce="fixture")
+    assert "Local gate: pass at SHA" in rendered
+    assert "non-scoreable" in rendered
+    assert "Required checks" in rendered
+    assert "node-a" not in rendered
+    stale_view = ci.load_view(db, now="2026-10-21T14:00:00Z")["repositories"][0]
+    assert stale_view["head"]["freshness"] == "stale"
+    assert stale_view["local_gate"]["current"] is False
+
+    ci.store(
+        db,
+        {"local_gates": [{**receipt, "head_sha": OLD, "run_id": "20261021-120001-work-verify-b2c3d4"}]},
+        now=NOW,
+        node_id="node-a",
+    )
+    view = ci.load_view(db, now=NOW)["repositories"][0]
+    assert view["local_gate"]["head_sha"] == OLD
+    assert view["local_gate"]["current"] is False
+    assert view["required"]["state"] == "unknown"
+    rendered = page.render(ci.load_view(db, now=NOW), nonce="fixture")
+    assert "stale head · not current coverage" in rendered
+
+
+def test_local_gate_requires_authenticated_node_identity(db):
+    from brigade import fleet_ci_board as ci
+
+    with pytest.raises(ValueError, match="node identity"):
+        ci.store(db, {"local_gates": []}, now=NOW)
+
+
 def check(**changes):
     value = dict(
         repo="example/public",
@@ -221,6 +274,30 @@ def test_hub_network_denied_ingest_read_and_admin_refresh(tmp_path, monkeypatch)
     h, out, _ = handler(tmp_path, "/ci", token, {"events": [event()], "repositories": [observation()]})
     h.do_POST()
     assert out[0][0] == 200
+    h, out, _ = handler(
+        tmp_path,
+        "/ci",
+        token,
+        {
+            "local_gates": [
+                {
+                    "repo": "example/public",
+                    "run_id": "20261021-120000-work-verify-a1b2c3",
+                    "head_sha": HEAD,
+                    "receipt_digest": "1" * 64,
+                    "command_digest": "2" * 64,
+                    "result": "pass",
+                    "scoreable": False,
+                }
+            ]
+        },
+    )
+    h.do_POST()
+    assert out[0] == (200, {"events": 0, "repositories": 0, "local_gates": 1})
+    h, out, _ = handler(tmp_path, "/ci", token)
+    h.do_GET()
+    assert out[0][1]["repositories"][0]["local_gate"]["result"] == "pass"
+    assert out[0][1]["repositories"][0]["local_gate"]["current"] is False
     h, out, _ = handler(tmp_path, "/ci/refresh", "example-admin", {"repo": "example/public"})
     h.do_POST()
     assert out[0] == (202, {"queued": True})

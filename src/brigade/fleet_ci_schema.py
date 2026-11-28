@@ -19,5 +19,10 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         "received_at TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(repo, head))",
         "CREATE TABLE IF NOT EXISTS ci_relay_watermarks (repo TEXT NOT NULL, relay TEXT NOT NULL, "
         "cursor INTEGER NOT NULL, PRIMARY KEY(repo, relay))",
+        "CREATE TABLE IF NOT EXISTS ci_local_gates (repo TEXT NOT NULL, node_id TEXT NOT NULL, run_id TEXT NOT NULL, "
+        "head_sha TEXT NOT NULL, receipt_digest TEXT NOT NULL, command_digest TEXT NOT NULL, result TEXT NOT NULL, "
+        "scoreable INTEGER NOT NULL, observed_at TEXT NOT NULL, "
+        "PRIMARY KEY(repo, node_id, run_id))",
+        "CREATE INDEX IF NOT EXISTS ci_local_gates_recent ON ci_local_gates(repo, observed_at DESC)",
     ):
         conn.execute(statement)
