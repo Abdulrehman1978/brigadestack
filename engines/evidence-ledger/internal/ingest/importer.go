@@ -104,7 +104,7 @@ type ScanRecorder func(sourceKind, generatedHash string, file sources.FileScan) 
 // (INSERT OR IGNORE), so a crash mid-import loses at most the open batch and a
 // re-run safely resumes.
 func ImportAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, progress func(inserted int)) (AdapterResult, error) {
-	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, progress, nil, 0)
+	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, progress, nil, 0, nil)
 }
 
 // ImportNativeReaderProgress is ImportAdapterReaderProgress plus an
@@ -112,16 +112,16 @@ func ImportAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 // after each source file; the reader commits all records seen so far before
 // calling recordScan, so a scan row never gets ahead of its records.
 func ImportNativeReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, progress func(inserted int), recordScan ScanRecorder) (AdapterResult, error) {
-	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, progress, recordScan, 0)
+	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, progress, recordScan, 0, nil)
 }
 
 // ImportFilesReader requires a completion marker for every requested file and
 // keeps unfinished relation resolution durable across crawl invocations.
-func ImportFilesReader(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, expectedFiles int, recordScan ScanRecorder) (AdapterResult, error) {
-	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, nil, recordScan, expectedFiles)
+func ImportFilesReader(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, expectedFiles int, recordScan ScanRecorder, retryFinal func(func() error) error) (AdapterResult, error) {
+	return importAdapterReaderProgress(db, r, sourcePath, sourceOverride, nil, recordScan, expectedFiles, retryFinal)
 }
 
-func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, progress func(inserted int), recordScan ScanRecorder, expectedFiles int) (result AdapterResult, retErr error) {
+func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOverride string, progress func(inserted int), recordScan ScanRecorder, expectedFiles int, retryFinal func(func() error) error) (result AdapterResult, retErr error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sourceKind := sourceOverride
 
@@ -149,6 +149,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	warnedOverrideKinds := map[string]bool{}
 	nativeFileOpen := false
 	markers := 0
+	rejected := 0
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -188,6 +189,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	scanErr := sources.EachLine(r, sources.MaxLineBytes, func(raw []byte, tooLong bool, size int64, terminated bool) error {
 		ordinal++
 		if tooLong {
+			rejected++
 			result.Warnings = append(result.Warnings, fmt.Sprintf("line %d: line too long (%d bytes > %d limit), skipped", ordinal, size, sources.MaxLineBytes))
 			return nil
 		}
@@ -213,10 +215,14 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 					return err
 				}
 				generatedHash := "sha256:" + hex.EncodeToString(h.Sum(nil))
+				if expectedFiles > 0 {
+					file.Warnings += rejected
+				}
 				if err := recordScan(sourceKind, generatedHash, file); err != nil {
 					return err
 				}
 				nativeFileOpen = false
+				rejected = 0
 				markers++
 				return nil
 			}
@@ -225,6 +231,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 		_, _ = h.Write([]byte("\n"))
 		rec, err := adapter.Parse(line)
 		if err != nil {
+			rejected++
 			result.Warnings = append(result.Warnings, fmt.Sprintf("line %d: %s", ordinal, err))
 			return nil
 		}
@@ -273,53 +280,58 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	result.ImportID = importID
 	result.SourceHash = sourceHash
 
-	resolve := func() error {
+	finish := func(tx *sql.Tx) error {
+		var exists int
+		err := tx.QueryRow("select count(*) from imports where source_kind = ? and source_hash = ? and completed_at is not null", sourceKind, sourceHash).Scan(&exists)
+		if err != nil {
+			return err
+		}
+		result.AlreadyKnown = exists > 0
+		if !result.AlreadyKnown {
+			if _, err := tx.Exec(`insert or ignore into imports(id, source_kind, source_path, source_hash, started_at) values(?,?,?,?,?)`, importID, sourceKind, sourcePath, sourceHash, now); err != nil {
+				return err
+			}
+			for i, warning := range result.Warnings {
+				if _, err := tx.Exec(`insert or replace into import_warnings(import_id, ordinal, warning) values(?,?,?)`, importID, i+1, warning); err != nil {
+					return err
+				}
+			}
+		}
+		// Known-item replay can refresh ingest stamps and change which
+		// version an edge should target, even without a new audit row.
 		if _, err := resolveRelations(tx); err != nil {
 			return err
 		}
 		if expectedFiles > 0 {
-			_, err := tx.Exec(`delete from files_crawl_pending_relations`)
-			return err
+			if _, err := tx.Exec(`delete from files_crawl_pending_relations`); err != nil {
+				return err
+			}
 		}
-		return nil
+		if !result.AlreadyKnown {
+			if _, err := tx.Exec(`update imports set completed_at = ?, item_count = ?, warning_count = ? where id = ?`, now, result.Inserted, len(result.Warnings), importID); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
 	}
-	var exists int
-	err = tx.QueryRow("select count(*) from imports where source_kind = ? and source_hash = ? and completed_at is not null", sourceKind, sourceHash).Scan(&exists)
-	if err != nil {
-		return result, err
-	}
-	if exists > 0 {
-		// Same content already fully imported. Batches above may still have
-		// refreshed known-item ingest stamps (v1 -> v2 -> identical v1), so
-		// resolve relations before returning without writing a duplicate import
-		// row or minting items/events.
-		if err := resolve(); err != nil {
+	if retryFinal == nil {
+		if err := finish(tx); err != nil {
 			return result, err
 		}
-		result.AlreadyKnown = true
-		if err := tx.Commit(); err != nil {
+	} else {
+		// All records were committed before the last marker. Finalize in a
+		// fresh transaction on contention without reopening the exporter.
+		_ = tx.Rollback()
+		if err := retryFinal(func() error {
+			finalTx, err := db.Begin()
+			if err != nil {
+				return err
+			}
+			defer finalTx.Rollback()
+			return finish(finalTx)
+		}); err != nil {
 			return result, err
 		}
-		committed = true
-		durableInserted = result.Inserted
-		return result, nil
-	}
-	if _, err := tx.Exec(`insert or ignore into imports(id, source_kind, source_path, source_hash, started_at) values(?,?,?,?,?)`, importID, sourceKind, sourcePath, sourceHash, now); err != nil {
-		return result, err
-	}
-	for i, warning := range result.Warnings {
-		if _, err := tx.Exec(`insert or replace into import_warnings(import_id, ordinal, warning) values(?,?,?)`, importID, i+1, warning); err != nil {
-			return result, err
-		}
-	}
-	if err := resolve(); err != nil {
-		return result, err
-	}
-	if _, err := tx.Exec(`update imports set completed_at = ?, item_count = ?, warning_count = ? where id = ?`, now, result.Inserted, len(result.Warnings), importID); err != nil {
-		return result, err
-	}
-	if err := tx.Commit(); err != nil {
-		return result, err
 	}
 	committed = true
 	durableInserted = result.Inserted

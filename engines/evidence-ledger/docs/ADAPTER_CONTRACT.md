@@ -289,11 +289,18 @@ Cursor-bearing receipt imports require an explicit `complete` or `already_known`
 ### Batched native file completion
 
 The bounded files crawler gives the exporter a newline-delimited `--file-list -`
-stream. The exporter emits an internal completion marker after every requested
-file in list order. The ledger commits the preceding adapter records before
-committing the file scan, crawl cache entry, and traversal checkpoint together
-in a second SQLite transaction. A warning or unreadable path can advance
-traversal and leaves the file uncached.
+stream for paths without line breaks. The exporter emits an internal
+completion marker after every requested file in list order. A path containing
+a newline or carriage return travels as one positional argument to the
+single-file exporter. The ledger adds its marker after the exporter exits
+successfully.
+
+The ledger commits the preceding adapter records before committing the file
+scan, crawl cache entry, and traversal checkpoint together in a second SQLite
+transaction. An exporter warning or a rejected adapter record leaves that
+file uncached. An unreadable path can advance traversal and remains eligible
+for another sweep. A queued file without a marker holds the resume cursor
+behind that file, even if the walk has seen later entries.
 
 A malformed final JSON fragment or EOF before all requested files have markers
 makes the stream incomplete. In the internal import result, `status` is
@@ -306,8 +313,9 @@ prefix are preserved. The unmarked suffix gets no new scan or cache entries
 and remains eligible for export on replay.
 
 In the `crawl files --json` result, `complete` describes traversal and
-`files_parsed` counts files cached after a marker. A budget stop returns
-`complete: false` with a resume cursor. Other framing failures produce warnings for unmarked files or for a malformed
-tail after the last marker. Relation resolution for committed records stays pending in the
-archive until a subsequent files import finishes or a replay completes without
-needing an exporter.
+`files_parsed` counts distinct files cached after a marker, including across
+SQLite busy retries. A budget stop returns `complete: false` with a resume
+cursor. Other framing failures produce warnings for unmarked files or for a
+malformed tail after the last marker. Relation resolution for committed
+records stays pending in the archive until a subsequent files import finishes
+or a replay completes without needing an exporter.

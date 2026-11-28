@@ -169,12 +169,14 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 		}
 		return err
 	}
-	exported, parsed, skipped, inserted := 0, 0, 0, 0
+	exported, skipped, inserted := 0, 0, 0
+	parsedFiles := map[string]bool{}
 	type pendingFile struct {
 		path, exportPath, digest string
 		stat                     fs.FileInfo
 	}
 	batch := []pendingFile{}
+	singlePath := ""
 	collecting := true
 	pending := false
 	entries := 0
@@ -191,16 +193,19 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 	// WalkDir orders siblings, not full paths. NUL-separated components preserve
 	// that order, including a directory named a next to a file named a.txt.
 	order := func(path string) string { return strings.ReplaceAll(path, string(filepath.Separator), "\x00") }
+	warnAndInvalidate := func(path string, err error) error {
+		warnings = append(warnings, fmt.Sprintf("%s: %s", path, err))
+		return retryBusy(func() error {
+			_, err := db.Exec(`delete from files_crawl_cache where profile=? and path=?`, cacheProfile, path)
+			return err
+		})
+	}
 	warnAndCheckpoint := func(path string, err error) error {
 		if collecting && len(batch) > 0 {
 			pending = true
 			return fs.SkipAll
 		}
-		warnings = append(warnings, fmt.Sprintf("%s: %s", path, err))
-		if err := retryBusy(func() error {
-			_, err := db.Exec(`delete from files_crawl_cache where profile=? and path=?`, cacheProfile, path)
-			return err
-		}); err != nil {
+		if err := warnAndInvalidate(path, err); err != nil {
 			return err
 		}
 		if order(path) > order(cursor) {
@@ -234,7 +239,7 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 		entries++
 		name := strings.ToLower(d.Name())
 		if d.IsDir() {
-			if order(path) > order(cursor) {
+			if len(batch) == 0 && order(path) > order(cursor) {
 				cursor = path
 			}
 			if path != root && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "backup" || name == "backups" || name == "deleted") {
@@ -242,8 +247,12 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 			}
 			return nil
 		}
+		// Once a cold file is queued, only its completion marker can
+		// advance the cursor. Ignored entries may follow it in this walk.
 		cursorBeforeFile := cursor
-		cursor = path
+		if len(batch) == 0 {
+			cursor = path
+		}
 		if !d.Type().IsRegular() || strings.HasPrefix(name, ".") || strings.Contains(name, ".bak") || strings.Contains(name, "backup") {
 			return nil
 		}
@@ -318,6 +327,19 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 				exportPath = inputPath
 			}
 		}
+		// The external batch protocol is line-delimited. Pass paths with
+		// line breaks as a single argv entry using the single-file interface.
+		single := strings.ContainsAny(exportPath, "\r\n")
+		if len(batch) > 0 && (single || singlePath != "") {
+			pending = true
+			return fs.SkipAll
+		}
+		if single {
+			singlePath = exportPath
+			if strings.HasPrefix(singlePath, "-") {
+				singlePath = "." + string(filepath.Separator) + singlePath
+			}
+		}
 		batch = append(batch, pendingFile{path: path, exportPath: exportPath, digest: digest, stat: stat})
 		exported++
 		return nil
@@ -330,30 +352,30 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 		err = retryBusy(func() error {
 			attemptCtx, cancelAttempt := context.WithCancel(ctx)
 			defer cancelAttempt()
-			cmd := exec.CommandContext(attemptCtx, "sourceharvest", "files", "--file-list", "-", "--source", *source, "--collection", *collection, "--collection-kind", *kind, "--glob", *glob, "--out", "-", "--json")
-			stdin, pipeErr := cmd.StdinPipe()
-			if pipeErr != nil {
-				return pipeErr
+			exportArgs := []string{"files", "--file-list", "-"}
+			if singlePath != "" {
+				exportArgs = []string{"files", singlePath}
 			}
-			stdout, pipeErr := cmd.StdoutPipe()
-			if pipeErr != nil {
-				return pipeErr
+			exportArgs = append(exportArgs, "--source", *source, "--collection", *collection, "--collection-kind", *kind, "--glob", *glob, "--out", "-", "--json")
+			cmd := exec.CommandContext(attemptCtx, "sourceharvest", exportArgs...)
+			if singlePath == "" {
+				var list strings.Builder
+				for _, file := range batch {
+					list.WriteString(file.exportPath)
+					list.WriteByte('\n')
+				}
+				cmd.Stdin = strings.NewReader(list.String())
 			}
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
-			if startErr := cmd.Start(); startErr != nil {
+			stdout, wait, startErr := startFilesCrawlExporter(cmd, singlePath, &stderr)
+			if startErr != nil {
 				if ctx.Err() != nil {
 					pending = true
 					return fs.SkipAll
 				}
 				return toolpath.WrapExecErr("sourceharvest", toolpath.HintSourceHarvest, startErr)
 			}
-			go func() {
-				defer stdin.Close()
-				for _, file := range batch {
-					fmt.Fprintln(stdin, file.exportPath)
-				}
-			}()
 			completed := 0
 			var incomplete []string
 			recordScan := func(sourceKind, generatedHash string, scan sources.FileScan) error {
@@ -377,43 +399,46 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 				}
 				// The importer commits records first. Scan, cache, and cursor
 				// then commit together, so replay can only skip committed data.
-				tx, err := db.Begin()
-				if err != nil {
-					return err
-				}
-				defer tx.Rollback()
-				if err := ingest.RecordSourceScansTx(tx, sourceKind, generatedHash, []sources.FileScan{scan}, true); err != nil {
-					return err
-				}
-				if scan.Warnings > 0 {
-					_, err = tx.Exec(`delete from files_crawl_cache where profile=? and path=?`, cacheProfile, file.path)
-				} else {
-					_, err = tx.Exec(`insert into files_crawl_cache values(?,?,?) on conflict(profile,path) do update set hash=excluded.hash`, cacheProfile, file.path, file.digest)
-				}
-				if err != nil {
-					return err
-				}
-				if _, err := tx.Exec(`insert into files_crawl_cursor values(?,?) on conflict(profile) do update set path=excluded.path`, profile, file.path); err != nil {
-					return err
-				}
-				if err := tx.Commit(); err != nil {
+				if err := retryBusy(func() error {
+					tx, err := db.Begin()
+					if err != nil {
+						return err
+					}
+					defer tx.Rollback()
+					if err := ingest.RecordSourceScansTx(tx, sourceKind, generatedHash, []sources.FileScan{scan}, true); err != nil {
+						return err
+					}
+					if scan.Warnings > 0 {
+						_, err = tx.Exec(`delete from files_crawl_cache where profile=? and path=?`, cacheProfile, file.path)
+					} else {
+						_, err = tx.Exec(`insert into files_crawl_cache values(?,?,?) on conflict(profile,path) do update set hash=excluded.hash`, cacheProfile, file.path, file.digest)
+					}
+					if err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`insert into files_crawl_cursor values(?,?) on conflict(profile) do update set path=excluded.path`, profile, file.path); err != nil {
+						return err
+					}
+					return tx.Commit()
+				}); err != nil {
 					return err
 				}
 				cursor = file.path
 				completed++
 				if scan.Warnings > 0 {
 					incomplete = append(incomplete, file.path)
+					delete(parsedFiles, file.path)
 				} else {
-					parsed++
+					parsedFiles[file.path] = true
 				}
 				return nil
 			}
-			result, importErr := ingest.ImportFilesReader(db, stdout, "sourceharvest://files "+root, *source, len(batch), recordScan)
+			result, importErr := ingest.ImportFilesReader(db, stdout, "sourceharvest://files "+root, *source, len(batch), recordScan, retryBusy)
 			if importErr != nil {
 				_ = stdout.Close()
 				cancelAttempt()
 			}
-			waitErr := cmd.Wait()
+			waitErr := wait()
 			inserted += result.Inserted
 			if ctx.Err() == context.DeadlineExceeded {
 				pending = true
@@ -427,8 +452,8 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 					warnings = append(warnings, fmt.Sprintf("sourceharvest: %s: %v", strings.TrimSpace(stderr.String()), waitErr))
 				}
 				for _, file := range batch[completed:] {
-					if checkpointErr := warnAndCheckpoint(file.path, importErr); checkpointErr != nil {
-						return checkpointErr
+					if invalidateErr := warnAndInvalidate(file.path, importErr); invalidateErr != nil {
+						return invalidateErr
 					}
 				}
 				return nil
@@ -476,13 +501,50 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 		pending = true
 		cursor = resumeCursor
 	}
-	result := map[string]any{"status": "complete", "inserted_items": inserted, "files_parsed": parsed, "files_skipped": skipped, "warnings": warnings, "complete": !pending, "resume_cursor": cursor}
+	result := map[string]any{"status": "complete", "inserted_items": inserted, "files_parsed": len(parsedFiles), "files_skipped": skipped, "warnings": warnings, "complete": !pending, "resume_cursor": cursor}
 	if asJSON {
 		writeJSON(out, result)
 	} else {
-		fmt.Fprintf(out, "imported=%d files_parsed=%d files_skipped=%d complete=%v resume_cursor=%q warnings=%d\n", inserted, parsed, skipped, !pending, cursor, len(warnings))
+		fmt.Fprintf(out, "imported=%d files_parsed=%d files_skipped=%d complete=%v resume_cursor=%q warnings=%d\n", inserted, len(parsedFiles), skipped, !pending, cursor, len(warnings))
 	}
 	return 0
+}
+
+// The single-file interface has no marker. Seal its output only after a
+// successful process exit, then let the same importer validate and commit it.
+func startFilesCrawlExporter(cmd *exec.Cmd, singlePath string, stderr *bytes.Buffer) (io.ReadCloser, func() error, error) {
+	if singlePath == "" {
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := cmd.Start(); err != nil {
+			return nil, nil, err
+		}
+		return stdout, cmd.Wait, nil
+	}
+	reader, writer := io.Pipe()
+	cmd.Stdout = writer
+	if err := cmd.Start(); err != nil {
+		_ = writer.Close()
+		_ = reader.Close()
+		return nil, nil, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		if err == nil {
+			summary := parseSourceHarvestSummary(stderr.Bytes())
+			if _, err = io.WriteString(writer, "\n"); err == nil {
+				err = ingest.WriteSourceScanSentinel(writer, sources.FileScan{
+					Path: singlePath, Records: summary.Records, Warnings: len(summary.Warnings),
+				})
+			}
+		}
+		_ = writer.Close()
+		done <- err
+	}()
+	return reader, func() error { return <-done }, nil
 }
 
 func prepareFilesCrawlDB(db *sql.DB) error {

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"math"
@@ -55,6 +56,18 @@ if [ "$2" = "--file-list" ]; then
   exit 0
 fi
 path="$2"
+if [ "$path" = "$FILES_CRAWL_ARGV_PATH" ]; then
+  printf '%s\n' "$FILES_CRAWL_ARGV_RECORD"
+  printf '{"records":1}\n' >&2
+  exit 0
+fi
+if [ "${path##*/}" = "$FILES_CRAWL_HOLD_PATH" ]; then
+  while [ ! -f "$FILES_CRAWL_HOLD_GATE" ]; do sleep 0.01; done
+fi
+if [ -n "$FILES_CRAWL_REJECT" ] && [ "${path##*/}" = "000.txt" ]; then
+  printf 'invalid record\n'
+  exit 0
+fi
 if [ -n "$FILES_CRAWL_REWRITE" ]; then printf "later" > "$path"; fi
 if [ -n "$FILES_CRAWL_ATTEMPTS" ]; then printf "attempt\n" >> "$FILES_CRAWL_ATTEMPTS"; fi
 if [ -n "$FILES_CRAWL_SLOW" ] && [ "${path##*/}" = "001.txt" ]; then exec sleep 5; fi
@@ -239,6 +252,135 @@ func TestFilesCrawlCompletionWritesRollBackTogether(t *testing.T) {
 		Scan(&items, &scans, &cache, &cursors)
 	if err != nil || items != 1 || scans != 0 || cache != 0 || cursors != 0 {
 		t.Fatalf("expected only the item commit: items=%d scans=%d cache=%d cursors=%d err=%v", items, scans, cache, cursors, err)
+	}
+}
+
+func TestFilesCrawlTimeoutBeforeFirstMarkerKeepsQueuedFile(t *testing.T) {
+	withTempHome(t)
+	filesExporter(t)
+	root := t.TempDir()
+	for _, name := range []string{"001.txt", "z.bin"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("FILES_CRAWL_SLOW", "1")
+	stopped := runJSON(t, "crawl", "files", root, "--budget", "300ms", "--json")
+	if stopped["complete"] != false || stopped["resume_cursor"] == filepath.Join(root, "z.bin") {
+		t.Fatalf("timeout advanced past an uncommitted file: %v", stopped)
+	}
+	t.Setenv("FILES_CRAWL_SLOW", "")
+	resumed := runJSON(t, "crawl", "files", root, "--json")
+	if resumed["complete"] != true || resumed["files_parsed"] != float64(1) || resumed["inserted_items"] != float64(1) {
+		t.Fatalf("resume did not import the queued file: %v", resumed)
+	}
+}
+
+func TestFilesCrawlImporterRejectionLeavesOnlyThatFileUncached(t *testing.T) {
+	withTempHome(t)
+	filesExporter(t)
+	root := t.TempDir()
+	for _, name := range []string{"000.txt", "001.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("FILES_CRAWL_REJECT", "1")
+	first := runJSON(t, "crawl", "files", root, "--json")
+	if first["files_parsed"] != float64(1) || first["inserted_items"] != float64(1) ||
+		!strings.Contains(fmt.Sprint(first["warnings"]), "export incomplete") {
+		t.Fatalf("importer rejection was treated as a clean export: %v", first)
+	}
+	t.Setenv("FILES_CRAWL_REJECT", "")
+	retry := runJSON(t, "crawl", "files", root, "--json")
+	if retry["files_parsed"] != float64(1) || retry["inserted_items"] != float64(1) {
+		t.Fatalf("rejected file did not replay: %v", retry)
+	}
+}
+
+func TestFilesCrawlBusyRetryCountsEachCompletedFileOnce(t *testing.T) {
+	withTempHome(t)
+	filesExporter(t)
+	root := t.TempDir()
+	for _, name := range []string{"000.txt", "001.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holder, _, err := openMigrated()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if err := prepareFilesCrawlDB(holder); err != nil {
+		t.Fatal(err)
+	}
+	holder.SetMaxOpenConns(1)
+	gate, starts := filepath.Join(root, "gate"), filepath.Join(root, "starts")
+	t.Setenv("FILES_CRAWL_HOLD_PATH", "001.txt")
+	t.Setenv("FILES_CRAWL_HOLD_GATE", gate)
+	t.Setenv("FILES_CRAWL_STARTS", starts)
+	released := make(chan error, 1)
+	go func() {
+		waitFor := func(ready func() (bool, error)) error {
+			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+				done, err := ready()
+				if done || err != nil {
+					return err
+				}
+				time.Sleep(time.Millisecond)
+			}
+			return fmt.Errorf("fixture event did not arrive before deadline")
+		}
+		if err := waitFor(func() (bool, error) {
+			var count int
+			err := holder.QueryRow("select count(*) from files_crawl_cache").Scan(&count)
+			return count == 1, err
+		}); err != nil {
+			released <- err
+			return
+		}
+		if _, err := holder.Exec("BEGIN IMMEDIATE"); err != nil {
+			released <- err
+			return
+		}
+		err := os.WriteFile(gate, nil, 0600)
+		if err == nil {
+			err = waitFor(func() (bool, error) {
+				data, err := os.ReadFile(starts)
+				return bytes.Count(data, []byte("start\n")) >= 2, err
+			})
+		}
+		_, rollbackErr := holder.Exec("ROLLBACK")
+		released <- errors.Join(err, rollbackErr)
+	}()
+	got := runJSON(t, "crawl", "files", root, "--budget", "5s", "--json")
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	if got["complete"] != true || got["files_parsed"] != float64(2) || got["inserted_items"] != float64(2) {
+		t.Fatalf("retry counted a marked file more than once: %v", got)
+	}
+}
+
+func TestFilesCrawlPreservesNewlinesInFileNames(t *testing.T) {
+	withTempHome(t)
+	filesExporter(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "a\nb.txt")
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	record := fmt.Sprintf(`{"schema":%q,"source":{"kind":"files","name":"files"},"collection":{"external_id":"fixture","kind":"files","name":"fixture"},"item":{"external_id":%q,"kind":"file","text":"fixture"},"raw":{"format":"text","path":%q}}`, adapter.SchemaV1, path, path)
+	t.Setenv("FILES_CRAWL_ARGV_PATH", path)
+	t.Setenv("FILES_CRAWL_ARGV_RECORD", record)
+	got := runJSON(t, "crawl", "files", root, "--json")
+	if got["complete"] != true || got["files_parsed"] != float64(1) || got["inserted_items"] != float64(1) {
+		t.Fatalf("crawl split the newline path: %v", got)
+	}
+	warm := runJSON(t, "crawl", "files", root, "--json")
+	if warm["files_skipped"] != float64(1) {
+		t.Fatalf("newline path was not cached: %v", warm)
 	}
 }
 
