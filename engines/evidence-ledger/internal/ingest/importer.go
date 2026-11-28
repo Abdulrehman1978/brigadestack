@@ -141,6 +141,7 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	h := sha256.New()
 	ordinal := int64(0)
 	warnedOverrideKinds := map[string]bool{}
+	nativeFileOpen := false
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -198,7 +199,11 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 					return err
 				}
 				generatedHash := "sha256:" + hex.EncodeToString(h.Sum(nil))
-				return recordScan(sourceKind, generatedHash, file)
+				if err := recordScan(sourceKind, generatedHash, file); err != nil {
+					return err
+				}
+				nativeFileOpen = false
+				return nil
 			}
 		}
 		_, _ = h.Write(line)
@@ -215,6 +220,9 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 		}
 		if sourceOverride != "" {
 			rec.Source.Kind = sourceOverride
+		}
+		if recordScan != nil {
+			nativeFileOpen = true
 		}
 		if sourceKind == "" && rec.Source.Kind != "" {
 			sourceKind = rec.Source.Kind
@@ -237,6 +245,9 @@ func importAdapterReaderProgress(db *sql.DB, r io.Reader, sourcePath, sourceOver
 	})
 	if scanErr != nil {
 		return result, scanErr
+	}
+	if nativeFileOpen {
+		return result, fmt.Errorf("%w: native stream ended before file completion marker", ErrTruncatedFinalRecord)
 	}
 	sourceHash := "sha256:" + hex.EncodeToString(h.Sum(nil))
 	if sourceKind == "" {

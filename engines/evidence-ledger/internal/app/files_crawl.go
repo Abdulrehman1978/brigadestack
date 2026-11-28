@@ -170,6 +170,12 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 		return err
 	}
 	exported, parsed, skipped, inserted := 0, 0, 0, 0
+	type pendingFile struct {
+		path, exportPath, digest string
+		stat                     fs.FileInfo
+	}
+	batch := []pendingFile{}
+	collecting := true
 	pending := false
 	entries := 0
 	checkpoint := func(path string) error {
@@ -186,6 +192,10 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 	// that order, including a directory named a next to a file named a.txt.
 	order := func(path string) string { return strings.ReplaceAll(path, string(filepath.Separator), "\x00") }
 	warnAndCheckpoint := func(path string, err error) error {
+		if collecting && len(batch) > 0 {
+			pending = true
+			return fs.SkipAll
+		}
 		warnings = append(warnings, fmt.Sprintf("%s: %s", path, err))
 		if err := retryBusy(func() error {
 			_, err := db.Exec(`delete from files_crawl_cache where profile=? and path=?`, cacheProfile, path)
@@ -251,6 +261,10 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 			return warnAndCheckpoint(path, err)
 		}
 		if stat.Size() > filesCrawlMaxBytes {
+			if len(batch) > 0 {
+				pending = true
+				return fs.SkipAll
+			}
 			warnings = append(warnings, fmt.Sprintf("%s: exceeds file size cap", path))
 			return checkpoint(path)
 		}
@@ -264,6 +278,10 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 			return warnAndCheckpoint(path, err)
 		}
 		if len(data) > filesCrawlMaxBytes {
+			if len(batch) > 0 {
+				pending = true
+				return fs.SkipAll
+			}
 			warnings = append(warnings, fmt.Sprintf("%s: exceeds file size cap", path))
 			return checkpoint(path)
 		}
@@ -275,6 +293,10 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 			return err
 		}
 		if known == digest {
+			if len(batch) > 0 {
+				pending = true
+				return fs.SkipAll
+			}
 			skipped++
 			return checkpoint(path)
 		}
@@ -296,84 +318,135 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 				exportPath = inputPath
 			}
 		}
-		return retryBusy(func() error {
-			if ctx.Err() != nil || exported >= *maxFiles {
-				pending = true
-				return fs.SkipAll
-			}
+		batch = append(batch, pendingFile{path: path, exportPath: exportPath, digest: digest, stat: stat})
+		exported++
+		return nil
+	})
+	collecting = false
+	if err == fs.SkipAll {
+		err = nil
+	}
+	if err == nil && len(batch) > 0 {
+		err = retryBusy(func() error {
 			attemptCtx, cancelAttempt := context.WithCancel(ctx)
 			defer cancelAttempt()
-			cmd := exec.CommandContext(attemptCtx, "sourceharvest", "files", exportPath, "--source", *source, "--collection", *collection, "--collection-kind", *kind, "--glob", *glob, "--out", "-", "--json")
-			stdout, err := cmd.StdoutPipe()
-			if err != nil {
-				return err
+			cmd := exec.CommandContext(attemptCtx, "sourceharvest", "files", "--file-list", "-", "--source", *source, "--collection", *collection, "--collection-kind", *kind, "--glob", *glob, "--out", "-", "--json")
+			stdin, pipeErr := cmd.StdinPipe()
+			if pipeErr != nil {
+				return pipeErr
+			}
+			stdout, pipeErr := cmd.StdoutPipe()
+			if pipeErr != nil {
+				return pipeErr
 			}
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
-			if err := cmd.Start(); err != nil {
+			if startErr := cmd.Start(); startErr != nil {
 				if ctx.Err() != nil {
 					pending = true
 					return fs.SkipAll
 				}
-				return toolpath.WrapExecErr("sourceharvest", toolpath.HintSourceHarvest, err)
+				return toolpath.WrapExecErr("sourceharvest", toolpath.HintSourceHarvest, startErr)
 			}
-			exported++
-			result, importErr := ingest.ImportAdapterReader(db, stdout, "sourceharvest://files "+path, "")
+			go func() {
+				defer stdin.Close()
+				for _, file := range batch {
+					fmt.Fprintln(stdin, file.exportPath)
+				}
+			}()
+			byPath := make(map[string]pendingFile, len(batch)*2)
+			for _, file := range batch {
+				byPath[filepath.Clean(file.path)] = file
+				byPath[filepath.Clean(file.exportPath)] = file
+			}
+			completed := map[string]bool{}
+			incomplete := map[string]bool{}
+			recordScan := func(sourceKind, generatedHash string, scan sources.FileScan) error {
+				file, ok := byPath[filepath.Clean(scan.Path)]
+				if !ok {
+					return fmt.Errorf("sourceharvest completed an unrequested file")
+				}
+				scan.Path = file.path
+				if scan.ContentHash == "" {
+					scan.ContentHash = "sha256:" + file.digest
+				}
+				if scan.Size == 0 {
+					scan.Size = file.stat.Size()
+				}
+				if scan.MTime == "" {
+					scan.MTime = file.stat.ModTime().UTC().Format(time.RFC3339Nano)
+				}
+				if err := ingest.RecordSourceScans(db, sourceKind, generatedHash, []sources.FileScan{scan}, true); err != nil {
+					return err
+				}
+				if scan.Warnings > 0 {
+					completed[file.path] = true
+					incomplete[file.path] = true
+					if _, err := db.Exec(`delete from files_crawl_cache where profile=? and path=?`, cacheProfile, file.path); err != nil {
+						return err
+					}
+					return checkpoint(file.path)
+				}
+				if _, err := db.Exec(`insert into files_crawl_cache values(?,?,?) on conflict(profile,path) do update set hash=excluded.hash`, cacheProfile, file.path, file.digest); err != nil {
+					return err
+				}
+				if err := checkpoint(file.path); err != nil {
+					return err
+				}
+				completed[file.path] = true
+				parsed++
+				return nil
+			}
+			result, importErr := ingest.ImportNativeReaderProgress(db, stdout, "sourceharvest://files "+root, *source, nil, recordScan)
 			if importErr != nil {
 				_ = stdout.Close()
 				cancelAttempt()
 			}
 			waitErr := cmd.Wait()
 			inserted += result.Inserted
-			truncated := errors.Is(importErr, ingest.ErrTruncatedFinalRecord)
-			if ctx.Err() == context.DeadlineExceeded && (importErr == nil || truncated) {
+			if ctx.Err() == context.DeadlineExceeded {
 				pending = true
 				return fs.SkipAll
 			}
-			if truncated {
-				return warnAndCheckpoint(path, importErr)
+			if errors.Is(importErr, ingest.ErrTruncatedFinalRecord) {
+				for _, file := range batch {
+					if !completed[file.path] {
+						if checkpointErr := warnAndCheckpoint(file.path, importErr); checkpointErr != nil {
+							return checkpointErr
+						}
+					}
+				}
+				return nil
 			}
 			if importErr != nil {
-				return fmt.Errorf("%s: %w", path, importErr)
+				return importErr
 			}
 			if waitErr != nil {
-				return warnAndCheckpoint(path, fmt.Errorf("sourceharvest: %s: %w", strings.TrimSpace(stderr.String()), waitErr))
+				warnings = append(warnings, fmt.Sprintf("sourceharvest: %s: %v", strings.TrimSpace(stderr.String()), waitErr))
+				return nil
 			}
 			summary := parseSourceHarvestSummary(stderr.Bytes())
 			warnings = append(warnings, summary.Warnings...)
 			warnings = append(warnings, result.Warnings...)
-			// Bad records and exporter warnings advance traversal but stay uncached.
-			// They are retried on the next sweep, rather than the next run.
-			if len(result.Warnings) > 0 || len(summary.Warnings) > 0 {
-				return warnAndCheckpoint(path, fmt.Errorf("export incomplete, left uncached"))
+			for _, file := range batch {
+				if incomplete[file.path] {
+					warnings = append(warnings, fmt.Sprintf("%s: export incomplete, left uncached", file.path))
+				}
 			}
-			// Keep scan inspection current as well as the profile-specific crawl cache.
-			summary.Path = path
-			if summary.Records == 0 {
-				summary.Records = result.Inserted
+			for _, file := range batch {
+				if !completed[file.path] {
+					if checkpointErr := warnAndCheckpoint(file.path, fmt.Errorf("export ended without a file completion marker")); checkpointErr != nil {
+						return checkpointErr
+					}
+				}
 			}
-			sourceKind := result.SourceKind
-			if sourceKind == "" {
-				sourceKind = *source
-			}
-			if err := ingest.RecordSourceScans(db, sourceKind, result.SourceHash, []sources.FileScan{{
-				Path: path, Size: stat.Size(), MTime: stat.ModTime().UTC().Format(time.RFC3339Nano),
-				ContentHash: "sha256:" + digest, Records: summary.Records,
-			}}, true); err != nil {
-				return err
-			}
-			// Write the cache before the checkpoint. A crash between them leaves
-			// the cursor behind a committed cache hit, avoiding another export.
-			if _, err := db.Exec(`insert into files_crawl_cache values(?,?,?) on conflict(profile,path) do update set hash=excluded.hash`, cacheProfile, path, digest); err != nil {
-				return err
-			}
-			if err := checkpoint(path); err != nil {
-				return err
-			}
-			parsed++
 			return nil
 		})
-	})
+	}
+	if err == fs.SkipAll {
+		pending = true
+		err = nil
+	}
 	if ingest.IsBusy(err) {
 		pending = true
 		err = nil
@@ -404,9 +477,9 @@ func crawlFiles(args []string, out, errw io.Writer, walkDir func(string, fs.Walk
 }
 
 func prepareFilesCrawlDB(db *sql.DB) error {
-	// This crawl owns one connection. Let the context-bounded retry loop handle
-	// locks instead of composing the connection's busy timeout with each retry.
-	db.SetMaxOpenConns(1)
+	// The native reader keeps its next transaction open while completion callbacks
+	// durably record scans, caches, and traversal checkpoints.
+	db.SetMaxOpenConns(2)
 	// Separate from source_scans: option changes and collections must not share
 	// cache identities. Existing archive migrations need no rewrite.
 	_, err := db.Exec(`create table if not exists files_crawl_cache (profile text not null, path text not null, hash text not null, primary key(profile,path));

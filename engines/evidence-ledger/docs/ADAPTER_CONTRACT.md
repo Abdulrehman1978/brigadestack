@@ -285,3 +285,19 @@ Known-item replay also restores an absent primary event using the stored item
 identity. Event-write failures roll back the open batch and prevent completion.
 
 Cursor-bearing receipt imports require an explicit `complete` or `already_known` status. A status-less result from an older binary leaves the export pending for replay with a repaired importer. A legacy binary exiting zero does not establish persistence.
+
+### Batched native file completion
+
+The bounded files crawler gives the exporter a newline-delimited `--file-list -`
+stream. The exporter emits an internal completion marker after every requested
+file. Each marker commits all preceding adapter records before the ledger writes
+the file scan, crawl cache entry, and traversal checkpoint, in that order. A
+warning or unreadable path can advance traversal, but it is not cached.
+
+A native stream that reaches EOF after adapter records but before their file
+completion marker is an interrupted import, even when the exporter was killed
+without leaving a partial JSON line. Its command result reports `partial` when
+an earlier marker committed records (otherwise `failed`), `inserted_items`
+counts only those committed records, and `errors` names the missing completion
+marker. No completed import audit row, file scan, or cache entry is written for
+the incomplete file; replay therefore starts from the last durable marker.

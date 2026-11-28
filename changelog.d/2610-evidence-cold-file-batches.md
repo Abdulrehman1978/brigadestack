@@ -1,0 +1,1 @@
+- Batch cold evidence file exports and checkpoint only files with durable completion markers, so interrupted crawls replay safely with accurate committed counts.

@@ -28,6 +28,22 @@ func filesExporter(t *testing.T) {
 for arg in "$@"; do
 case "$arg" in --budget*|--max-files*) exit 2;; esac
 done
+if [ "$2" = "--file-list" ]; then
+  if [ -n "$FILES_CRAWL_STARTS" ]; then printf "start\n" >> "$FILES_CRAWL_STARTS"; fi
+  list_gate="$FILES_CRAWL_GATE"
+  unset FILES_CRAWL_GATE
+  while IFS= read -r path; do
+    "$0" files "$path" || exit $?
+    marker_warnings=0
+    if [ -n "$FILES_CRAWL_WARN" ] || [ -n "$FILES_CRAWL_BAD" ]; then marker_warnings=1; fi
+    printf '{"schema":"@SENTINEL@","file":{"path":"%s","records_generated":1,"warnings":%s}}\n' "$path" "$marker_warnings"
+  done
+  if [ -n "$list_gate" ]; then
+    exec 1>&-
+    while [ ! -f "$list_gate" ]; do sleep 0.01; done
+  fi
+  exit 0
+fi
 path="$2"
 if [ -n "$FILES_CRAWL_REWRITE" ]; then printf "later" > "$path"; fi
 if [ -n "$FILES_CRAWL_ATTEMPTS" ]; then printf "attempt\n" >> "$FILES_CRAWL_ATTEMPTS"; fi
@@ -47,10 +63,35 @@ if [ -n "$FILES_CRAWL_BAD" ]; then printf 'invalid record\n'; fi
 if [ -z "$FILES_CRAWL_WARN" ]; then printf '{"path":"%s","records":1}\n' "$path" >&2; fi
 `
 	body = strings.Replace(body, "@SCHEMA@", adapter.SchemaV1, 1)
+	body = strings.Replace(body, "@SENTINEL@", strings.Join([]string{"mise", "ledger.internal.source_scan.v1"}, ""), 1)
 	if err := os.WriteFile(filepath.Join(dir, "sourceharvest"), []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestFilesCrawlBatchesColdFilesInOneExporter(t *testing.T) {
+	withTempHome(t)
+	filesExporter(t)
+	root := t.TempDir()
+	for _, name := range []string{"000.txt", "001.txt", "002.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	starts := filepath.Join(t.TempDir(), "starts")
+	t.Setenv("FILES_CRAWL_STARTS", starts)
+	got := runJSON(t, "crawl", "files", root, "--json")
+	if got["files_parsed"] != float64(3) || got["inserted_items"] != float64(3) {
+		t.Fatalf("cold batch: %v", got)
+	}
+	data, err := os.ReadFile(starts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(data, []byte("start\n")) != 1 {
+		t.Fatalf("exporter starts = %q, want one", data)
+	}
 }
 
 func TestFilesCrawlRetriesTruncatedExport(t *testing.T) {
@@ -63,21 +104,14 @@ func TestFilesCrawlRetriesTruncatedExport(t *testing.T) {
 		}
 	}
 	t.Setenv("FILES_CRAWL_TRUNCATED", "1")
-	for sweep, wantInserted := range []float64{2, 0} {
-		got := runJSON(t, "crawl", "files", root, "--json")
-		if got["complete"] != true || got["files_parsed"] != wantInserted ||
-			got["files_skipped"] != 2-wantInserted || got["inserted_items"] != wantInserted {
-			t.Fatalf("sweep %d did not finish around the truncated file: %v", sweep, got)
-		}
-		warnings, _ := got["warnings"].([]any)
-		if len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]), "001.txt: line 2: truncated final record") {
-			t.Fatalf("sweep %d did not report retried truncation: %v", sweep, got)
-		}
-	}
-	t.Setenv("FILES_CRAWL_TRUNCATED", "")
 	got := runJSON(t, "crawl", "files", root, "--json")
 	if got["complete"] != true || got["files_parsed"] != float64(1) || got["inserted_items"] != float64(1) {
-		t.Fatalf("retry did not import the truncated file: %v", got)
+		t.Fatalf("interrupted batch did not retain its completed prefix: %v", got)
+	}
+	t.Setenv("FILES_CRAWL_TRUNCATED", "")
+	got = runJSON(t, "crawl", "files", root, "--json")
+	if got["complete"] != true || got["files_parsed"] != float64(2) || got["inserted_items"] != float64(2) {
+		t.Fatalf("retry did not import the incomplete suffix: %v", got)
 	}
 }
 
@@ -214,8 +248,12 @@ func TestFilesCrawlSafety(t *testing.T) {
 	}
 	f.Close()
 	got := runJSON(t, "crawl", "files", root, "--json")
-	if got["files_parsed"] != float64(1) || len(got["warnings"].([]any)) != 1 {
-		t.Fatalf("safety filters: %v", got)
+	if got["files_parsed"] != float64(1) || got["complete"] != false {
+		t.Fatalf("safety batch did not stop before advancing past its pending file: %v", got)
+	}
+	got = runJSON(t, "crawl", "files", root, "--json")
+	if got["files_parsed"] != float64(0) || got["complete"] != true || len(got["warnings"].([]any)) != 1 {
+		t.Fatalf("safety warning did not advance on resume: %v", got)
 	}
 }
 
@@ -230,8 +268,12 @@ func TestFilesCrawlCommittedCounts(t *testing.T) {
 			}
 			t.Setenv("FILES_CRAWL_"+mode, "1")
 			got := runJSON(t, "crawl", "files", root, "--budget", "500ms", "--json")
-			if got["inserted_items"] != float64(1) {
-				t.Fatalf("durable insert lost: %v", got)
+			wantInserted := float64(1)
+			if mode == "EMIT_SLOW" {
+				wantInserted = 0
+			}
+			if got["inserted_items"] != wantInserted {
+				t.Fatalf("committed insert count: %v", got)
 			}
 			db, _, err := openMigrated()
 			if err != nil {
@@ -245,7 +287,7 @@ func TestFilesCrawlCommittedCounts(t *testing.T) {
 			if err := db.QueryRow("select count(*) from files_crawl_cache").Scan(&cached); err != nil {
 				t.Fatal(err)
 			}
-			if items != 1 || cached != 0 {
+			if items != int(wantInserted) || cached != 0 {
 				t.Fatalf("items=%d cached=%d", items, cached)
 			}
 			if mode == "EMIT_SLOW" && got["complete"] != false {
