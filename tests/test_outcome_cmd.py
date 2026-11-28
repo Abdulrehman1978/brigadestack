@@ -2349,11 +2349,40 @@ ROUTE_M = {"attached": True, "signals": ["code", "auth-surface", "needs-tests"],
 
 
 def test_route_manifest_and_fingerprint_are_order_stable():
-    a = outcome_cmd.route_manifest({"route": {"attached": True, "signals": ["code", "auth-surface"], "size": "S"}})
-    b = outcome_cmd.route_manifest({"route": {"attached": True, "signals": ["auth-surface", "code"], "size": "S"}})
+    a = outcome_cmd.route_manifest(
+        {
+            "route": {
+                "attached": True,
+                "signals": ["code", "auth-surface"],
+                "size": "S",
+                "risk_band": "raised",
+                "risk_signals": [{"class": "auth", "source": "task", "match": "login"}],
+            }
+        }
+    )
+    b = outcome_cmd.route_manifest(
+        {
+            "route": {
+                "attached": True,
+                "signals": ["auth-surface", "code"],
+                "size": "S",
+                "risk_band": "critical",
+                "risk_signals": [{"class": "crypto", "source": "path", "match": "crypto"}],
+            }
+        }
+    )
     assert a["path"] == "code"
     assert a["signals"] == ["auth-surface", "code"]
+    assert a["risk_band"] == "raised"
+    assert a["risk_signals"] == [{"class": "auth", "source": "task", "match": "login"}]
+    assert b["risk_band"] == "critical"
     assert outcome_cmd.route_fingerprint(a) == outcome_cmd.route_fingerprint(b)
+
+
+def test_route_manifest_missing_risk_metadata_is_nullable():
+    manifest = outcome_cmd.route_manifest({"route": {"attached": True, "signals": ["code"], "size": "S"}})
+    assert manifest["risk_band"] is None
+    assert manifest["risk_signals"] is None
 
 
 def test_route_manifest_unrouted_when_no_route():

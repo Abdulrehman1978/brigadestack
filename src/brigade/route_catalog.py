@@ -181,11 +181,16 @@ DEFAULT_CATALOG: dict = {
 
 # Keyword/path heuristics. Word-boundary matching keeps `ui` from firing on
 # `build`, `auth` on `author` is excluded by the negative guard below.
+_AUTH_PATTERN_TEXT = (
+    r"\b(auth(entication|orization)?|login|logout|token|secret|password|credential|permission|oauth|session|"
+    r"api.?key|private.?key|keyring)s?\b"
+)
+_AUTH_PATTERN = re.compile(_AUTH_PATTERN_TEXT)
 _SIGNAL_PATTERNS: list[tuple[str, str]] = [
     ("bug", r"\b(bug|fix(es|ed)?|broken|regression|crash(es|ing)?|fails?|failing|error)\b"),
     (
         "auth-surface",
-        r"\b(auth(entication|orization)?|login|logout|token|secret|password|credential|permission|oauth|session|api.?key)s?\b",
+        _AUTH_PATTERN_TEXT,
     ),
     (
         "ui-touched",
@@ -258,8 +263,24 @@ _CRYPTO_SEGMENTS = {"crypto", "cryptography", "signing", "hmac", "cipher"}
 _AUTH_RISK_SEGMENTS = _AUTH_SEGMENTS - {"secret", "secrets", "credentials"}
 _TIMEOUT_SEGMENTS = {"timeout", "timeouts", "deadline", "deadlines"}
 _RATE_LIMIT_SEGMENTS = {"ratelimit", "ratelimits", "throttle", "throttles"}
-_CREDENTIAL_PATTERN = re.compile(r"\b(secret|password|credential|api key|private key|keyring)s?\b")
-_CRYPTO_PATTERN = re.compile(r"\b(encrypt(ion|ed|ing)?|decrypt(ed|ing)?|cipher|hmac|signature|signing|nonce|tls)\b")
+_CREDENTIAL_WORDS = {
+    "secret",
+    "secrets",
+    "password",
+    "passwords",
+    "credential",
+    "credentials",
+    "api key",
+    "api keys",
+    "private key",
+    "private keys",
+    "keyring",
+    "keyrings",
+}
+_CRYPTO_PATTERN = re.compile(
+    r"\b(encrypt(ion|ed|ing)?|decrypt(ed|ing)?|cipher|hmac|signature|nonce|tls|gpg|sign-in-path)\b"
+    r"|\bsigning\s+(key|cert(ificate)?|signature)\b"
+)
 _MIGRATION_DATA_PATTERN = re.compile(r"\b(backfill|drop column|delete rows|rewrite data)\b")
 _MIGRATION_PATTERN = re.compile(r"\b(migration|migrate|schema|alter table|backfill|data model)\b")
 _TIMEOUT_PATTERN = re.compile(r"\b(timeout|deadline|ttl|keepalive|retry budget)s?\b")
@@ -270,53 +291,79 @@ def _path_segments(raw: str) -> set[str]:
     return {segment for segment in _PATH_SPLIT.split(raw.lower()) if segment}
 
 
-def derive_risk(signals, task: str, changed_paths=()) -> tuple[str, tuple[str, ...]]:
-    """Return the shadow risk band and the stable evidence that selected it."""
+def derive_risk(signals, task: str, changed_paths=()) -> tuple[str, tuple[dict[str, str], ...]]:
+    """Return the shadow risk band and structured evidence for every matching class."""
     signal_set = set(signals)
-    segments = set().union(*(_path_segments(path) for path in changed_paths)) if changed_paths else set()
     task_text = task.lower()
     docs_task = "docs" in signal_set
-    critical: list[str] = []
-    raised: list[str] = []
+    evidence: list[dict[str, str]] = []
+    critical_fired = False
+
+    def record(risk_class: str, source: str, match: str, band: str) -> None:
+        nonlocal critical_fired
+        item = {"class": risk_class, "source": source, "match": match}
+        if item not in evidence:
+            evidence.append(item)
+        critical_fired = critical_fired or band == "critical"
 
     if "destructive-op" in signal_set:
-        critical.append("destructive")
-    if segments & _CREDENTIAL_SEGMENTS or (not docs_task and _CREDENTIAL_PATTERN.search(task_text)):
-        critical.append("credentials")
-    if segments & _CRYPTO_SEGMENTS or (not docs_task and _CRYPTO_PATTERN.search(task_text)):
-        critical.append("crypto")
+        record("destructive", "signal", "destructive-op", "critical")
 
-    migration_hit = "migration" in signal_set or bool(segments & _MIGRATION_SEGMENTS)
-    if not docs_task and (_MIGRATION_PATTERN.search(task_text) or _MIGRATION_DATA_PATTERN.search(task_text)):
-        migration_hit = True
-    if migration_hit:
-        if not docs_task and _MIGRATION_DATA_PATTERN.search(task_text):
-            critical.append("migration:data-change")
-        else:
-            raised.append("migration")
-
-    auth_path = segments & _AUTH_RISK_SEGMENTS
-    if not docs_task and "auth-surface" in signal_set and _CREDENTIAL_PATTERN.search(task_text):
-        critical.append("credentials")
-    elif auth_path or ("auth-surface" in signal_set and not (segments & _CREDENTIAL_SEGMENTS)):
-        raised.append("auth")
-
-    if segments & _TIMEOUT_SEGMENTS or (not docs_task and _TIMEOUT_PATTERN.search(task_text)):
-        raised.append("timeouts")
-    rate_pair = any(
-        a == "rate" and b in {"limit", "limits"}
-        for path in changed_paths
-        for a, b in zip(
-            _PATH_SPLIT.split(str(path).lower()),
-            _PATH_SPLIT.split(str(path).lower())[1:],
-            strict=False,
+    task_auth_matches = [] if docs_task else list(_AUTH_PATTERN.finditer(task_text))
+    # Auth and credential evidence share the exact matcher used to derive
+    # auth-surface. If that signal was suppressed, its task evidence is gone too.
+    if "auth-surface" in signal_set:
+        for match in task_auth_matches:
+            word = re.sub(r"[^a-z0-9]+", " ", match.group(0)).strip()
+            if word in _CREDENTIAL_WORDS:
+                record("credentials", "task", match.group(0), "critical")
+            else:
+                record("auth", "task", match.group(0), "raised")
+        auth_path_present = any(
+            segment in (_AUTH_RISK_SEGMENTS | _CREDENTIAL_SEGMENTS)
+            for raw_path in changed_paths
+            for segment in _PATH_SPLIT.split(str(raw_path).lower())
         )
-    )
-    if segments & _RATE_LIMIT_SEGMENTS or rate_pair or (not docs_task and _RATE_LIMIT_PATTERN.search(task_text)):
-        raised.append("rate-limits")
+        if not task_auth_matches and not auth_path_present:
+            record("auth", "signal", "auth-surface", "raised")
 
-    evidence = tuple(dict.fromkeys(critical or raised))
-    return ("critical", evidence) if critical else (("raised", evidence) if raised else ("routine", ()))
+    for raw_path in changed_paths:
+        path_segments = _PATH_SPLIT.split(str(raw_path).lower())
+        for segment in path_segments:
+            if segment in _CREDENTIAL_SEGMENTS:
+                record("credentials", "path", segment, "critical")
+            if segment in _CRYPTO_SEGMENTS:
+                record("crypto", "path", segment, "critical")
+            if segment in _AUTH_RISK_SEGMENTS:
+                record("auth", "path", segment, "raised")
+            if segment in _MIGRATION_SEGMENTS:
+                record("migration", "path", segment, "raised")
+            if segment in _TIMEOUT_SEGMENTS:
+                record("timeouts", "path", segment, "raised")
+            if segment in _RATE_LIMIT_SEGMENTS:
+                record("rate-limits", "path", segment, "raised")
+        for first, second in zip(path_segments, path_segments[1:], strict=False):
+            if first == "rate" and second in {"limit", "limits"}:
+                record("rate-limits", "path", f"{first}/{second}", "raised")
+
+    if not docs_task:
+        for match in _CRYPTO_PATTERN.finditer(task_text):
+            record("crypto", "task", match.group(0), "critical")
+        for match in _MIGRATION_DATA_PATTERN.finditer(task_text):
+            record("migration", "task", match.group(0), "critical")
+        for match in _MIGRATION_PATTERN.finditer(task_text):
+            band = "critical" if _MIGRATION_DATA_PATTERN.search(task_text) else "raised"
+            record("migration", "task", match.group(0), band)
+        for match in _TIMEOUT_PATTERN.finditer(task_text):
+            record("timeouts", "task", match.group(0), "raised")
+        for match in _RATE_LIMIT_PATTERN.finditer(task_text):
+            record("rate-limits", "task", match.group(0), "raised")
+
+    if "migration" in signal_set and not any(hit["class"] == "migration" for hit in evidence):
+        record("migration", "signal", "migration", "raised")
+
+    highest = "critical" if critical_fired else "raised"
+    return (highest if evidence else "routine", tuple(evidence))
 
 
 # Templates whose changes carry logic and therefore need tests written first.
@@ -478,7 +525,7 @@ class RouteBrief:
     held: dict = field(default_factory=dict)
     size: str = "empty"
     risk_band: str = "routine"
-    risk_signals: tuple[str, ...] = ()
+    risk_signals: tuple[dict[str, str], ...] = ()
     triggered_by: dict = field(default_factory=dict)
     dependencies: dict[str, tuple[str, ...]] = field(default_factory=dict)
     confidence: str = ROUTE_DECISION_CONFIDENCE
@@ -525,7 +572,11 @@ def route_brief(
     risk_band, risk_signals = derive_risk(signals, task, changed_paths)
     stages = catalog["stages"]
     lines = [ROUTE_HEADING]
-    risk_reason = ", ".join(risk_signals) if risk_signals else "none"
+    risk_reason = (
+        ", ".join(f"{hit['class']} via {hit['source']} ({hit['match']})" for hit in risk_signals)
+        if risk_signals
+        else "none"
+    )
     lines.append(
         f"Signals: {', '.join(signals)}. Route size: {result['size']}. Risk band (shadow): {risk_band} ({risk_reason})."
     )

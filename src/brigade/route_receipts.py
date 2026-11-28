@@ -27,7 +27,7 @@ class RouteDecisionArtifact(TypedDict, total=False):
     confidence: str | None
     template_version: str | None
     risk_band: str | None
-    risk_signals: list[str] | None
+    risk_signals: list[dict[str, str] | str] | None
     admissible_seats: list[str]
     decided_at: str
     policy_version: str
@@ -78,7 +78,14 @@ def route_decision_payload(
             raw_risk_band = route.get("risk_band")
             risk_band = str(raw_risk_band) if raw_risk_band is not None else None
             raw_risk_signals = route.get("risk_signals")
-            risk_signals = [str(signal) for signal in raw_risk_signals] if isinstance(raw_risk_signals, list) else None
+            risk_signals = (
+                [
+                    {str(key): str(value) for key, value in signal.items()} if isinstance(signal, dict) else str(signal)
+                    for signal in raw_risk_signals
+                ]
+                if isinstance(raw_risk_signals, list)
+                else None
+            )
         else:
             chosen_route = None
             confidence = None

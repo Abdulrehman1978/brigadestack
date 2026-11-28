@@ -53,7 +53,7 @@ def test_route_decision_payload_reads_route_from_run_json():
             "confidence": ROUTE_DECISION_CONFIDENCE,
             "template_version": ROUTE_TEMPLATE_VERSION,
             "risk_band": "critical",
-            "risk_signals": ["auth-surface"],
+            "risk_signals": [{"class": "auth", "source": "task", "match": "login"}],
         }
     }
     payload = route_decision_payload(run_receipt, _roster())
@@ -63,7 +63,7 @@ def test_route_decision_payload_reads_route_from_run_json():
         "confidence": ROUTE_DECISION_CONFIDENCE,
         "template_version": ROUTE_TEMPLATE_VERSION,
         "risk_band": "critical",
-        "risk_signals": ["auth-surface"],
+        "risk_signals": [{"class": "auth", "source": "task", "match": "login"}],
         "admissible_seats": ["coder", "researcher", "reviewer"],
     }
 

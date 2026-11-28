@@ -65,7 +65,7 @@ Sample output:
 ```
 signals: code, auth-surface, needs-tests
 size: M (6 stages)
-risk: critical (auth-surface; shadow only)
+risk: raised (auth via task (login); shadow only)
   wave 1: test-author  (#needs-tests)
   wave 2: implement  (#code)
   wave 3: correctness-review  (#code)

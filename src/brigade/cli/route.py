@@ -61,7 +61,11 @@ def dispatch(args) -> int:
     if brief.overrides:
         print(f"overrides: {', '.join(brief.overrides)}")
     print(f"size: {brief.size} ({len(brief.route)} stages)")
-    reasons = ", ".join(brief.risk_signals) if brief.risk_signals else "none"
+    reasons = (
+        ", ".join(f"{hit['class']} via {hit['source']} ({hit['match']})" for hit in brief.risk_signals)
+        if brief.risk_signals
+        else "none"
+    )
     print(f"risk: {brief.risk_band} ({reasons}; shadow only)")
     for index, wave in enumerate(brief.waves, start=1):
         for name in wave:
