@@ -14,7 +14,6 @@ from typing import Any
 
 from . import budgets, fleet_model_roster, harness_profiles, instruction_inventory, localio, memory_cmd
 from .bounded_read import read_regular_file
-from .fleet_session_root import session_repository_root
 from .memory_care_instructions import field
 from .templates import template_root
 
@@ -123,6 +122,9 @@ def _walk(root: Path) -> Iterator[Path]:
 
 
 def _instruction_files(workspaces: tuple[Path, ...], home: Path) -> tuple[set[Path], tuple[Path, ...]]:
+    # The session package loads the report and scanner while importing.
+    from .fleet_session_root import session_repository_root
+
     inventory_config = instruction_inventory.InstructionsConfig()
     allowed = [*workspaces, home]
     inherited_roots = []

@@ -3,7 +3,9 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,20 @@ from brigade.center_cmd.dashboard.views import outcome_rank
 from brigade.skills_cmd import inbox
 from brigade.work_cmd.session import briefing
 from tests._home import set_home
+
+
+@pytest.mark.parametrize(
+    "modules",
+    list(
+        permutations(
+            ("brigade.fleet_session_root", "brigade.instruction_staleness", "brigade.work_cmd.session.briefing")
+        )
+    ),
+)
+def test_staleness_and_session_modules_import_in_any_order(modules):
+    imports = "\n".join(f"import {module}" for module in modules)
+    result = subprocess.run([sys.executable, "-c", imports], capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
 
 
 def _write(root, name, contents):
