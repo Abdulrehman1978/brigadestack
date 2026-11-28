@@ -25,7 +25,7 @@ from typing import Any, Literal
 
 from .. import config, localio, verify_manifest_git
 from ..verify_command import split_verify_command
-from . import constants, push_gate_display, verify_gate, verify_required
+from . import constants, push_gate_display, verify_gate
 from .verify_push_input import INPUT_BYTES, branch_updates
 
 _BUDGET_SECONDS = 2.0
@@ -832,43 +832,26 @@ def _required_plan_unconfirmed(
     return False
 
 
-def _recheck_plan(
+def _plan_base_mismatch(
     target: Path,
     policy: verify_gate._GatePolicy,
-    tree: str,
     old_base: str,
     receipt: dict[str, Any],
     required: list[dict[str, Any]],
     deadline: float,
-) -> tuple[bool, str, list[str] | None]:
+) -> tuple[str, list[str]]:
+    """Choose the rejection text for a receipt from another plan base. It is never accepted."""
+    # If planning never recorded a command, the receipt's required command can still be run.
+    argv = receipt["gating"]["plan"].get("run_argv") or required[0]["argv"]
     base = policy.base_commit
     assert base is not None
-    # If planning fails, the saved command can still be run against the current base.
-    argv = receipt["gating"]["plan"].get("run_argv") or required[0]["argv"]
     try:
         ancestry = verify_manifest_git._git(
             target, "merge-base", "--is-ancestor", old_base, base, deadline=deadline, git_env=_offline_git_env()
         )
-        if ancestry.returncode == 1:
-            return False, _DIFFERENT_PLAN_BASE, argv
-        if ancestry.returncode != 0:
-            return False, _OLDER_PLAN_BASE, argv
-        fields, _, entries = verify_required.plan_snapshot(target, base, tree, deadline=deadline, offline=True)
-        tests = fields.get("tests", [])
-        if (
-            fields["mode"] != "selective"
-            or not tests
-            or any(verify_gate._coverage_path(path) != path for path in tests)
-        ):
-            return False, _OLDER_PLAN_BASE, argv
-        argv = [*policy.argv_prefix, *tests]
-        covered = verify_gate._covered_files({**receipt, "commands": required}, policy, entries)
-        if set(tests) <= covered:
-            _remaining(deadline)
-            return True, "passed_required_check", None
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired, _Indeterminate):
-        pass
-    return False, _OLDER_PLAN_BASE, argv
+        return _DIFFERENT_PLAN_BASE, argv
+    return (_OLDER_PLAN_BASE if ancestry.returncode == 0 else _DIFFERENT_PLAN_BASE), argv
 
 
 def _classify_receipt(
@@ -956,7 +939,8 @@ def _classify_receipt(
             eligible, reason = False, "not_the_required_check"
     rerun_argv = None
     if eligible and old_base is not None and target is not None:
-        eligible, reason, rerun_argv = _recheck_plan(target, policy, tree, old_base, receipt, required, deadline)
+        eligible = False
+        reason, rerun_argv = _plan_base_mismatch(target, policy, old_base, receipt, required, deadline)
     inconclusive.include(plan_invocation)
     notice = inconclusive.message() if uncertain else excluded.message() if not required or prefixed_coverage else None
     return _Candidate(

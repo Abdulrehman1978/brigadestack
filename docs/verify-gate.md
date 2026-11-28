@@ -159,13 +159,9 @@ run directory name and start time to agree, like any other receipt. An
 earlier passing receipt can still count.
 
 After a merge from the default branch, a passing receipt for the exact
-merged tree can still count if its plan base is an ancestor of the push
-base and the required-check declaration still matches. The gate plans
-against the push base and checks that the receipt covers the selected
-test files. If ancestry or coverage cannot be established within the
-push check deadline, the gate rejects the receipt and prints the
-verification command to run again after the merge. When it can calculate
-the new plan, the command includes the new required test files.
+merged tree whose plan base is older than the push base does not count. The
+gate rejects it and prints the verification command to run again after the
+merge.
 
 A newer matching failure
 takes precedence over an older pass regardless of the policy declaration
