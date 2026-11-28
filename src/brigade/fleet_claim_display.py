@@ -67,8 +67,8 @@ def _grokbot_rows(
     if scan_limit is None:
         rows = conn.execute(query, _ACTIVE_GROKBOT_STATES).fetchall()
     else:
-        rows = conn.execute(query + " LIMIT ?", (*_ACTIVE_GROKBOT_STATES, scan_limit + 1)).fetchall()
-        if len(rows) > scan_limit:
+        rows = conn.execute(query + " LIMIT ?", (*_ACTIVE_GROKBOT_STATES, scan_limit)).fetchall()
+        if len(rows) >= scan_limit:
             raise DisplayScanLimitError(f"Fleet Hub claims page exceeded the {scan_limit}-row synthesized scan cap")
     result: list[dict[str, Any]] = []
     for row in rows:

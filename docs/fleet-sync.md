@@ -187,7 +187,7 @@ Hub (`src/brigade/fleet_hub.py`):
   claim expiry, or session heartbeat changes can therefore cause gaps or
   duplicates while a client walks pages. Claims seek stored rows in SQLite;
   synthesized Grok Bot claims scan at most 5,000 rows per page and return
-  503 if that bound is exceeded.
+  503 when that safety cap is reached.
 - `GET /preference` — admin or node token; the one-row fleet run preference
   pin (`impl`, `review`, `chef`, `research`, `security`, `scout`, `notes`).
   This is a routing overlay, not roster sync. `--worker` and a spoken seat
