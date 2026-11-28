@@ -526,11 +526,15 @@ def route_manifest(run_payload: dict[str, Any] | None, run_json_path: Path | Non
     # The path is the code/docs/system signal by identity, not by position, so a
     # reordered signals list yields the same manifest and fingerprint.
     path = next((s for s in signals if s in router.PATHS), "unknown")
+    raw_risk_band = route.get("risk_band")
+    raw_risk_signals = route.get("risk_signals")
     manifest: dict[str, Any] = {
         "followed": True,
         "path": path,
         "size": route.get("size", "unknown"),
         "signals": sorted(signals),
+        "risk_band": raw_risk_band if isinstance(raw_risk_band, str) else None,
+        "risk_signals": raw_risk_signals if isinstance(raw_risk_signals, list) else None,
     }
     coverage = _route_coverage(run_json_path)
     if coverage is not None:

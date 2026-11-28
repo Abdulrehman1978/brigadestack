@@ -25,6 +25,41 @@ class ChildJournalError(ValueError):
     """A lane needs inspection before its terminal receipt can be trusted."""
 
 
+def _retryable_failure(row: dict[str, Any]) -> bool:
+    terminal = row.get("terminal") or {}
+    return (
+        row["state"] == "failed"
+        and terminal.get("infrastructure") is True
+        and terminal.get("failure_kind") != "receipt-update-error"
+    )
+
+
+def has_unresolved_dispatch(target: Path, task_id: str) -> bool:
+    """Check whether saved work for this task can still be resumed."""
+    session_rows: dict[Path, list[dict[str, Any]]] = {}
+    for path, row in store.intents(target):
+        if row["task_id"] == task_id and (row["state"] == "unknown" or row["state"] not in store.TERMINAL):
+            return True
+        session_rows.setdefault(path.parent.parent, []).append(row)
+
+    for directory in store.sessions(target):
+        session = store.read(directory / "session.json")
+        plan_path = directory / "plan.json"
+        if session.get("dry_run") or session.get("watch") or session.get("finished_at") or not plan_path.is_file():
+            continue
+        plan = store.read(plan_path)
+        if not any(item["task_id"] == task_id for item in plan["candidates"]):
+            continue
+        rows = session_rows.get(directory, [])
+        attempts = [row for row in rows if row["task_id"] == task_id]
+        if attempts:
+            if len(attempts) < 3 and _retryable_failure(max(attempts, key=lambda row: row["attempt_no"])):
+                return True
+        elif sum(row["state"] != "lost_race" for row in rows) < plan["dispatch_count"]:
+            return True
+    return False
+
+
 def _git(cwd: Path, *args: str) -> str:
     result = proc.run(["git", *args], cwd=cwd, timeout=120)
     if result.code != 0 or result.output_limit_exceeded:
@@ -686,12 +721,7 @@ class Apply:
             if not attempts:
                 continue
             latest = max(attempts, key=lambda row: row["attempt_no"])
-            terminal = latest.get("terminal") or {}
-            if (
-                latest["state"] == "failed"
-                and terminal.get("infrastructure") is True
-                and terminal.get("failure_kind") != "receipt-update-error"
-            ):
+            if _retryable_failure(latest):
                 if len(attempts) < 3:
                     launch(item)
                 elif not latest.get("retry_exhausted"):

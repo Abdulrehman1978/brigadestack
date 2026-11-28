@@ -6,7 +6,7 @@ import json
 import re
 
 from brigade import route_catalog, router
-from brigade.route_catalog import DEFAULT_CATALOG, derive_signals, route_brief, uncovered_stages
+from brigade.route_catalog import DEFAULT_CATALOG, derive_risk, derive_signals, route_brief, uncovered_stages
 
 
 def _catalog(stages: dict) -> dict:
@@ -372,6 +372,106 @@ def test_route_brief_payload_shape() -> None:
     assert payload["signals"] == ["docs"]
     assert isinstance(payload["route"], list)
     assert isinstance(payload["waves"], list)
+
+
+def test_risk_band_is_independent_of_route_size() -> None:
+    small_risky = route_brief("adjust helper", changed_paths=["src/crypto/key.py"])
+    large_safe = route_brief("implement a new export module", template="vertical-slice")
+
+    assert small_risky.size == "S"
+    assert small_risky.risk_band == "critical"
+    assert small_risky.risk_signals == ({"class": "crypto", "source": "path", "match": "crypto"},)
+    assert large_safe.size == "M"
+    assert large_safe.risk_band == "routine"
+    assert large_safe.risk_signals == ()
+
+
+def test_risk_band_records_raised_path_class_without_changing_route() -> None:
+    plain = route_brief("adjust helper")
+    raised = route_brief("adjust helper", changed_paths=["src/client/timeouts.py"])
+
+    assert raised.risk_band == "raised"
+    assert raised.risk_signals == ({"class": "timeouts", "source": "path", "match": "timeouts"},)
+    assert raised.route == plain.route
+    assert raised.held == plain.held
+
+
+def test_risk_classes_follow_shadow_design_table() -> None:
+    cases = [
+        # Auth class: routine, raised by auth evidence, critical by credentials.
+        ("adjust helper", ["code"], [], "routine", ()),
+        ("improve login flow", ["code", "auth-surface"], [], "raised", ("auth",)),
+        ("rotate the password", ["code", "auth-surface"], [], "critical", ("credentials",)),
+        ("rotate api-key", ["code", "auth-surface"], [], "critical", ("credentials",)),
+        ("rotate api_key", ["code", "auth-surface"], [], "critical", ("credentials",)),
+        ("rotate api key", ["code", "auth-surface"], [], "critical", ("credentials",)),
+        ("rotate private key", ["code", "auth-surface"], [], "critical", ("credentials",)),
+        ("adjust helper", ["code"], ["src/keyring/store.py"], "critical", ("credentials",)),
+        # Migration is raised unless task text names a data-changing operation.
+        ("adjust helper", ["code"], [], "routine", ()),
+        ("add a schema migration", ["code", "migration"], [], "raised", ("migration",)),
+        ("delete rows in the migration", ["code", "migration"], [], "critical", ("migration",)),
+        ("drop column from schema", ["code", "migration"], [], "critical", ("migration",)),
+        # Retry/deadline classes are raised. A concurrent critical class wins.
+        ("adjust helper", ["code"], [], "routine", ()),
+        ("change retry budget", ["code"], [], "raised", ("timeouts",)),
+        ("change retry budget and cipher", ["code"], [], "critical", ("crypto", "timeouts")),
+        ("adjust helper", ["code"], ["src/client/deadlines.py"], "raised", ("timeouts",)),
+        # Path classes: ordinary paths are routine, auth paths raised, and
+        # credential paths critical. Unrelated paths do not mask task classes.
+        ("adjust helper", ["code"], ["src/helpers.py"], "routine", ()),
+        ("adjust helper", ["code"], ["src/auth/session.py"], "raised", ("auth",)),
+        ("adjust helper", ["code"], ["src/secrets/store.py"], "critical", ("credentials",)),
+        ("adjust helper", ["code"], ["src/crypto/nonce.py"], "critical", ("crypto",)),
+        ("adjust helper", ["code"], ["src/schema/record.py"], "raised", ("migration",)),
+        # Remaining classes and exact path matching from the design table.
+        ("encrypt payload", ["code"], [], "critical", ("crypto",)),
+        ("signing off on the release", ["code"], [], "routine", ()),
+        ("rotate the signing key", ["code", "auth-surface"], [], "critical", ("auth", "crypto")),
+        ("adjust helper", ["code"], ["src/rate_limit.py"], "raised", ("rate-limits",)),
+        ("adjust helper", ["code"], ["src/deadlines.py"], "raised", ("timeouts",)),
+        ("adjust helper", ["code"], ["src/ratelimit/guard.py"], "raised", ("rate-limits",)),
+        ("drop database", ["code", "destructive-op"], [], "critical", ("destructive",)),
+        # Docs ignore task keywords while changed paths remain classifiable.
+        ("document login timeout", ["docs"], [], "routine", ()),
+        ("document login", ["docs"], ["src/auth/login.py"], "raised", ("auth",)),
+    ]
+    for task, signals, paths, expected_band, expected_evidence in cases:
+        band, evidence = derive_risk(signals, task, paths)
+        assert band == expected_band, (task, paths)
+        assert tuple(dict.fromkeys(hit["class"] for hit in evidence)) == expected_evidence, (task, paths)
+
+    assert derive_risk(["code"], "change hash keys", ["src/hash_keys.py"]) == ("routine", ())
+    assert derive_risk(["code"], "prepare release", ["src/release.py"]) == ("routine", ())
+    assert derive_risk(["code"], "polish helper", ["src/tokenizer.py"]) == ("routine", ())
+
+    band, mixed = derive_risk(["code"], "adjust helper", ["src/crypto/store.py", "src/client/deadline.py"])
+    assert band == "critical"
+    assert {(hit["class"], hit["source"], hit["match"]) for hit in mixed} == {
+        ("crypto", "path", "crypto"),
+        ("timeouts", "path", "deadline"),
+    }
+
+    band, mixed_task = derive_risk(["code"], "encrypt payload and change retry budget")
+    assert band == "critical"
+    assert {(hit["class"], hit["source"], hit["match"]) for hit in mixed_task} == {
+        ("crypto", "task", "encrypt"),
+        ("timeouts", "task", "retry budget"),
+    }
+
+    baseline = route_brief("adjust helper")
+    crypto_path = route_brief("adjust helper", changed_paths=["src/crypto/store.py"])
+    assert crypto_path.risk_band == "critical"
+    assert crypto_path.route == baseline.route
+    assert crypto_path.held == baseline.held
+    assert crypto_path.size == baseline.size
+
+
+def test_suppressing_auth_signal_suppresses_its_task_risk_evidence() -> None:
+    brief = route_brief("rotate api-key", overrides=["~auth-surface"])
+    assert "auth-surface" not in brief.signals
+    assert brief.risk_band == "routine"
+    assert brief.risk_signals == ()
 
 
 def test_uncovered_stages_reports_missing() -> None:

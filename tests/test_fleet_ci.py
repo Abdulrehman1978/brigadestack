@@ -63,6 +63,62 @@ def put(conn, *, events=(), repositories=()):
     return ci.store(conn, {"events": list(events), "repositories": list(repositories)}, now=NOW)
 
 
+def test_local_gate_receipt_is_separate_and_bound_to_current_head(db):
+    from brigade import fleet_ci_board as ci, fleet_ci_page as page
+
+    put(db, repositories=[observation()])
+    receipt = {
+        "repo": "example/public",
+        "run_id": "20261021-120000-work-verify-a1b2c3",
+        "head_sha": HEAD,
+        "receipt_digest": "1" * 64,
+        "command_digest": "2" * 64,
+        "result": "pass",
+        "scoreable": False,
+    }
+    ci.store(db, {"local_gates": [receipt]}, now=NOW, node_id="node-a")
+    view = ci.load_view(db, now=NOW)["repositories"][0]
+    assert view["required"]["state"] == "unknown"
+    assert view["local_gates"] == [
+        {
+            **{key: value for key, value in receipt.items() if key not in {"repo", "scoreable"}},
+            "node_id": "node-a",
+            "observed_at": NOW,
+            "current": True,
+            "source": "node-claim",
+            "freshness": "fresh",
+        }
+    ]
+    rendered = page.render(ci.load_view(db, now=NOW), nonce="fixture")
+    assert "Local gate: pass at" in rendered
+    assert "scoreable" not in rendered
+    assert "Required checks" in rendered
+    assert "claimed by node-a" in rendered
+    stale_view = ci.load_view(db, now="2026-10-21T14:00:00Z")["repositories"][0]
+    assert stale_view["head"]["freshness"] == "stale"
+    assert stale_view["local_gates"][0]["current"] is False
+
+    ci.store(
+        db,
+        {"local_gates": [{**receipt, "head_sha": OLD, "run_id": "20261021-120001-work-verify-b2c3d4"}]},
+        now=NOW,
+        node_id="node-a",
+    )
+    view = ci.load_view(db, now=NOW)["repositories"][0]
+    assert view["local_gates"][0]["head_sha"] == OLD
+    assert view["local_gates"][0]["current"] is False
+    assert view["required"]["state"] == "unknown"
+    rendered = page.render(ci.load_view(db, now=NOW), nonce="fixture")
+    assert "head not confirmed current" in rendered
+
+
+def test_local_gate_requires_authenticated_node_identity(db):
+    from brigade import fleet_ci_board as ci
+
+    with pytest.raises(ValueError, match="node identity"):
+        ci.store(db, {"local_gates": []}, now=NOW)
+
+
 def check(**changes):
     value = dict(
         repo="example/public",
@@ -221,6 +277,30 @@ def test_hub_network_denied_ingest_read_and_admin_refresh(tmp_path, monkeypatch)
     h, out, _ = handler(tmp_path, "/ci", token, {"events": [event()], "repositories": [observation()]})
     h.do_POST()
     assert out[0][0] == 200
+    h, out, _ = handler(
+        tmp_path,
+        "/ci",
+        token,
+        {
+            "local_gates": [
+                {
+                    "repo": "example/public",
+                    "run_id": "20261021-120000-work-verify-a1b2c3",
+                    "head_sha": HEAD,
+                    "receipt_digest": "1" * 64,
+                    "command_digest": "2" * 64,
+                    "result": "pass",
+                    "scoreable": False,
+                }
+            ]
+        },
+    )
+    h.do_POST()
+    assert out[0] == (200, {"events": 0, "repositories": 0, "local_gates": 1})
+    h, out, _ = handler(tmp_path, "/ci", token)
+    h.do_GET()
+    assert out[0][1]["repositories"][0]["local_gates"][0]["result"] == "pass"
+    assert out[0][1]["repositories"][0]["local_gates"][0]["current"] is False
     h, out, _ = handler(tmp_path, "/ci/refresh", "example-admin", {"repo": "example/public"})
     h.do_POST()
     assert out[0] == (202, {"queued": True})
@@ -237,6 +317,64 @@ def test_hub_network_denied_ingest_read_and_admin_refresh(tmp_path, monkeypatch)
     conn = fleet_hub.open_db(path)
     assert conn.execute("SELECT refresh_requested FROM ci_repo_state").fetchone()[0]
     conn.close()
+
+
+def test_hub_ci_displays_only_the_latest_claim_from_each_node(tmp_path, monkeypatch):
+    from brigade import fleet_ci_board as ci
+
+    stamp = ci.stamp
+    monkeypatch.setattr(ci, "stamp", lambda value=None: stamp(value or NOW))
+    monkeypatch.setattr(ci, "LOCAL_GATE_LIMIT", 1)
+    _, _, path = handler(tmp_path, "/ci")
+    with fleet_hub.open_db(path) as conn:
+        _, first_token = fleet_hub.add_node(conn, "node-a")
+        _, second_token = fleet_hub.add_node(conn, "node-b")
+    conn.close()
+
+    receipt = {
+        "repo": "example/public",
+        "run_id": "fixture-run-1",
+        "head_sha": HEAD,
+        "receipt_digest": "1" * 64,
+        "command_digest": "2" * 64,
+        "result": "fail",
+        "scoreable": False,
+    }
+    h, out, _ = handler(tmp_path, "/ci", first_token, {"repositories": [observation()], "local_gates": [receipt]})
+    h.do_POST()
+    assert out[0][0] == 200
+
+    invented_pass = {**receipt, "run_id": "fixture-run-3", "result": "pass", "scoreable": True}
+    h, out, _ = handler(
+        tmp_path, "/ci", second_token, {"local_gates": [{**receipt, "run_id": "fixture-run-2"}, invented_pass]}
+    )
+    h.do_POST()
+    assert out[0] == (200, {"events": 0, "repositories": 0, "local_gates": 2})
+
+    h, out, _ = handler(tmp_path, "/ci", second_token)
+    h.do_GET()
+    assert out[0][0] == 200
+    repo = out[0][1]["repositories"][0]
+    assert repo["required"]["state"] == "unknown"
+    rows = {row["node_id"]: row for row in repo["local_gates"]}
+    assert len(repo["local_gates"]) == len(rows) == 2
+    assert rows["node-a"]["result"] == "fail"
+    assert rows["node-b"]["run_id"] == invented_pass["run_id"]
+    assert rows["node-b"]["result"] == "pass"
+    for row in rows.values():
+        assert row["source"] == "node-claim"
+        assert row["current"] is True
+        assert "verified" not in row
+        assert "scoreable" not in row
+
+    h, out, _ = handler(tmp_path, "/deck/ci", "example-admin")
+    h.do_GET()
+    assert out[0][0] == 200
+    html = out[0][1]
+    assert f'Local gate: fail at <code class="ci-sha">{HEAD}</code> claimed by node-a' in html
+    assert f'Local gate: pass at <code class="ci-sha">{HEAD}</code> claimed by node-b' in html
+    assert "verified" not in html.lower()
+    assert "scoreable" not in html.lower()
 
 
 @pytest.mark.parametrize(

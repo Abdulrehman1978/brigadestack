@@ -83,7 +83,7 @@ Auth column: `none`, `admin`, `node` (node token), `principal` (message
 principal token), `bearer` (admin or node), `browser` (admin bearer, dashboard
 session cookie, or trusted Tailscale identity). Status column: `covered` means
 the drive checks the route, with the scope noted, and `not yet` means a later
-slice. The tables list 99 method and path pairs: 55 JSON API routes, 37 browser
+slice. The tables list 102 method and path pairs: 58 JSON API routes, 37 browser
 routes, and 7 static assets. The drive covers 14, all JSON API routes, and
 for several of them only part of the request space (see the Status column).
 
@@ -219,10 +219,12 @@ whatever the token. The drive pins that default on `GET /work/items`.
 | GET | /work/campaigns/{key} | bearer | none | campaign | not yet |
 | GET | /work/events | bearer | query filters | events | not yet |
 | GET | /work/queue/burn | bearer | query filters | burn queue | not yet |
-| GET | /work/queue/ready | bearer | optional `limit` (1 to 100, default 50) | `{items,ready_count,truncated}` for claimable work | Python HTTP test, additive v1 route |
-| POST | /work/edges | operator or admin | `{source,target,type}` | created or existing dependency edge, with cycles refused | Python HTTP test, additive v1 route |
-| DELETE | /work/edges/{edge} | operator or admin | none | removed dependency edge | Python HTTP test, additive v1 route |
+| GET | /work/queue/ready | bearer | optional `limit` (1 to 100, default 50) | `{items,ready_count,truncated}` for claimable work | not yet |
+| POST | /work/edges | operator or admin | `{source,target,type}` | created or existing dependency edge, with cycles refused | not yet |
+| DELETE | /work/edges/{edge} | operator or admin | none | removed dependency edge | not yet |
 | POST | /work/imports | node | import batch | import result | not yet |
+
+The Worklore HTTP tests exercise the ready and edge routes with Worklore enabled.
 
 `work_edges` is an optional Worklore table created on the first edge write.
 `blocks` edges hold their target while the source is open. `parent-child` edges

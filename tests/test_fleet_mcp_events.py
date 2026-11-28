@@ -78,7 +78,7 @@ class Receiver:
                 self.wfile.write(data)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/hook"
 
     @property
@@ -262,7 +262,8 @@ def test_post_does_not_follow_redirects_and_bounds_the_response(receiver: Receiv
             self.end_headers()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
     try:
         port = server.server_address[1]
         policy = mcp_events.CallbackPolicy(frozenset({"127.0.0.1"}), allow_loopback_http=True)
@@ -275,6 +276,7 @@ def test_post_does_not_follow_redirects_and_bounds_the_response(receiver: Receiv
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)
 
 
 def _drip_server(*, drip_headers: bool) -> ThreadingHTTPServer:
@@ -304,7 +306,7 @@ def _drip_server(*, drip_headers: bool) -> ThreadingHTTPServer:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
     server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server
 
 
@@ -358,7 +360,7 @@ def _chunked_close_drip_server(*, phase: str) -> ThreadingHTTPServer:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), ChunkedDrip)
     server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server
 
 

@@ -34,12 +34,15 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import re
 import secrets
 import stat
 import sys
 import time
+from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -56,12 +59,14 @@ MAX_STDIN_BYTES = 1_048_576
 STATE_DIRNAME = "fleet-inbox-delivery"
 PRUNE_SCAN_LIMIT = 256
 PRUNE_MARKER = "prune-position"
+CURSOR_SHARDS = 256
 LOCK_STRIPES = 64
 SECONDS_PER_DAY = 24 * 3600
 # A prompt is the natural moment to look; tool events follow the throttle.
 PROMPT_EVENTS = frozenset({"UserPromptSubmit"})
 TOOL_EVENTS = frozenset({"PostToolUse"})
 DELIVERY_EVENTS = PROMPT_EVENTS | TOOL_EVENTS
+_LOGGER = logging.getLogger(__name__)
 
 
 def state_dir() -> Path:
@@ -74,7 +79,9 @@ def state_dir() -> Path:
 def state_path(harness: str, session_id: str) -> Path:
     slug = localio.slugify(f"{harness}-{session_id}", fallback="session")[:48]
     digest = localio.stable_hash(harness + "\0" + session_id)[:12]
-    return state_dir() / f"{slug}-{digest}.json"
+    name = f"{slug}-{digest}.json"
+    shard = int(digest[:2], 16) % CURSOR_SHARDS
+    return state_dir() / f"{shard:02x}" / name
 
 
 def retention_seconds() -> float:
@@ -85,7 +92,7 @@ def retention_seconds() -> float:
     return float(RETENTION_DAYS * SECONDS_PER_DAY)
 
 
-def _read_state(path: Path, dir_fd: int | None = None) -> dict[str, Any]:
+def _read_state(path: Path, dir_fd: int | None = None, *, strict_io: bool = False) -> dict[str, Any]:
     from . import fleet_client as client
 
     try:
@@ -94,7 +101,11 @@ def _read_state(path: Path, dir_fd: int | None = None) -> dict[str, Any]:
         with os.fdopen(fd, "rb") as handle:
             raw = handle.read(MAX_STATE_BYTES + 1)
         payload = json.loads(raw.decode("utf-8")) if len(raw) <= MAX_STATE_BYTES else None
-    except (OSError, ValueError, client.FleetClientError):
+    except (OSError, client.FleetClientError):
+        if strict_io:
+            raise
+        return {}
+    except (ValueError, RecursionError):
         return {}
     if not isinstance(payload, dict):
         return {}
@@ -113,7 +124,10 @@ def _read_state(path: Path, dir_fd: int | None = None) -> dict[str, Any]:
 
 
 def _stamp(value: Any) -> float | None:
-    return None if isinstance(value, bool) or not isinstance(value, (int, float)) else float(value)
+    try:
+        return None if isinstance(value, bool) or not isinstance(value, (int, float)) else float(value)
+    except OverflowError:
+        return None
 
 
 def _write_atomic(path: Path, data: str, dir_fd: int | None) -> None:
@@ -158,6 +172,64 @@ def _write_state(
     return True
 
 
+def _migrate_legacy_state(path: Path, dir_fd: int | None, active_scope: Callable[[], str]) -> dict[str, Any] | None:
+    """Move a flat-layout cursor into its shard while the shard lock is held."""
+    from . import fleet_client as client
+    from .fleet_client_message_credentials import FleetMessageHubError
+
+    legacy = path.parent.parent / path.name
+    try:
+        root_fd = client._ensure_private_dir(legacy.parent)
+        try:
+            # The shard lock already holds the process mutex. Take only the
+            # old stripe's file lock, including when a writer has yet to publish.
+            lock_fd = _open_cursor_lock(legacy, root_fd)
+            try:
+                if not _try_lock(lock_fd, client):
+                    raise client.FleetSpoolLockTimeout("legacy cursor stripe is locked")
+                return _migrate_under_flat_lock(path, dir_fd, legacy, root_fd, active_scope)
+            finally:
+                os.close(lock_fd)
+        finally:
+            if root_fd is not None:
+                os.close(root_fd)
+    except (OSError, client.FleetClientError, FleetMessageHubError) as exc:
+        _LOGGER.warning("Fleet inbox cursor migration blocked from %s to %s: %s", legacy, path, exc.__cause__ or exc)
+        return None
+
+
+def _migrate_under_flat_lock(
+    path: Path, dir_fd: int | None, legacy: Path, root_fd: int | None, active_scope: Callable[[], str]
+) -> dict[str, Any]:
+    from . import fleet_client as client
+
+    try:
+        previous = _read_state(legacy, root_fd, strict_io=True)
+    except FileNotFoundError:
+        return _read_state(path, dir_fd)
+    if not previous:
+        _LOGGER.warning("Ignoring corrupt legacy Fleet inbox cursor %s", legacy)
+        return _read_state(path, dir_fd)
+    try:
+        state = _read_state(path, dir_fd, strict_io=True)
+    except FileNotFoundError:
+        state = {}
+    if not state:
+        state = previous
+    elif state["scope"] == previous["scope"]:
+        if previous["cursor"] > state["cursor"]:
+            state = previous
+    elif previous["scope"] == active_scope():
+        state = previous
+
+    # Even identical bytes may be from a replace whose directory sync failed.
+    # Republish and sync them before deleting the remaining recovery copy.
+    _write_atomic(path, json.dumps(state, sort_keys=True) + "\n", dir_fd)
+    client._fsync_spool_parent(legacy, root_fd)  # persist the shard directory's entry as well
+    os.unlink(legacy.name if root_fd is not None else str(legacy), dir_fd=root_fd)
+    return state
+
+
 def _lock_path(path: Path) -> Path:
     """The spool a cursor file is guarded by: one of ``LOCK_STRIPES`` fixed names.
 
@@ -176,64 +248,55 @@ def _lock_file(path: Path) -> Path:
     return spool.with_name(_spool_lock_name(spool))
 
 
+def _open_cursor_lock(path: Path, dir_fd: int | None) -> int:
+    from . import fleet_client as client
+
+    lock = _lock_file(path)
+    flags = os.O_RDWR | os.O_CREAT | client._O_NOFOLLOW | client._O_CLOEXEC
+    return os.open(lock.name if dir_fd is not None else str(lock), flags, 0o600, dir_fd=dir_fd)
+
+
 def _lstat(directory: Path, name: str, dir_fd: int | None) -> os.stat_result:
     return os.stat(name if dir_fd is not None else str(directory / name), dir_fd=dir_fd, follow_symlinks=False)
 
 
-def _cursor_names(
-    directory: Path, dir_fd: int | None, *, skip_through: str = "", stop_at: str = "", limit: int
-) -> list[str]:
-    """Up to ``limit`` cursor names in listing order, lazily: nothing is listed in full or sorted.
-
-    ``skip_through`` drops everything up to and including that name; if it never
-    appears the result is empty. ``stop_at`` ends the walk before that name.
-    """
+def _cursor_names(directory: Path, dir_fd: int | None, *, limit: int, after: str = "") -> list[str]:
+    """Read up to ``limit`` cursor names in listing order, optionally resuming after a name."""
     names: list[str] = []
-    skipping = bool(skip_through)
     with os.scandir(dir_fd if dir_fd is not None else directory) as entries:
         for entry in entries:
             name = entry.name
-            if skipping:
-                skipping = name != skip_through
+            if after:
+                if name == after:
+                    after = ""
                 continue
-            if name == stop_at:
-                break
             if name.endswith(".json"):
                 names.append(name)
-                if len(names) >= limit:
+                if len(names) == limit:
                     break
-    return [] if skipping else names
+    return names
 
 
 def _scan_window(directory: Path, dir_fd: int | None) -> list[str]:
-    """Up to ``PRUNE_SCAN_LIMIT`` cursor names, resuming after the last name the previous pass reached.
-
-    Only cursor files count: the lock files and the position marker are skipped by
-    suffix. A small directory is read once and returned whole. A large one is walked
-    in listing order from the name saved in the marker and wraps to the start, so
-    the work done on cursors (one stat each) is bounded by ``PRUNE_SCAN_LIMIT`` and
-    nothing is sorted or held in full; every cursor is visited within
-    ``ceil(cursors / PRUNE_SCAN_LIMIT)`` passes while the listing order holds.
-    """
+    """Bound the candidates and resume a crowded shard on its next pass."""
     from . import fleet_client as client
 
     head = _cursor_names(directory, dir_fd, limit=PRUNE_SCAN_LIMIT + 1)
     if len(head) <= PRUNE_SCAN_LIMIT:
         return head
+    position = directory / PRUNE_MARKER
     try:
-        fd = client._open_private(directory / PRUNE_MARKER, os.O_RDONLY, dir_fd=dir_fd)
+        fd = client._open_private(position, os.O_RDONLY, dir_fd=dir_fd)
         with os.fdopen(fd, "rb") as handle:
-            marker = handle.read(MAX_STATE_BYTES).decode("utf-8", "replace").strip()
-    except (OSError, client.FleetClientError):
-        marker = ""
-    window = _cursor_names(directory, dir_fd, skip_through=marker, limit=PRUNE_SCAN_LIMIT) if marker else []
-    if len(window) < PRUNE_SCAN_LIMIT:
-        # Wrap: the rest comes from the start of the listing, up to where the pass began.
-        window += _cursor_names(directory, dir_fd, stop_at=marker, limit=PRUNE_SCAN_LIMIT - len(window))
+            after = handle.read(MAX_STATE_BYTES).decode("utf-8").strip()
+    except (OSError, ValueError, client.FleetClientError):
+        after = ""
+    window = _cursor_names(directory, dir_fd, limit=PRUNE_SCAN_LIMIT, after=after) if after else []
+    window = window or head[:PRUNE_SCAN_LIMIT]
     try:
-        _write_atomic(directory / PRUNE_MARKER, window[-1] + "\n", dir_fd)
+        _write_atomic(position, window[-1] + "\n", dir_fd)
     except OSError:
-        pass  # the next pass restarts from the top; still bounded
+        pass
     return window
 
 
@@ -241,19 +304,46 @@ def _prune(directory: Path, *, now: float, dir_fd: int | None = None) -> None:
     """Drop cursor files of long-gone sessions. Bounded scan, never raises.
 
     Only a cursor older than the hub's message retention goes. Each candidate is
-    judged again under its shared lock (see ``_unlink_if_still_stale``).
+    checked once under its shared lock, for at most ``PRUNE_SCAN_LIMIT`` stats.
     """
     cutoff = now - retention_seconds()
     try:
         for name in _scan_window(directory, dir_fd):
-            try:
-                info = _lstat(directory, name, dir_fd)
-            except FileNotFoundError:
-                continue
-            if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
-                _unlink_if_still_stale(directory, name, cutoff, dir_fd)
+            _unlink_if_stale(directory, name, cutoff, dir_fd)
     except OSError:
         return
+
+
+def _prune_next_shard(root: Path, *, now: float) -> None:
+    """Prune one cursor shard and advance the small root-level shard cursor."""
+    from . import fleet_client as client
+
+    root_fd = client._ensure_private_dir(root)
+    try:
+        try:
+            fd = client._open_private(root / PRUNE_MARKER, os.O_RDONLY, dir_fd=root_fd)
+            with os.fdopen(fd, "rb") as handle:
+                previous = int(handle.read(MAX_STATE_BYTES).decode("ascii").strip(), 16)
+        except (OSError, ValueError, client.FleetClientError):
+            previous = -1
+        shard = (previous + 1) % CURSOR_SHARDS
+        try:
+            _write_atomic(root / PRUNE_MARKER, f"{shard:02x}\n", root_fd)
+        except OSError:
+            pass
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
+
+    shard_path = root / f"{shard:02x}"
+    if not shard_path.is_dir():
+        return
+    shard_fd = client._ensure_private_dir(shard_path)
+    try:
+        _prune(shard_path, now=now, dir_fd=shard_fd)
+    finally:
+        if shard_fd is not None:
+            os.close(shard_fd)
 
 
 def _try_lock(fd: int, client: Any) -> bool:
@@ -270,20 +360,12 @@ def _try_lock(fd: int, client: Any) -> bool:
     return True
 
 
-def _unlink_if_still_stale(directory: Path, name: str, cutoff: float, dir_fd: int | None) -> None:
-    """Unlink a stale cursor, but only when the lock delivery holds is free and it is still stale under it.
-
-    The scan's age check is advisory: a hook can refresh the cursor between that
-    check and this lock. The decision is repeated here, no-follow, once the lock is
-    held, so a refreshed cursor is kept. A held lock means a hook is running a
-    session on this stripe; its cursor is left for a later pass.
-    """
+def _unlink_if_stale(directory: Path, name: str, cutoff: float, dir_fd: int | None) -> None:
+    """Check age and unlink under the same lock as delivery, skipping a held stripe."""
     from . import fleet_client as client
 
-    lock = _lock_file(directory / name)
-    flags = os.O_RDWR | os.O_CREAT | client._O_NOFOLLOW | client._O_CLOEXEC
     try:
-        fd = os.open(lock.name if dir_fd is not None else str(lock), flags, 0o600, dir_fd=dir_fd)
+        fd = _open_cursor_lock(directory / name, dir_fd)
     except OSError:
         return
     try:
@@ -387,7 +469,12 @@ def _deliver(harness: str, session_id: str, event: str, now: float, hub_timeout:
 
 
 def _deliver_locked(path: Path, event: str, now: float, dir_fd: int | None, hub_timeout: float) -> str | None:
-    state = _read_state(path, dir_fd)
+    from .fleet_client_message_credentials import MessageAuthority
+
+    capture_authority = cache(MessageAuthority.capture)
+    state = _migrate_legacy_state(path, dir_fd, lambda: capture_authority().scope)
+    if state is None:
+        return None
     # Two stamps: ``retry_at`` is the failure backoff, which every event honors;
     # ``next_poll_at`` is the tool-event throttle, which a prompt skips. A stamp
     # further out than its own window is a clock that moved backwards.
@@ -397,7 +484,7 @@ def _deliver_locked(path: Path, event: str, now: float, dir_fd: int | None, hub_
         if event in TOOL_EVENTS and now < state["next_poll_at"] <= now + TOOL_POLL_INTERVAL_SECONDS:
             return None
     else:
-        _prune(path.parent, now=now, dir_fd=dir_fd)
+        _prune_next_shard(state_dir(), now=now)
     scope = state.get("scope", "")
     cursor = state.get("cursor", 0)
     # Stamp the backoff first: a hung hub, a dead credential, or a killed hook
@@ -417,7 +504,7 @@ def _deliver_locked(path: Path, event: str, now: float, dir_fd: int | None, hub_
 
     if not fleet_session_presence._hub_url_configured():
         return None
-    authority = messages.MessageAuthority.capture()
+    authority = capture_authority()
     if authority.scope != scope:
         # A different hub or credential owns a different id space: start over.
         scope, cursor = authority.scope, 0

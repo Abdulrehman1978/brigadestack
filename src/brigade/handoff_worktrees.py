@@ -1129,7 +1129,7 @@ def _rescue_one(
     tracked: _TrackedIndex,
 ) -> Rescue | None:
     source = f"{label}/{name}"
-    tracked_names, tracked_ids = tracked.names, tracked.identities
+    tracked_names, tracked_ids = tracked.names, tracked.alias_identities
     if name.casefold() in {n.casefold() for n in tracked_names}:
         return None
     try:
@@ -1246,6 +1246,11 @@ def _tracked_pinned(
         return None
     names: set[str] = set()
     identities: set[tuple[int, int]] = set()
+    alias_identities: set[tuple[int, int]] = set()
+    try:
+        directory_names = set(dirfd.child_names(src_fd, MAX_INBOX_ENTRIES))
+    except OSError:
+        return None
     unread: set[str] = set()
     for record in raw.split(b"\0"):
         _meta, _, path = record.partition(b"\t")
@@ -1256,13 +1261,16 @@ def _tracked_pinned(
             continue
         names.add(name)
         try:
-            identities.add(_identity(dirfd.stat_child(src_fd, name)))
+            identity = _identity(dirfd.stat_child(src_fd, name))
+            identities.add(identity)
+            if name not in directory_names:
+                alias_identities.add(identity)
         except FileNotFoundError:
             # Its own spelling still protects it.
             unread.add(name)
         except OSError:
             return None
-    return _TrackedIndex(names, identities, unread, False)
+    return _TrackedIndex(names, identities, unread, False, alias_identities)
 
 
 def _tracked_for_inbox(

@@ -1,0 +1,1 @@
+- Shorten HTTP test fixture teardown by polling for server shutdown every 10 ms.

@@ -1,0 +1,2 @@
+- Add exact-task work dispatch so programmatic callers can launch one complete task ID without reconciling unrelated saved sessions.
+- Respect a zero batch size in exact-task dispatch and refuse a second launch when the task can still resume from a saved plan. Refresh task footprints after ordinary dispatch reconciles earlier sessions.

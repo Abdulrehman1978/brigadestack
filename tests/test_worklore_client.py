@@ -454,7 +454,7 @@ class _RecordingHandler(BaseHTTPRequestHandler):
 def _recording_server(*, redirect_to: str | None = None):
     handler = type("_Handler", (_RecordingHandler,), {"seen": [], "redirect_to": redirect_to})
     server = ThreadingHTTPServer((_LOOPBACK, 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://{_LOOPBACK}:{server.server_address[1]}", handler.seen

@@ -34,7 +34,7 @@ def action_hub(tmp_path):
         trust_tailscale_identity=True,
         trust_forwarded_proto=True,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield server.server_address, path, grant, request

@@ -298,6 +298,20 @@ def databases(directory: Path):
         yield "telemetry-before-pressure", conn
     with closing(fleet_hub.init_db(path)) as conn:
         yield "telemetry-after-pressure", conn
+    # Existing v51 hubs are readable by Rust before Python adds the local gate table.
+    before_path = directory / "ci-before-local-gates.db"
+    with closing(fleet_hub.init_db(before_path)) as conn:
+        conn.execute("DROP TABLE ci_local_gates")
+        conn.execute("PRAGMA user_version=51")
+        conn.commit()
+        yield "ci-before-local-gates", conn
+    after_path = directory / "ci-after-local-gates.db"
+    with closing(sqlite3.connect(before_path)) as before, closing(sqlite3.connect(after_path)) as after:
+        before.backup(after)
+    with closing(fleet_hub.init_db(after_path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (51,)
+        assert conn.execute("SELECT * FROM ci_local_gates").fetchall() == []
+        yield "ci-after-local-gates", conn
     # Existing regression builders remove additive columns from a current DB.
     # Replay their complete old-table shapes, rather than accepting column-wise unions.
     drops = {
@@ -360,8 +374,11 @@ def generate(directory: Path) -> dict:
     assert {"fleet_findings", "fleet_finding_grants"} <= set(fresh["tables"])
     lazy = snapshots["lazy"]
     required = dict(fresh)
+    required["tables"] = {
+        name: table for name, table in fresh["tables"].items() if name in snapshots["ci-before-local-gates"]["tables"]
+    }
     required["optional"] = {
-        kind: {name: value for name, value in lazy[kind].items() if name not in fresh[kind]}
+        kind: {name: value for name, value in lazy[kind].items() if name not in required[kind]}
         for kind in ["tables", "triggers"]
     }
     variants = {}
