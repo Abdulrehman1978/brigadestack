@@ -140,6 +140,9 @@ def run(
                 payload["failed_stages"] = [*payload.get("failed_stages", []), stage]
                 payload["failed"] = len(payload["failed_stages"])
     if not dry_run:
+        from . import memory_care_instructions as instructions
+
+        instructions.carry_pin_state(target, payload)
         store.write_json(target / STATE_REL, payload)
     return payload
 

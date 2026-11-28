@@ -316,7 +316,7 @@ so it is forgeable. It may only veto, never promote:
   `session_observed` helped rows, as the score does.
 - Scorecards are built from receipts only, with verifier-authored
   `subject_binding`. They never read `session_observed` rows, and promotion
-  stays verifier-only (see [skill scorecards](proposals/skill-scorecards.md)).
+  stays verifier-only (see skill scorecards (historical `proposals/skill-scorecards.md` in git history)).
 
 ## Producer session for a manifest trial
 

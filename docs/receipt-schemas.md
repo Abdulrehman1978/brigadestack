@@ -1,7 +1,7 @@
 # Brigade receipt schema reference
 
 Machine-readable contracts for the three sanctioned receipt families audited in
-[#506](receipt-schema-audit.md). These are documentation contracts, not runtime
+#506 (historical `receipt-schema-audit.md` in git history). These are documentation contracts, not runtime
 JSON Schema files. Version constants and document writers live in
 [`receipt_schema.py`](../src/brigade/receipt_schema.py), with worker and synthesis
 field serialization in [`run_receipts.py`](../src/brigade/run_receipts.py). Verify

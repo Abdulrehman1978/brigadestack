@@ -191,7 +191,7 @@ See [`ROADMAP.md`](../ROADMAP.md) for the daily-driver, scanner inbox, chat-surf
 The production-hardening queue for the daily operator system is tracked in [`docs/phase-115-164-plan.md`](phase-115-164-plan.md).
 
 Long unattended phase work is audited through the local phase execution ledger described in [`docs/phase-execution-ledger.md`](phase-execution-ledger.md). Future multi-phase work is not complete unless each phase has ledger evidence or an explicit deferral.
-The next simplification review is scoped in [`docs/simplification-audit-plan.md`](simplification-audit-plan.md), with current findings in [`docs/simplification-audit-report.md`](simplification-audit-report.md); use those before applying any automated code simplifier to BrigadeStack.
+The next simplification review is scoped in `docs/simplification-audit-plan.md` (historical `simplification-audit-plan.md` in git history), with current findings in `docs/simplification-audit-report.md` (historical `simplification-audit-report.md` in git history); use those before applying any automated code simplifier to BrigadeStack.
 Phase ledger closeouts let an operator mark completed phase evidence as reviewed, deferred, blocked, or archived, and stale unreviewed completed phases surface in doctor output.
 
 Phase execution sessions group a declared AFK range into one local record with current phase, status, commit and test counts, report references, closeout state, and the next recommended command.
@@ -244,7 +244,7 @@ Work brief and center status include open phase action counts so ledger follow-u
 
 Open phase actions can be imported into the normal work inbox when they need a reviewed task.
 Release candidate evidence includes the latest phase report compare summary.
-The current AFK ledger hardening tranche is described in [`docs/phase-226-250-plan.md`](phase-226-250-plan.md).
+The current AFK ledger hardening tranche is described in `docs/phase-226-250-plan.md` (historical `phase-226-250-plan.md` in git history).
 See [`docs/workflow-rules.md`](workflow-rules.md) for the public-safe repo workflow rule templates installed under `rules/`.
 
 ## What you do not get

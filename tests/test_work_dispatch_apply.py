@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from brigade import cli, localio, runguard, work_cmd
+from brigade.work_cmd.dispatch import dispatch
 from tests._posix import requires_process_groups
 from tests.test_work_dispatch import _tasks, dispatch_target, requires_dispatch_apply  # noqa: F401
 from tests.work_cmd_test_helpers import _init_git_repo
@@ -91,6 +92,60 @@ def _intents(target):
         json.loads(path.read_text())
         for path in sorted((target / ".brigade/dispatch").glob("dispatch-*/intents/*.json"))
     ]
+
+
+@requires_dispatch_apply
+def test_exact_apply_launches_only_selected_task_without_touching_unrelated_session(apply_target, capsys):
+    tasks = _tasks(apply_target, [["other.txt"], ["base.txt"]])
+    work_cmd._write_task_ledger(apply_target, {"version": 2, "tasks": tasks, "edges": []})
+    unrelated = apply_target / ".brigade" / "dispatch" / "dispatch-unrelated"
+    (unrelated / "intents").mkdir(parents=True)
+    localio.write_json(
+        unrelated / "session.json",
+        {"created_at": "2026-01-01T00:00:00+00:00", "dispatch_id": "dispatch-unrelated"},
+    )
+    localio.write_json(
+        unrelated / "intents" / "prior.json",
+        {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "intent_id": "prior",
+            "task_id": "task-0",
+            "state": "unknown",
+        },
+    )
+    before = {path.relative_to(unrelated): path.read_bytes() for path in unrelated.rglob("*") if path.is_file()}
+
+    assert (
+        dispatch(
+            target=apply_target,
+            worker="coder",
+            json_output=True,
+            only_tasks=["task-1"],
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert [row["task_id"] for row in _intents(apply_target) if row["intent_id"] != "prior"] == ["task-1"]
+    assert {path.relative_to(unrelated): path.read_bytes() for path in unrelated.rglob("*") if path.is_file()} == before
+
+
+@requires_dispatch_apply
+def test_exact_apply_refuses_unknown_prior_for_selected_task_without_new_intent(apply_target, capsys):
+    prior = apply_target / ".brigade" / "dispatch" / "dispatch-prior" / "intents" / "prior.json"
+    prior.parent.mkdir(parents=True)
+    localio.write_json(
+        prior,
+        {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "intent_id": "prior",
+            "task_id": "task-0",
+            "state": "unknown",
+        },
+    )
+
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"]) == 2
+    assert "unresolved prior dispatch" in capsys.readouterr().err
+    assert _intents(apply_target) == [localio.read_json_dict(prior)]
 
 
 @requires_dispatch_apply
@@ -349,6 +404,57 @@ def test_held_file_lock_descriptor_unlocks_acquired_byte_after_seek(tmp_path):
 
 class DispatchCrash(BaseException):
     pass
+
+
+def _save_interrupted_plan(target, monkeypatch, **options):
+    from brigade.work_cmd.dispatch_apply import Apply
+
+    def crash_before_first_intent(*args, **kwargs):
+        raise DispatchCrash()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Apply, "session", crash_before_first_intent)
+        with pytest.raises(DispatchCrash):
+            dispatch(target=target, worker="coder", **options)
+    assert _intents(target) == []
+
+
+@requires_dispatch_apply
+def test_ordinary_apply_plans_after_recovery_claims_footprint(apply_target, capsys, monkeypatch):
+    _tasks(apply_target, [["base.txt"], ["base.txt"]])
+    _save_interrupted_plan(apply_target, monkeypatch, only_tasks=["task-0"])
+
+    plan = _apply(apply_target, capsys)["plan"]
+
+    assert plan["selected"] == []
+    assert {"task_id": "task-1", "reason": "occupied"} in plan["skipped"]
+    (intent,) = _intents(apply_target)
+    assert intent["task_id"] == "task-0"
+    assert (Path(intent["run_dir"]) / "launch-count").read_text() == "launch\n"
+
+
+@requires_dispatch_apply
+@pytest.mark.parametrize("only_tasks", [None, ["task-0"]])
+def test_exact_apply_refuses_saved_plan_before_first_intent(apply_target, capsys, monkeypatch, only_tasks):
+    _save_interrupted_plan(apply_target, monkeypatch, only_tasks=only_tasks)
+    root = apply_target / ".brigade" / "dispatch"
+    before = set(root.glob("dispatch-*/session.json"))
+
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"]) == 2
+
+    assert "unresolved prior dispatch: task-0" in capsys.readouterr().err
+    assert set(root.glob("dispatch-*/session.json")) == before
+    assert _intents(apply_target) == []
+
+
+@requires_dispatch_apply
+def test_exact_apply_preserves_zero_batch_size(apply_target, capsys):
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"], batch_size=0, json_output=True) == 0
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert plan["batch_size"] == plan["dispatch_count"] == 0
+    assert plan["selected"] == []
+    assert _intents(apply_target) == []
 
 
 @pytest.mark.parametrize(

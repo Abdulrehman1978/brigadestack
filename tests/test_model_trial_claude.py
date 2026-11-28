@@ -42,6 +42,7 @@ from brigade.model_trial_claude import (
 )
 from brigade.model_trial_paired import TOOLS, _pairs, digest
 from tests._child_publish import PUBLISH_SOURCE, process_is_running, wait_for_text
+from tests._home import set_home
 from tests._posix import requires_process_groups
 from tests.paired_live_fake import GOOD_STEPS, make_fake, records, render_script
 from tests.thread_sync import join_thread, start_thread
@@ -1827,6 +1828,47 @@ def test_a_same_user_process_in_the_work_dir_without_the_token_is_not_a_stray(tm
         for process in bystanders:
             process.kill()
             process.wait(timeout=10)
+
+
+@requires_process_groups
+@pytest.mark.skipif(not drain_supported(), reason="the leftover scan needs /proc")
+def test_a_preexisting_pipe_holder_fails_the_cell_without_a_signal(tmp_path, monkeypatch):
+    set_home(monkeypatch, tmp_path)
+    sent = []
+    monkeypatch.setattr(model_trial_claude, "kill_strays", lambda records, *_args, **_kwargs: sent.extend(records))
+    monkeypatch.setattr(model_trial_claude, "STRAY_DRAIN_SECONDS", 0)
+    work_dirs = _track_work_dirs(monkeypatch)
+    exe = make_fake(tmp_path / "fake", steps=GOOD_STEPS)
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdout=subprocess.PIPE,
+    ) as holder:
+        try:
+            assert holder.stdout is not None
+            inode = os.fstat(holder.stdout.fileno()).st_ino
+            started = proc_group.process_start_time(holder.pid)
+            assert started is not None
+            comm = Path(f"/proc/{holder.pid}/comm").read_text().removesuffix("\n")
+            monkeypatch.setattr(model_trial_claude, "_pipe_inodes", lambda _child: frozenset({inode}))
+            result = execute_live(LIVE, tmp_path / "output", claude_bin=str(exe), environ=ENVIRON, timeout=60)
+
+            assert _failures(result) == ["untracked_pipe_holder"]
+            for attempt in result["attempts"]:
+                reports = [
+                    json.loads(row.removeprefix("untracked_pipe_holder:"))
+                    for row in attempt["live"]["diagnostics"]
+                    if row.startswith("untracked_pipe_holder:")
+                ]
+                assert reports == [{"pid": holder.pid, "start_time": started, "comm": comm}]
+            assert sent == []
+            os.kill(holder.pid, 0)
+            assert holder.poll() is None
+            assert len(work_dirs) == 2 and all(path.is_dir() for path in work_dirs)
+        finally:
+            holder.terminate()
+            holder.wait(timeout=10)
+            for path in work_dirs:
+                shutil.rmtree(path, ignore_errors=True)
 
 
 @requires_process_groups
