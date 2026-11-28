@@ -83,7 +83,7 @@ Auth column: `none`, `admin`, `node` (node token), `principal` (message
 principal token), `bearer` (admin or node), `browser` (admin bearer, dashboard
 session cookie, or trusted Tailscale identity). Status column: `covered` means
 the drive checks the route, with the scope noted, and `not yet` means a later
-slice. The tables list 99 method and path pairs: 55 JSON API routes, 37 browser
+slice. The tables list 102 method and path pairs: 58 JSON API routes, 37 browser
 routes, and 7 static assets. The drive covers 14, all JSON API routes, and
 for several of them only part of the request space (see the Status column).
 
@@ -219,7 +219,24 @@ whatever the token. The drive pins that default on `GET /work/items`.
 | GET | /work/campaigns/{key} | bearer | none | campaign | not yet |
 | GET | /work/events | bearer | query filters | events | not yet |
 | GET | /work/queue/burn | bearer | query filters | burn queue | not yet |
+| GET | /work/queue/ready | bearer | optional `limit` (1 to 100, default 50) | `{items,ready_count,truncated}` for claimable work | not yet |
+| POST | /work/edges | operator or admin | `{source,target,type}` | created or existing dependency edge, with cycles refused | not yet |
+| DELETE | /work/edges/{edge} | operator or admin | none | removed dependency edge | not yet |
 | POST | /work/imports | node | import batch | import result | not yet |
+
+The Worklore HTTP tests exercise the ready and edge routes with Worklore enabled.
+
+`work_edges` is an optional Worklore table created on the first edge write.
+`blocks` edges hold their target while the source is open. `parent-child` edges
+keep parents out of the ready set and propagate blockers on ancestors to their
+descendants. Claim operations check the graph under the write transaction.
+Completing or canceling a blocker releases its dependents without rewriting
+their records. The ready route reads a single snapshot and works on databases
+created before edge support. Items are ordered by creation time, then work ID.
+`ready_count` counts the returned items. `truncated` is true when more claimable
+items exist than the requested limit. Above 2,000 work items or 4,000 dependency
+edges the ready route returns 409 `ready-graph-too-large` without evaluating
+readiness. Cycle checks traverse the graph iteratively.
 
 ### Browser surfaces (HTML)
 

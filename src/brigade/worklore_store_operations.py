@@ -272,6 +272,10 @@ def record_attempt(
             if execution is None or json.loads(execution[0]).get("campaign_grant") != binding:
                 raise WorkloreConflict("execution belongs to another campaign grant", code="stale-generation")
         _require_version(current, expected_version)
+        if action == "started":
+            from .worklore_edges import assert_claimable
+
+            assert_claimable(conn, work_id)
         placeholders = ", ".join("?" for _ in _ATTEMPT_EVENT_TYPES)
         at_ceiling = conn.execute(
             "SELECT 1 FROM work_events INDEXED BY work_events_attempt_work_seq "

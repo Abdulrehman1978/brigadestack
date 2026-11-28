@@ -30,7 +30,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade dogfood` (extras): 1 command path(s)
 - `brigade evidence`: 12 command path(s)
 - `brigade extras`: 3 command path(s)
-- `brigade fleet`: 103 command path(s)
+- `brigade fleet`: 106 command path(s)
 - `brigade friction` (extras): 3 command path(s)
 - `brigade governance`: 1 command path(s)
 - `brigade guard`: 1 command path(s)
@@ -293,12 +293,15 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade fleet work attempt`
 - `brigade fleet work burn`
 - `brigade fleet work create`
+- `brigade fleet work edge add`
+- `brigade fleet work edge remove`
 - `brigade fleet work handoff show`
 - `brigade fleet work link`
 - `brigade fleet work list`
 - `brigade fleet work next`
 - `brigade fleet work ownership show`
 - `brigade fleet work patch`
+- `brigade fleet work ready`
 - `brigade fleet work show`
 - `brigade fleet work sync-brigade`
 - `brigade fleet work sync-github`

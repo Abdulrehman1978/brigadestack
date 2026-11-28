@@ -1534,3 +1534,72 @@ def test_campaign_list_limit_message_states_the_route_range(tmp_path):
     for limit in ("51", "9" * 40):
         status, body = http.handle(conn, _req("GET", f"/work/campaigns?limit={limit}", node="node-a"))
         assert status == 400 and "1 to 50" in body["error"]
+
+
+def test_dependency_edges_wire_contract(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
+    with _hub(tmp_path) as hub:
+
+        def request(method, path, *, body=None, version=None, token=ADMIN_TOKEN):
+            headers = {"If-Match": str(version)} if version is not None else None
+            return _request(hub, method, path, token=token, body=body, extra_headers=headers)
+
+        queue = "/work/queue/ready"
+        assert request("GET", queue, token=None)[0] == 401
+        assert request("GET", queue) == (200, {"items": [], "ready_count": 0, "truncated": False})
+        for limit in ("0", "101", "invalid"):
+            status, invalid = request("GET", f"{queue}?limit={limit}")
+            assert (status, invalid["code"]) == (400, "field-bound")
+        with fleet_hub.open_db(hub[2]) as conn:
+            assert conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'work_edges'").fetchone() is None
+
+        ids = []
+        for title in ("Blocker", "Parent", "Child"):
+            status, created = request(
+                "POST",
+                "/work/items",
+                body={"title": title, "kind": "other", "acceptance": ["Evidence recorded"]},
+            )
+            assert status == 201
+            work_id = created["item"]["work_id"]
+            assert (
+                request("POST", f"/work/items/{work_id}/transitions", body={"to_status": "ready"}, version=1)[0] == 200
+            )
+            ids.append(work_id)
+        blocker, parent, child = ids
+        status, page = request("GET", f"{queue}?limit=1")
+        assert status == 200
+        assert page["ready_count"] == 1 and page["truncated"] is True
+        assert [item["work_id"] for item in page["items"]] == [blocker]
+
+        direct = {"source": blocker, "target": parent, "type": "blocks"}
+        status, created = request("POST", "/work/edges", body=direct)
+        assert status == 201 and created["created"]
+        assert request("POST", "/work/edges", body=direct) == (200, {**created, "created": False})
+        status, reversed_edge = request(
+            "POST", "/work/edges", body={"source": parent, "target": blocker, "type": "blocks"}
+        )
+        assert (status, reversed_edge["code"]) == (409, "dependency-cycle")
+        assert (
+            request("POST", "/work/edges", body={"source": parent, "target": child, "type": "parent-child"})[0] == 201
+        )
+        status, transitive = request("POST", "/work/edges", body={"source": child, "target": blocker, "type": "blocks"})
+        assert (status, transitive["code"]) == (409, "dependency-cycle")
+
+        status, blocked = request("POST", f"/work/items/{child}/transitions", body={"to_status": "claimed"}, version=2)
+        assert (status, blocked["code"]) == (409, "open-blockers")
+        assert [item["work_id"] for item in request("GET", queue)[1]["items"]] == [blocker]
+
+        assert request("POST", f"/work/items/{blocker}/completions", body={}, version=2)[0] == 200
+        assert [item["work_id"] for item in request("GET", queue)[1]["items"]] == [child]
+        assert request("DELETE", f"/work/edges/{created['edge']['id']}")[0] == 200
+
+
+def test_ready_route_reports_graph_bound(tmp_path, monkeypatch):
+    monkeypatch.setattr("brigade.worklore_edges.READY_MAX_ITEMS", 1)
+    conn = _http_conn(tmp_path)
+    for title in ("First", "Second"):
+        store.create_item(conn, {"title": title, "kind": "other"}, actor_id="operator")
+
+    status, refusal = http.handle(conn, _req("GET", "/work/queue/ready?limit=1", admin=True))
+    assert (status, refusal["code"]) == (409, "ready-graph-too-large")

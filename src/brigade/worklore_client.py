@@ -43,11 +43,13 @@ __all__ = [
     "REQUEST_TIMEOUT_SECONDS",
     "WorkloreClientError",
     "add_link",
+    "add_edge",
     "burn_queue",
     "complete_item",
     "create_campaign",
     "create_item",
     "delete_link",
+    "delete_edge",
     "get_campaign",
     "get_item",
     "get_ownership",
@@ -70,6 +72,7 @@ __all__ = [
     "load_fleet_settings",
     "patch_item",
     "record_attempt",
+    "ready_queue",
     "report_ownership",
     "transition",
 ]
@@ -523,6 +526,25 @@ def burn_queue(*, limit: int | None = None, cursor: str | None = None) -> dict[s
     if cursor:
         query["cursor"] = cursor
     return _request("GET", "/work/queue/burn", token=_token(), query=query or None)
+
+
+def ready_queue(*, limit: int | None = None) -> dict[str, Any]:
+    """Return a bounded list of claimable hub work items."""
+    query = None if limit is None else {"limit": str(limit)}
+    return _request("GET", "/work/queue/ready", token=_token(), query=query)
+
+
+def add_edge(source: str, target: str, edge_type: str) -> dict[str, Any]:
+    return _request(
+        "POST",
+        "/work/edges",
+        token=_token(admin=False),
+        body={"source": source, "target": target, "type": edge_type},
+    )
+
+
+def delete_edge(edge_id: str) -> dict[str, Any]:
+    return _request("DELETE", "/work/edges/" + urllib.parse.quote(edge_id, safe=""), token=_token(admin=False))
 
 
 def patch_item(work_id: str, body: Mapping[str, Any], *, if_match: object = None) -> dict[str, Any]:
