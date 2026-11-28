@@ -19,6 +19,7 @@ Edge direction (pinned for CLI and JSON):
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from shlex import quote
 from typing import Any
@@ -281,52 +282,51 @@ def _readiness_adjacency(edges: list[dict[str, Any]]) -> dict[str, set[str]]:
 
 
 def find_readiness_cycles(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report cyclic strongly connected components using iterative Tarjan traversal."""
     adjacency = _readiness_adjacency(edges)
     cycles: list[dict[str, Any]] = []
-    seen_cycle_keys: set[tuple[str, ...]] = set()
-    index = 0
     indices: dict[str, int] = {}
     lowlink: dict[str, int] = {}
     stack: list[str] = []
     on_stack: set[str] = set()
 
-    def strongconnect(node: str) -> None:
-        nonlocal index
-        indices[node] = index
-        lowlink[node] = index
-        index += 1
+    def discover(node: str) -> tuple[str, Iterator[str]]:
+        indices[node] = lowlink[node] = len(indices)
         stack.append(node)
         on_stack.add(node)
-        for nxt in sorted(adjacency.get(node, ())):
-            if nxt not in indices:
-                strongconnect(nxt)
-                lowlink[node] = min(lowlink[node], lowlink[nxt])
-            elif nxt in on_stack:
-                lowlink[node] = min(lowlink[node], indices[nxt])
-        if lowlink[node] == indices[node]:
-            component: list[str] = []
+        return node, iter(adjacency[node])
+
+    for root in adjacency:
+        if root in indices:
+            continue
+        frames = [discover(root)]
+        while frames:
+            node, neighbors = frames[-1]
+            neighbor = next(neighbors, None)
+            if neighbor is not None:
+                if neighbor not in indices:
+                    frames.append(discover(neighbor))
+                elif neighbor in on_stack:
+                    lowlink[node] = min(lowlink[node], indices[neighbor])
+                continue
+
+            frames.pop()
+            if frames:
+                parent, _ = frames[-1]
+                lowlink[parent] = min(lowlink[parent], lowlink[node])
+            if lowlink[node] != indices[node]:
+                continue
+            component = []
             while True:
                 member = stack.pop()
-                on_stack.discard(member)
+                on_stack.remove(member)
                 component.append(member)
                 if member == node:
                     break
-            if len(component) > 1 or node in adjacency.get(node, ()):
-                ordered = tuple(sorted(component))
-                if ordered in seen_cycle_keys:
-                    return
-                seen_cycle_keys.add(ordered)
-                cycles.append(
-                    {
-                        "reason": REASON_DEPENDENCY_CYCLE,
-                        "nodes": list(ordered),
-                    }
-                )
+            if len(component) > 1 or node in adjacency[node]:
+                cycles.append({"reason": REASON_DEPENDENCY_CYCLE, "nodes": sorted(component)})
 
-    for node in sorted(adjacency):
-        if node not in indices:
-            strongconnect(node)
-    cycles.sort(key=lambda item: tuple(item.get("nodes") or ()))
+    cycles.sort(key=lambda item: item["nodes"])
     return cycles
 
 

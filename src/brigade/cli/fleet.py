@@ -1668,6 +1668,8 @@ def _print_work_payload(payload: object, *, json_output: bool) -> int:
                 for entry in items:
                     if isinstance(entry, dict) and "work_id" in entry:
                         print(_safe_table_cell(f"{entry['work_id']} {entry.get('title', '')}"))
+                if payload.get("truncated") is True:
+                    print("Ready results truncated.")
             return 0
         link = payload.get("link")
         if isinstance(link, dict) and link.get("link_id"):
@@ -1742,7 +1744,7 @@ def _dispatch_work_burn(args: argparse.Namespace) -> int:
 def _dispatch_work_ready(args: argparse.Namespace) -> int:
     from .. import worklore_client
 
-    return _run_work(args, worklore_client.ready_queue)
+    return _run_work(args, lambda: worklore_client.ready_queue(limit=args.limit))
 
 
 def _dispatch_work_edge_add(args: argparse.Namespace) -> int:

@@ -47,6 +47,7 @@ def register(
     p_work_burn.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
     p_work_burn.set_defaults(func=handlers["burn"])
     p_work_ready = work_sub.add_parser("ready", help="List claimable Worklore items (read-only).")
+    p_work_ready.add_argument("--limit", type=int, help="Maximum items to show (1 to 100, default 50).")
     p_work_ready.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
     p_work_ready.set_defaults(func=handlers["ready"])
     p_work_edge = work_sub.add_parser("edge", help="Add or remove blocked-by dependency edges.")

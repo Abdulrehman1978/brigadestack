@@ -528,9 +528,10 @@ def burn_queue(*, limit: int | None = None, cursor: str | None = None) -> dict[s
     return _request("GET", "/work/queue/burn", token=_token(), query=query or None)
 
 
-def ready_queue() -> dict[str, Any]:
-    """Return the claimable hub work set."""
-    return _request("GET", "/work/queue/ready", token=_token())
+def ready_queue(*, limit: int | None = None) -> dict[str, Any]:
+    """Return a bounded list of claimable hub work items."""
+    query = None if limit is None else {"limit": str(limit)}
+    return _request("GET", "/work/queue/ready", token=_token(), query=query)
 
 
 def add_edge(source: str, target: str, edge_type: str) -> dict[str, Any]:

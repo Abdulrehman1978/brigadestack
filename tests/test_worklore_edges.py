@@ -86,13 +86,22 @@ def test_ancestor_blocker_refuses_claim_then_completion_releases_dependent(tmp_p
 
 
 def test_ready_cli_is_read_only(monkeypatch, capsys):
-    expected = {"items": [{"work_id": "wl-fixture", "title": "Ready"}], "ready_count": 1}
-    monkeypatch.setattr("brigade.worklore_client.ready_queue", lambda: expected)
+    expected = {"items": [{"work_id": "wl-fixture", "title": "Ready"}], "ready_count": 1, "truncated": True}
+    limits = []
+
+    def ready_queue(*, limit):
+        limits.append(limit)
+        return expected
+
+    monkeypatch.setattr("brigade.worklore_client.ready_queue", ready_queue)
 
     assert cli.main(["fleet", "work", "ready", "--json"]) == 0
     assert '"ready_count": 1' in capsys.readouterr().out
-    assert cli.main(["fleet", "work", "ready"]) == 0
-    assert "wl-fixture Ready" in capsys.readouterr().out
+    assert cli.main(["fleet", "work", "ready", "--limit", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "wl-fixture Ready" in output
+    assert "truncated" in output
+    assert limits == [None, 1]
 
 
 def test_attempt_start_checks_blocked_record_after_status_changes(tmp_path):
@@ -126,3 +135,60 @@ def test_concurrent_opposing_edges_cannot_create_cycle(tmp_path):
         forward = executor.submit(add, first, second)
         reverse = executor.submit(add, second, first)
         assert sorted([forward.result(timeout=10), reverse.result(timeout=10)]) == ["created", "dependency-cycle"]
+
+
+def _seed_ready_items(conn, count):
+    ids = [f"work-{i:04d}" for i in range(count)]
+    parsed = store.parse_create({"title": "Fixture", "kind": "other"})
+    for work_id in ids:
+        item = store._item_from_create(parsed, work_id=work_id, now="2026-01-01T00:00:00+00:00")
+        store._insert_item(conn, {**item, "status": "ready"})
+    conn.commit()
+    return ids
+
+
+def test_ready_limit_and_truncation(tmp_path):
+    with closing(_conn(tmp_path)) as conn:
+        ids = _seed_ready_items(conn, 101)
+        default = edges.ready(conn)
+        assert default["ready_count"] == 50 and default["truncated"] is True
+        assert [item["work_id"] for item in default["items"]] == ids[:50]
+        page = edges.ready(conn, limit=100)
+        assert page["ready_count"] == 100 and page["truncated"] is True
+        assert [item["work_id"] for item in page["items"]] == ids[:100]
+
+
+def test_ready_refuses_oversized_edge_set(tmp_path, monkeypatch):
+    monkeypatch.setattr(edges, "READY_MAX_EDGES", 1)
+    with closing(_conn(tmp_path)) as conn:
+        first, second, third = _seed_ready_items(conn, 3)
+        edges.add_edge(conn, {"source": first, "target": second, "type": "blocks"})
+        assert edges.ready(conn)["ready_count"] == 2
+        edges.add_edge(conn, {"source": first, "target": third, "type": "blocks"})
+        with pytest.raises(store.WorkloreConflict) as refusal:
+            edges.ready(conn, limit=1)
+        assert refusal.value.code == "ready-graph-too-large"
+
+
+def test_long_chain_rejects_cycle_without_recursion(tmp_path):
+    with closing(_conn(tmp_path)) as conn:
+        ids = _seed_ready_items(conn, 2002)
+        edges.ensure_schema(conn)
+        conn.executemany(
+            "INSERT INTO work_edges (edge_id, source_work_id, target_work_id, edge_type, created_at) "
+            "VALUES (?, ?, ?, 'blocks', '2026-01-01T00:00:00+00:00')",
+            (
+                (f"edge-{index}", source, target)
+                for index, (source, target) in enumerate(zip(ids[:-1], ids[1:], strict=True))
+            ),
+        )
+        conn.commit()
+        with pytest.raises(store.WorkloreConflict) as cycle:
+            edges.add_edge(conn, {"source": ids[-1], "target": ids[0], "type": "blocks"})
+        assert cycle.value.code == "dependency-cycle"
+        with pytest.raises(store.WorkloreConflict) as claim:
+            edges.assert_claimable(conn, ids[-1])
+        assert claim.value.code == "open-blockers"
+        with pytest.raises(store.WorkloreConflict) as ready:
+            edges.ready(conn)
+        assert ready.value.code == "ready-graph-too-large"

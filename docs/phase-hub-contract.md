@@ -219,7 +219,7 @@ whatever the token. The drive pins that default on `GET /work/items`.
 | GET | /work/campaigns/{key} | bearer | none | campaign | not yet |
 | GET | /work/events | bearer | query filters | events | not yet |
 | GET | /work/queue/burn | bearer | query filters | burn queue | not yet |
-| GET | /work/queue/ready | bearer | none | claimable items whose direct or ancestral blockers are terminal | Python HTTP test, additive v1 route |
+| GET | /work/queue/ready | bearer | optional `limit` (1 to 100, default 50) | `{items,ready_count,truncated}` for claimable work | Python HTTP test, additive v1 route |
 | POST | /work/edges | operator or admin | `{source,target,type}` | created or existing dependency edge, with cycles refused | Python HTTP test, additive v1 route |
 | DELETE | /work/edges/{edge} | operator or admin | none | removed dependency edge | Python HTTP test, additive v1 route |
 | POST | /work/imports | node | import batch | import result | not yet |
@@ -230,7 +230,11 @@ keep parents out of the ready set and propagate blockers on ancestors to their
 descendants. Claim operations check the graph under the write transaction.
 Completing or canceling a blocker releases its dependents without rewriting
 their records. The ready route reads a single snapshot and works on databases
-created before edge support.
+created before edge support. Items are ordered by creation time, then work ID.
+`ready_count` counts the returned items. `truncated` is true when more claimable
+items exist than the requested limit. Above 2,000 work items or 4,000 dependency
+edges the ready route returns 409 `ready-graph-too-large` without evaluating
+readiness. Cycle checks traverse the graph iteratively.
 
 ### Browser surfaces (HTML)
 

@@ -77,6 +77,7 @@ _STATUS_BY_CODE = {
     "open-blockers": 409,
     "parent-not-startable": 409,
     "dependency-conflict": 409,
+    "ready-graph-too-large": 409,
 }
 
 _STORE_ERRORS = (
@@ -255,10 +256,12 @@ def _dispatch(conn: sqlite3.Connection, request: Request) -> tuple[int, dict[str
             cursor=_bounded_cursor(query.get("cursor")),
         )
     if rest == ["queue", "ready"] and method == "GET":
-        _validate_query(query, set())
+        _validate_query(query, {"limit"})
         from . import worklore_edges
 
-        return 200, worklore_edges.ready(conn)
+        return 200, worklore_edges.ready(
+            conn, limit=_bounded_limit(query.get("limit", worklore_edges.READY_PAGE_DEFAULT))
+        )
     if rest == ["edges"] and method == "POST":
         _require_operator(request)
         from . import worklore_edges

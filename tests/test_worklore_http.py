@@ -1546,7 +1546,10 @@ def test_dependency_edges_wire_contract(tmp_path, monkeypatch):
 
         queue = "/work/queue/ready"
         assert request("GET", queue, token=None)[0] == 401
-        assert request("GET", queue) == (200, {"items": [], "ready_count": 0})
+        assert request("GET", queue) == (200, {"items": [], "ready_count": 0, "truncated": False})
+        for limit in ("0", "101", "invalid"):
+            status, invalid = request("GET", f"{queue}?limit={limit}")
+            assert (status, invalid["code"]) == (400, "field-bound")
         with fleet_hub.open_db(hub[2]) as conn:
             assert conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'work_edges'").fetchone() is None
 
@@ -1564,6 +1567,10 @@ def test_dependency_edges_wire_contract(tmp_path, monkeypatch):
             )
             ids.append(work_id)
         blocker, parent, child = ids
+        status, page = request("GET", f"{queue}?limit=1")
+        assert status == 200
+        assert page["ready_count"] == 1 and page["truncated"] is True
+        assert [item["work_id"] for item in page["items"]] == [blocker]
 
         direct = {"source": blocker, "target": parent, "type": "blocks"}
         status, created = request("POST", "/work/edges", body=direct)
@@ -1586,3 +1593,13 @@ def test_dependency_edges_wire_contract(tmp_path, monkeypatch):
         assert request("POST", f"/work/items/{blocker}/completions", body={}, version=2)[0] == 200
         assert [item["work_id"] for item in request("GET", queue)[1]["items"]] == [child]
         assert request("DELETE", f"/work/edges/{created['edge']['id']}")[0] == 200
+
+
+def test_ready_route_reports_graph_bound(tmp_path, monkeypatch):
+    monkeypatch.setattr("brigade.worklore_edges.READY_MAX_ITEMS", 1)
+    conn = _http_conn(tmp_path)
+    for title in ("First", "Second"):
+        store.create_item(conn, {"title": title, "kind": "other"}, actor_id="operator")
+
+    status, refusal = http.handle(conn, _req("GET", "/work/queue/ready?limit=1", admin=True))
+    assert (status, refusal["code"]) == (409, "ready-graph-too-large")

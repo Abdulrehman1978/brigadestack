@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from typing import Any, Mapping
 
 from .work_cmd import edges as graph
-from .worklore_store import WorkloreConflict, WorkloreNotFound, _in_transaction, _mint_id, _utc_now
+from .worklore_store import WorkloreConflict, WorkloreNotFound, _in_transaction, _mint_id, _parse_limit, _utc_now
 from .worklore_validate import TERMINAL_STATUSES, WorkloreValidationError
+
+READY_PAGE_DEFAULT = 50
+READY_MAX_ITEMS = 2000
+READY_MAX_EDGES = 4000
 
 _SCHEMA_STATEMENTS = (
     """
@@ -40,10 +45,24 @@ def _edge(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
     return {"id": row[0], "source": row[1], "target": row[2], "type": row[3], "created_at": row[4]}
 
 
-def _ledger(conn: sqlite3.Connection, *, claim_id: str | None = None) -> dict[str, Any]:
+def _graph_rows(conn: sqlite3.Connection, query: str, cap: int | None) -> Iterable[Any]:
+    if cap is None:
+        return conn.execute(query)
+    rows = conn.execute(query + " LIMIT ?", (cap + 1,)).fetchall()
+    if len(rows) > cap:
+        raise WorkloreConflict(
+            f"ready view supports at most {READY_MAX_ITEMS} work items and {READY_MAX_EDGES} dependency edges",
+            code="ready-graph-too-large",
+        )
+    return rows
+
+
+def _ledger(conn: sqlite3.Connection, *, claim_id: str | None = None, bounded: bool = False) -> dict[str, Any]:
     tasks = []
-    for work_id, title, status, priority, created_at in conn.execute(
-        "SELECT work_id, title, status, priority, created_at FROM work_items"
+    for work_id, title, status, priority, created_at in _graph_rows(
+        conn,
+        "SELECT work_id, title, status, priority, created_at FROM work_items",
+        READY_MAX_ITEMS if bounded else None,
     ):
         if work_id == claim_id or (claim_id is None and status == "ready"):
             projected = "pending"
@@ -58,8 +77,10 @@ def _ledger(conn: sqlite3.Connection, *, claim_id: str | None = None) -> dict[st
     if _has_edges_table(conn):
         edges = [
             _edge(row)
-            for row in conn.execute(
-                "SELECT edge_id, source_work_id, target_work_id, edge_type, created_at FROM work_edges"
+            for row in _graph_rows(
+                conn,
+                "SELECT edge_id, source_work_id, target_work_id, edge_type, created_at FROM work_edges",
+                READY_MAX_EDGES if bounded else None,
             )
         ]
     return {"version": graph.TASK_LEDGER_VERSION, "tasks": tasks, "edges": edges}
@@ -116,16 +137,18 @@ def remove_edge(conn: sqlite3.Connection, edge_id: str) -> dict[str, Any]:
     return _in_transaction(conn, write)
 
 
-def ready(conn: sqlite3.Connection) -> dict[str, Any]:
+def ready(conn: sqlite3.Connection, *, limit: object = READY_PAGE_DEFAULT) -> dict[str, Any]:
     """Read items and edges from one snapshot without initializing the edge table."""
+    page_size = _parse_limit(limit)
     owns_snapshot = not conn.in_transaction
     if owns_snapshot:
         conn.execute("BEGIN")
     try:
-        ledger = _ledger(conn)
+        ledger = _ledger(conn, bounded=True)
     finally:
         if owns_snapshot:
             conn.rollback()
+    claimable = graph.resolve_readiness(ledger).ready
     items = [
         {
             "work_id": item["id"],
@@ -134,9 +157,9 @@ def ready(conn: sqlite3.Connection) -> dict[str, Any]:
             "priority": item["priority"],
             "created_at": item["created_at"],
         }
-        for item in graph.resolve_readiness(ledger).ready
+        for item in claimable[:page_size]
     ]
-    return {"items": items, "ready_count": len(items)}
+    return {"items": items, "ready_count": len(items), "truncated": len(claimable) > page_size}
 
 
 def assert_claimable(conn: sqlite3.Connection, work_id: str) -> None:
