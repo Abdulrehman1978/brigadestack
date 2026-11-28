@@ -165,6 +165,9 @@ def list_sessions(
     recent_cloud_reports: bool = False,
     exclude_terminal_cloud_reports: bool = False,
     limit: int | None = None,
+    after_key: tuple[str, str, str] | None = None,
+    key_order: bool = False,
+    page_probe: bool = False,
 ) -> list[dict[str, object]]:
     """Active unexpired sessions, or history when ``include_all`` is set.
 
@@ -174,7 +177,8 @@ def list_sessions(
     """
     now = fleet_hub._now_epoch() if now_epoch is None else now_epoch
     cap = LIST_HISTORY_LIMIT if include_all else LIST_ACTIVE_LIMIT
-    limit = cap if limit is None else max(0, min(limit, cap))
+    maximum = cap + 1 if page_probe else cap
+    limit = cap if limit is None else max(0, min(limit, maximum))
     node_filter = ""
     params: list[Any] = [int(include_all), now, now, now]
     if node_ids is not None:
@@ -217,14 +221,22 @@ def list_sessions(
             + "), ?) > 0 "
         )
         params.append(text_filter.casefold())
+    if after_key is not None:
+        node_filter += "AND (node_id, harness, session_id) > (?, ?, ?) "
+        params.extend(after_key)
     params.append(limit)
+    ordering = (
+        "node_id, harness, session_id"
+        if key_order
+        else "heartbeat_at DESC, started_at DESC, node_id, harness, session_id"
+    )
     rows = conn.execute(
         f"SELECT {_SESSION_COLUMNS} FROM interactive_sessions AS observer "
         "WHERE (? = 1 OR (state = 'active' AND expires_at > ?)) "
         + _VISIBLE_SESSION
         + node_filter
         + text_clause
-        + "ORDER BY heartbeat_at DESC, started_at DESC, node_id, harness, session_id "
+        + f"ORDER BY {ordering} "
         "LIMIT ?",
         params,
     ).fetchall()
