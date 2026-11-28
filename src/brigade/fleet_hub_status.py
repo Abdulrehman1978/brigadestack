@@ -170,6 +170,10 @@ def clamp_board_limit(raw: int, *, default: int = BOARD_LIMIT) -> int:
     return min(raw, BOARD_LIMIT)
 
 
+def _status_row_key(row: tuple[Any, ...]) -> tuple[str, str, str, str]:
+    return (str(row[0]), str(row[1]), "grokbot" if row[4] == "grokbot" else "node", str(row[8]))
+
+
 def latest_status(
     conn: sqlite3.Connection,
     *,
@@ -177,6 +181,8 @@ def latest_status(
     now: datetime | None = None,
     active_ttl_seconds: int = ACTIVE_EVENT_TTL_SECONDS,
     stale_history_after_seconds: int = STALE_HISTORY_AFTER_SECONDS,
+    limit: int | None = None,
+    after_key: tuple[str, str, str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Latest event per run; non-terminal runs unless include_all.
 
@@ -193,18 +199,94 @@ def latest_status(
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     history_sql = f"{_latest_sql()} ORDER BY node_id, run_id"
     if include_all:
-        rows = conn.execute(history_sql).fetchall()
+        source_sql = history_sql
+        source_params: tuple[Any, ...] = ()
     else:
         # A date-only bound with one day of slack covers stored UTC offsets.
         # Seek the winner across each candidate's full history before checking age.
         bound = (current - timedelta(days=1, seconds=active_ttl_seconds)).date().isoformat()
         try:
-            rows = conn.execute(_ACTIVE_LATEST, (bound, bound)).fetchall()
+            source_sql = _ACTIVE_LATEST
+            source_params = (bound, bound)
         except sqlite3.OperationalError as exc:
             if str(exc) != "no such index: events_received_at":
                 raise
             # The fallback serves reads without repairing the database schema.
+            source_sql = history_sql
+            source_params = ()
+
+    if limit is None:
+        try:
+            rows = conn.execute(source_sql, source_params).fetchall()
+        except sqlite3.OperationalError as exc:
+            if include_all or str(exc) != "no such index: events_received_at":
+                raise
             rows = conn.execute(history_sql).fetchall()
+    else:
+        if isinstance(limit, bool) or limit < 1:
+            raise ValueError("status page limit must be a positive integer")
+        batch_size = limit
+        internal_after = after_key
+        result: list[dict[str, Any]] = []
+        while len(result) < limit:
+            predicates = []
+            params = list(source_params)
+            if internal_after is not None:
+                predicates.append(
+                    "(node_id, run_id, CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest) "
+                    "> (?, ?, ?, ?)"
+                )
+                params.extend(internal_after)
+            if not include_all:
+                terminal_states = sorted(fleet_command_deck.TERMINAL_STATES)
+                predicates.append("state NOT IN (" + ",".join("?" for _ in terminal_states) + ")")
+                params.extend(terminal_states)
+                for suffix in fleet_command_deck.TERMINAL_STATE_SUFFIXES:
+                    predicates.append("substr(state, -?) != ?")
+                    params.extend((len(suffix), suffix))
+                active_after = current - timedelta(seconds=active_ttl_seconds)
+                predicates.append("julianday(received_at) >= julianday(?)")
+                params.append(active_after.isoformat())
+            where = " WHERE " + " AND ".join(predicates) if predicates else ""
+            page_sql = (
+                f"SELECT * FROM ({source_sql}) AS latest_page"
+                + where
+                + " ORDER BY node_id, run_id, CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest"
+                + " LIMIT ?"
+            )
+            try:
+                rows = conn.execute(page_sql, (*params, batch_size)).fetchall()
+            except sqlite3.OperationalError as exc:
+                if include_all or str(exc) != "no such index: events_received_at":
+                    raise
+                source_sql = history_sql
+                source_params = ()
+                continue
+            if not rows:
+                break
+            for row in rows:
+                internal_after = _status_row_key(row)
+                state = row[5]
+                if not include_all and (
+                    fleet_command_deck.is_terminal_state(state)
+                    or not _received_at_is_active(row[12], now=current, ttl_seconds=active_ttl_seconds)
+                ):
+                    continue
+                entry = _status_entry(
+                    conn,
+                    row,
+                    now=current,
+                    age_stale=include_all,
+                    stale_history_after_seconds=stale_history_after_seconds,
+                )
+                if not include_all and entry["state"] == "run.stale":
+                    continue
+                result.append(entry)
+                if len(result) == limit:
+                    break
+            if len(result) == limit or len(rows) < batch_size:
+                break
+        return result
     result = []
     for row in rows:
         state = row[5]

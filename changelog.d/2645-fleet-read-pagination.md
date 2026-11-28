@@ -1,0 +1,1 @@
+- Fleet Hub status, claim, and session reads now provide bounded keyset pages with tamper-safe continuation cursors.

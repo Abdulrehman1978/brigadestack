@@ -16,7 +16,7 @@ from urllib.parse import parse_qs
 
 from . import fleet_claim_display, fleet_hub as _hub, fleet_hub_grokbot, fleet_hub_identity, fleet_hub_messages
 from . import fleet_hub_model_roster, fleet_hub_policy_api, fleet_hub_sessions, fleet_model_inventory, fleet_owners
-from . import fleet_t3_health
+from . import fleet_hub_read_paging, fleet_t3_health
 from .fleet_hub import FleetHubError, FleetHubUnsupportedSchema
 from .fleet_hub_claims import ClaimFenceError, status as claim_fencing_status
 from .fleet_hub_routes import HubContext, RouteTable
@@ -94,7 +94,6 @@ def open_conn(request: Any, hub: HubContext) -> sqlite3.Connection | None:
 def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
     if refuse_missing_bearer(request, path):
         return
-    include_all = parse_qs(query).get("all", [""])[0].lower() in ("1", "true", "yes")
     conn = open_conn(request, hub)
     if conn is None:
         return
@@ -105,20 +104,45 @@ def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
             return
         is_admin, _node = caller
         presented = request._bearer()
+        params = parse_qs(query, keep_blank_values=True)
+        include_all = params.get("all", [""])[0].lower() in ("1", "true", "yes")
+        paging_path = path in {"/status", "/claims", "/sessions"}
+        limit = fleet_hub_read_paging.page_size(params) if paging_path else 0
+        key_parts = {"/status": 4, "/claims": 3, "/sessions": 4}.get(path, 0)
+        after = (
+            fleet_hub_read_paging.decode_cursor(params, hub.token, path, include_all, key_parts=key_parts)
+            if paging_path
+            else None
+        )
         if path == "/nodes":
             if not is_admin:
                 request._send_json(403, {"error": "the admin token is required to manage nodes"})
                 return
             payload = {"nodes": _hub.list_nodes(conn)}
         elif path == "/status":
-            payload = {
-                "claim_fencing": claim_fencing_status(conn),
-                "runs": _hub.latest_status(
+            runs, next_cursor = fleet_hub_read_paging.page_rows(
+                _hub.latest_status(
                     conn,
                     include_all=include_all,
                     stale_history_after_seconds=hub.deck.stale_history_after_seconds,
+                    limit=limit + 1,
+                    after_key=(after[0], after[1], after[2], after[3]) if after is not None else None,
                 ),
-            }
+                key=lambda row: (
+                    str(row["node_id"]),
+                    str(row["run_id"]),
+                    "grokbot" if row.get("harness") == "grokbot" else "node",
+                    str(row["digest"]),
+                ),
+                after=after,
+                limit=limit,
+                secret=hub.token,
+                endpoint=path,
+                include_all=include_all,
+            )
+            payload = {"claim_fencing": claim_fencing_status(conn), "runs": runs}
+            if next_cursor is not None:
+                payload["next_cursor"] = next_cursor
         elif path == "/cloud":
             if parse_qs(query).get("view", [""])[0] == "capabilities":
                 # Fixed-size preflight, independent of leases and provider policy rows.
@@ -154,11 +178,35 @@ def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("BEGIN")
             try:
+                sessions = fleet_hub_sessions.list_sessions(
+                    conn,
+                    include_all=include_all,
+                    limit=limit + 1,
+                    after_key=(after[0], after[1], after[2], after[3]) if after is not None else None,
+                    key_order=True,
+                    page_probe=True,
+                )
+                more = len(sessions) > limit
+                sessions = sessions[:limit]
+                next_cursor = (
+                    fleet_hub_read_paging.encode_cursor(
+                        hub.token,
+                        path,
+                        include_all,
+                        tuple(
+                            str(sessions[-1][field]) for field in ("node_id", "harness", "session_id", "repo_identity")
+                        ),
+                    )
+                    if more and sessions
+                    else None
+                )
                 payload = {
-                    "sessions": fleet_hub_sessions.list_sessions(conn, include_all=include_all),
+                    "sessions": sessions,
                     # Nodes whose native T3 observer stopped reporting: absent sessions are unknown, not zero.
                     **fleet_t3_health.unknown_view(conn, datetime.fromtimestamp(_hub._now_epoch(), timezone.utc)),
                 }
+                if next_cursor is not None:
+                    payload["next_cursor"] = next_cursor
             finally:
                 conn.rollback()
                 conn.execute("PRAGMA query_only=ON" if prior_query_only else "PRAGMA query_only=OFF")
@@ -185,9 +233,32 @@ def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
                 return
             payload = fleet_hub_policy_api.read_policy(conn, history=history, limit=limit)
         else:
-            payload = {"claims": fleet_claim_display.list_display_claims(conn, include_all=include_all)}
+            candidates = fleet_claim_display.list_display_claims_page(
+                conn,
+                include_all=include_all,
+                after_key=(after[0], after[1], after[2]) if after is not None else None,
+                limit=limit,
+            )
+            selected, next_cursor = fleet_hub_read_paging.page_rows(
+                candidates,
+                key=lambda candidate: candidate[0],
+                after=None,
+                limit=limit,
+                secret=hub.token,
+                endpoint=path,
+                include_all=include_all,
+            )
+            payload = {"claims": [claim for _key, claim in selected]}
+            if next_cursor is not None:
+                payload["next_cursor"] = next_cursor
+    except fleet_hub_read_paging.PagingError as exc:
+        request._send_json(400, {"error": str(exc)})
+        return
     except ClaimFenceError as exc:
         request._send_json(503, {"error": str(exc), "reason": exc.reason})
+        return
+    except fleet_claim_display.DisplayScanLimitError as exc:
+        request._send_json(503, {"error": str(exc)})
         return
     except sqlite3.Error as exc:
         request._send_json(500, {"error": f"hub database error: {exc}"})
