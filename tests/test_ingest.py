@@ -2102,68 +2102,69 @@ def test_tracking_check_matches_directory_case_alias(tmp_path: Path, monkeypatch
     assert (renamed / "processed" / untracked.name).is_file()
 
 
-def test_tracked_hardlink_does_not_protect_untracked_handoff(tmp_path: Path):
-    inbox = tmp_path / "inbox"
-    inbox.mkdir()
-    _git(tmp_path, "init", "-q")
+def test_tracked_hardlink_protects_untracked_handoff(tmp_target: Path, monkeypatch):
+    set_home(monkeypatch, tmp_target / "home")
+    inbox = _seed(tmp_target)
+    _git(tmp_target, "init", "-q")
     indexed = _write_handoff(inbox, "indexed.md", _PLAIN_HANDOFF)
     handoff = inbox / "handoff.md"
     try:
         os.link(indexed, handoff)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"hardlinks are unavailable: {exc}")
-    _git(tmp_path, "add", "--", "inbox/indexed.md")
+    _git(tmp_target, "add", "-f", "--", str(indexed.relative_to(tmp_target)))
 
-    handoffs, tracked = ingest_mod._list_handoffs(inbox)
-    assert handoffs == [handoff]
-    assert tracked == [indexed]
-    ingest_mod._archive(handoff, inbox / "processed")
-    assert not handoff.exists()
+    stats = ingest_mod.IngestStats()
+    assert ingest_mod.ingest_into(source=tmp_target, owner=tmp_target, stats=stats) == 0
+
+    assert handoff.is_file()
     assert indexed.is_file()
+    assert not (inbox / "processed" / handoff.name).exists()
+    assert stats.skipped == 2
+    assert stats.failed == 0
+    assert any("tracked-or-unverifiable" in line and handoff.name in line for line in stats.actions)
 
 
-def test_tracked_symlink_does_not_protect_untracked_handoff(tmp_path: Path):
-    inbox = tmp_path / "inbox"
-    inbox.mkdir()
-    _git(tmp_path, "init", "-q")
+def test_tracked_symlink_does_not_protect_untracked_handoff(tmp_target: Path, monkeypatch):
+    set_home(monkeypatch, tmp_target / "home")
+    inbox = _seed(tmp_target)
+    _git(tmp_target, "init", "-q")
     handoff = _write_handoff(inbox, "handoff.md", _PLAIN_HANDOFF)
     tracked_link = inbox / "tracked-link.md"
     try:
         tracked_link.symlink_to(handoff.name)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"symlinks are unavailable: {exc}")
-    _git(tmp_path, "add", "--", "inbox/tracked-link.md")
+    _git(tmp_target, "add", "-f", "--", str(tracked_link.relative_to(tmp_target)))
+    stats = ingest_mod.IngestStats()
+    assert ingest_mod.ingest_into(source=tmp_target, owner=tmp_target, stats=stats) == 0
 
-    handoffs, tracked = ingest_mod._list_handoffs(inbox)
-    assert handoffs == [handoff]
-    assert tracked == [tracked_link]
-    ingest_mod._archive(handoff, inbox / "processed")
     assert not handoff.exists()
     assert tracked_link.is_symlink()
     assert (inbox / "processed" / handoff.name).is_file()
+    assert stats.inboxed == 1
 
 
-def test_untracked_symlink_to_indexed_handoff_is_tracked(tmp_path: Path, monkeypatch):
-    set_home(monkeypatch, tmp_path / "home")
-    inbox = tmp_path / "inbox"
-    inbox.mkdir()
-    _git(tmp_path, "init", "-q")
+def test_untracked_symlink_to_indexed_handoff_is_tracked(tmp_target: Path, monkeypatch):
+    set_home(monkeypatch, tmp_target / "home")
+    inbox = _seed(tmp_target)
+    _git(tmp_target, "init", "-q")
     indexed = _write_handoff(inbox, "indexed.md", _PLAIN_HANDOFF)
     alias = inbox / "alias.md"
     try:
         alias.symlink_to(indexed.name)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"symlinks are unavailable: {exc}")
-    _git(tmp_path, "add", "--", "inbox/indexed.md")
+    _git(tmp_target, "add", "-f", "--", str(indexed.relative_to(tmp_target)))
+    stats = ingest_mod.IngestStats()
+    assert ingest_mod.ingest_into(source=tmp_target, owner=tmp_target, stats=stats) == 0
 
-    handoffs, tracked = ingest_mod._list_handoffs(inbox)
-    assert handoffs == []
-    assert tracked == [alias, indexed]
-    with pytest.raises(ingest_mod.TrackedHandoffError):
-        ingest_mod._archive(alias, inbox / "processed")
     assert indexed.is_file()
     assert alias.is_symlink()
-    assert not (inbox / "processed").exists()
+    assert not (inbox / "processed" / indexed.name).exists()
+    assert not (inbox / "processed" / alias.name).exists()
+    assert stats.skipped == 2
+    assert stats.failed == 0
 
 
 def test_archive_refuses_tracked_handoff_after_transient_identity_error(tmp_path: Path, monkeypatch, capsys):

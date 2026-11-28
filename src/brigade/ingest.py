@@ -308,8 +308,7 @@ def ingest_into(
         for path in handoffs:
             # A failure on one handoff must leave the rest of the batch runnable.
             try:
-                # One read. The digest, the parse and every delivered copy
-                # come from these bytes, so the digest names what was handled.
+                # One read keeps the digest, parse and delivered copies on the same bytes.
                 try:
                     snapshot = handoff_origin.read_handoff(path, max_bytes=INSPECTION_CEILING)
                 except handoff_origin.HandoffTooLargeError:
@@ -434,8 +433,7 @@ def ingest_into(
             except TrackedHandoffError:
                 action = Action("skipped", _summary("skip", path.name, _TRACKED_SKIP_CODE))
             except ChangedHandoffError:
-                # Changed since it was read: what was delivered is not what
-                # sits here, so leave it pending and do not count the digest.
+                # Changed since read: leave it pending and do not count the digest.
                 _record_failure(stats, path, "handoff-changed")
                 continue
             except handoff_origin.LinkedHandoffError:
@@ -447,9 +445,8 @@ def ingest_into(
             except OSError:
                 _record_failure(stats, path, "io-error")
                 continue
-            # Only content that was published, appended or archived counts as
-            # handled. A retryable skip leaves the handoff pending, so a later
-            # identical copy must not be archived as its duplicate.
+            # Only published, appended or archived content counts as handled;
+            # retryable skips must stay pending and cannot suppress duplicates.
             if filing_eligible and action.kind in _HANDLED_KINDS:
                 stats.seen_digests.add(digest)
             stats.processed += 1
@@ -1770,8 +1767,7 @@ def _git_tracked_names(directory: Path) -> set[str] | None:
         names: set[str] = set()
         # A nested repository's index can hide paths still in an outer index.
         for marker_root in worktrees:
-            # Git locates the parent of a relative gitfile target using '/'.
-            # ls-files runs from the configured worktree, which can be elsewhere.
+            # Git locates relative gitfile parents with '/', but ls-files uses the configured worktree.
             git_dir = (marker_root / ".git").as_posix()
             discovery = subprocess.run(
                 ["git", "-C", str(marker_root), "--git-dir", git_dir, "rev-parse", "--show-cdup"],
@@ -1861,8 +1857,7 @@ def _is_tracked(path: Path, tracked: _TrackedIndex | None) -> bool:
         return True
     if path.name in tracked.names:
         return True
-    # A name whose identity was unreadable may still be this file under
-    # another spelling, so keep the fail-closed casefold comparison.
+    # An unreadable indexed identity may be this file under another spelling.
     if path.name.casefold() in {name.casefold() for name in tracked.unread}:
         return True
     # Preserve identity aliases on case-insensitive or unknown filesystems.
@@ -1873,6 +1868,11 @@ def _is_tracked(path: Path, tracked: _TrackedIndex | None) -> bool:
     except OSError:
         return True
     if path.is_symlink() and (st.st_dev, st.st_ino) in tracked.identities:
+        return True
+    # An untracked hardlink to an indexed regular file is an alias and stays protected.
+    if not path.is_symlink() and handoff_case_probe.has_regular_identity_alias(
+        path, tracked.names, (st.st_dev, st.st_ino)
+    ):
         return True
     return tracked.case_aliases is not False and (st.st_dev, st.st_ino) in tracked.alias_identities
 
