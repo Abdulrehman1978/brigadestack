@@ -22,30 +22,30 @@ fn python_lockstep_and_both_sqlite_builds() {
     }
     let lazy = Connection::open(dir.join("lazy.db")).unwrap();
     let required: serde_json::Value = serde_json::from_str(schema::REQUIRED).unwrap();
-    let fresh = Connection::open(dir.join("fresh.db")).unwrap();
+    let legacy = Connection::open(dir.join("ci-before-local-gates.db")).unwrap();
     for table in required["optional"]["tables"].as_object().unwrap().keys() {
-        fresh.execute_batch("BEGIN").unwrap();
+        legacy.execute_batch("BEGIN").unwrap();
         let mut statements = lazy.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('table','index') AND sql IS NOT NULL ORDER BY type DESC").unwrap();
         for sql in statements
             .query_map([table], |row| row.get::<_, String>(0))
             .unwrap()
         {
-            fresh.execute_batch(&sql.unwrap()).unwrap();
+            legacy.execute_batch(&sql.unwrap()).unwrap();
         }
-        schema::check(&fresh).unwrap();
-        fresh.execute_batch("ROLLBACK").unwrap();
+        schema::check(&legacy).unwrap();
+        legacy.execute_batch("ROLLBACK").unwrap();
     }
     for sql in required["optional"]["triggers"]
         .as_object()
         .unwrap()
         .values()
     {
-        fresh.execute_batch("BEGIN").unwrap();
-        fresh.execute_batch(sql.as_str().unwrap()).unwrap();
-        schema::check(&fresh).unwrap();
-        fresh.execute_batch("ROLLBACK").unwrap();
+        legacy.execute_batch("BEGIN").unwrap();
+        legacy.execute_batch(sql.as_str().unwrap()).unwrap();
+        schema::check(&legacy).unwrap();
+        legacy.execute_batch("ROLLBACK").unwrap();
     }
-    drop(fresh);
+    drop(legacy);
     drop(lazy);
     for name in ["fresh", "user-version-22", "user-version-34"] {
         if name != "fresh" {

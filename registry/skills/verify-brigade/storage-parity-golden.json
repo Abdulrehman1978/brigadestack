@@ -2,7 +2,7 @@
  "parity_version": 1,
  "profiles": {
   "defaults": {
-   "digest": "ce056e26ee01b856a30964389b87aa3d4053c141654ea123a0ce0ddb13a73c21",
+   "digest": "e09e929cde6c10143e9e760294760e8effc8ea3ec8cb5ff62e77360ac32d8f40",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -118,6 +118,20 @@
       "reason",
       "received_at",
       "repo"
+     ],
+     "rows": []
+    },
+    "ci_local_gates": {
+     "columns": [
+      "command_digest",
+      "head_sha",
+      "node_id",
+      "observed_at",
+      "receipt_digest",
+      "repo",
+      "result",
+      "run_id",
+      "scoreable"
      ],
      "rows": []
     },
@@ -1806,7 +1820,7 @@
    }
   },
   "migrated-v22": {
-   "digest": "c3a97eb97262ea24ad473a6e4ffaf25fbeb021c90d310a19394a5657110720ad",
+   "digest": "a533f62d91c2b8ef6ad06610c5d1e6b54bf309ffc3b4d51d08cb995c04c5e258",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -1922,6 +1936,20 @@
       "reason",
       "received_at",
       "repo"
+     ],
+     "rows": []
+    },
+    "ci_local_gates": {
+     "columns": [
+      "command_digest",
+      "head_sha",
+      "node_id",
+      "observed_at",
+      "receipt_digest",
+      "repo",
+      "result",
+      "run_id",
+      "scoreable"
      ],
      "rows": []
     },
@@ -3610,7 +3638,7 @@
    }
   },
   "migrated-v34": {
-   "digest": "c3a97eb97262ea24ad473a6e4ffaf25fbeb021c90d310a19394a5657110720ad",
+   "digest": "a533f62d91c2b8ef6ad06610c5d1e6b54bf309ffc3b4d51d08cb995c04c5e258",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -3726,6 +3754,20 @@
       "reason",
       "received_at",
       "repo"
+     ],
+     "rows": []
+    },
+    "ci_local_gates": {
+     "columns": [
+      "command_digest",
+      "head_sha",
+      "node_id",
+      "observed_at",
+      "receipt_digest",
+      "repo",
+      "result",
+      "run_id",
+      "scoreable"
      ],
      "rows": []
     },
@@ -5414,7 +5456,7 @@
    }
   },
   "outbox": {
-   "digest": "011b42d50afc0563f9fb18acd039cf13d95ccd6af8640a3d07d1a84f150b247c",
+   "digest": "a6bd2d626021e1143a69c231e25aa6c9ef5c9773ba87af6869c69554ddb6e897",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -5530,6 +5572,20 @@
       "reason",
       "received_at",
       "repo"
+     ],
+     "rows": []
+    },
+    "ci_local_gates": {
+     "columns": [
+      "command_digest",
+      "head_sha",
+      "node_id",
+      "observed_at",
+      "receipt_digest",
+      "repo",
+      "result",
+      "run_id",
+      "scoreable"
      ],
      "rows": []
     },

@@ -1,6 +1,8 @@
 """Offline node repair, relay paging, cursor safety and shared read budget."""
 
 import json
+import subprocess
+import hashlib
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -98,6 +100,105 @@ def reader(tmp_path, provider, **kw):
         clock=lambda: 1792584000,
         **kw,
     )
+
+
+def write_signed_verify_receipt(target, receipt_path, receipt):
+    from brigade import localio, receipt_signing
+
+    receipt_signing.generate_key(target)
+    receipt["digests"] = {"receipt_sha256": localio.canonical_json_digest(receipt, exclude_keys={"digests"})}
+    receipt_signing.stamp_workspace_signature(target, receipt)
+    receipt_path.write_text(json.dumps(receipt, sort_keys=True), encoding="utf-8")
+
+
+def test_publish_gate_posts_only_current_head_and_digests(tmp_path, monkeypatch):
+    from brigade import fleet_ci_node as node, localio
+
+    target = tmp_path / "public-repo"
+    target.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=target, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Test User")
+    git("config", "user.email", "test@example.invalid")
+    (target / ".gitignore").write_text(".brigade/\n", encoding="utf-8")
+    (target / "README.md").write_text("fixture\n", encoding="utf-8")
+    git("add", ".gitignore", "README.md")
+    git("commit", "-qm", "fixture")
+    git("remote", "add", "origin", "https://github.com/example/public.git")
+    tree, head = localio.tree_fingerprint_with_head(target)
+    run_id = "20261021-120000-work-verify-a1b2c3"
+    receipt_path = target / ".brigade" / "work" / "verify-runs" / run_id / "receipt.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt = {
+        "run_id": run_id,
+        "status": "completed",
+        "baseline_commit": head,
+        "tree_fingerprint_head": head,
+        "tree_fingerprint": tree,
+        "planned_commands": ["pytest -q tests/test_focused.py"],
+        "commands": [{"command": "pytest -q tests/test_focused.py", "status": "completed", "exit_code": 0}],
+    }
+    write_signed_verify_receipt(target, receipt_path, receipt)
+    posted = {}
+
+    def fake_fetch(url, *, token, body=None):
+        posted.update(url=url, token=token, body=body)
+        return {"local_gates": 1}
+
+    monkeypatch.setattr(node, "fetch_json", fake_fetch)
+    result = node.publish_gate(target, run_id=run_id, hub_url="https://hub.example.invalid", node_token="node-token")
+    gate = posted["body"]["local_gates"][0]
+    assert result == {"repo": "example/public", "head_sha": head, "result": "pass", "scoreable": False}
+    assert gate["receipt_digest"] == hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+    assert gate["command_digest"] == hashlib.sha256(b'["pytest -q tests/test_focused.py"]').hexdigest()
+    assert gate["scoreable"] is False
+    assert gate["result"] == "pass"
+    assert "commands" not in posted["body"] and "logs" not in posted["body"]
+    forged = json.loads(receipt_path.read_text(encoding="utf-8"))
+    forged.pop("digests")
+    receipt_path.write_text(json.dumps(forged), encoding="utf-8")
+    with pytest.raises(ValueError, match="valid workspace signature"):
+        node.publish_gate(target, run_id=run_id, hub_url="https://hub.example.invalid", node_token="node-token")
+
+
+def test_publish_gate_rejects_old_head_receipt(tmp_path, monkeypatch):
+    from brigade import fleet_ci_node as node, localio
+
+    target = tmp_path / "public-repo"
+    target.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=target, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Test User")
+    git("config", "user.email", "test@example.invalid")
+    (target / ".gitignore").write_text(".brigade/\n", encoding="utf-8")
+    (target / "README.md").write_text("fixture\n", encoding="utf-8")
+    git("add", ".gitignore", "README.md")
+    git("commit", "-qm", "fixture")
+    git("remote", "add", "origin", "https://github.com/example/public.git")
+    tree, head = localio.tree_fingerprint_with_head(target)
+    run_id = "20261021-120000-work-verify-a1b2c3"
+    receipt_path = target / ".brigade" / "work" / "verify-runs" / run_id / "receipt.json"
+    receipt_path.parent.mkdir(parents=True)
+    receipt = {
+        "run_id": run_id,
+        "status": "completed",
+        "baseline_commit": "b" * 40,
+        "tree_fingerprint_head": "b" * 40,
+        "tree_fingerprint": tree,
+        "planned_commands": ["pytest -q"],
+        "commands": [{"command": "pytest -q", "status": "completed", "exit_code": 0}],
+    }
+    write_signed_verify_receipt(target, receipt_path, receipt)
+    monkeypatch.setattr(node, "fetch_json", lambda *args, **kwargs: pytest.fail("stale gate was posted"))
+    with pytest.raises(ValueError, match="current head SHA"):
+        node.publish_gate(target, run_id=run_id, hub_url="https://hub.example.invalid", node_token="node-token")
+    assert head != "b" * 40
 
 
 def test_reconcile_alone_repairs_dropped_delivery_and_populates_prs(tmp_path):
@@ -274,6 +375,25 @@ def test_cli_registers_pull_and_reconcile_with_node_identity(tmp_path, monkeypat
         cli.main(["fleet", "ci", "reconcile", "--target", str(tmp_path), "--state", str(tmp_path / "ci.db"), "--json"])
         == 0
     )
+    capsys.readouterr()
+    monkeypatch.setattr(node, "publish_gate", lambda target, **kw: {"repo": "example/public", **kw})
+    assert (
+        cli.main(
+            [
+                "fleet",
+                "ci",
+                "gate",
+                "publish",
+                "--target",
+                str(tmp_path),
+                "--run-id",
+                "20261021-120000-work-verify-a1b2c3",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["node_token"] == "example-node"
 
 
 def test_node_inventory_uses_existing_repos_toml_identity(tmp_path, monkeypatch):

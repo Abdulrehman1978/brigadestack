@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from . import fleet_hub_events, fleet_hub_messages
+from . import fleet_ci_schema, fleet_hub_events, fleet_hub_messages
 
 
 def missing_column_ddl(
@@ -25,17 +25,16 @@ def missing_additive_schema(
 ) -> list[str]:
     from . import fleet_hub_paging
 
-    # Order matters: an events table first (a hub at the current schema version may predate one added later on
-    # the events branch), then the ALTERs that need their table, then indexes that need their columns.
+    # A current-version hub may predate an additive table. Create tables first,
+    # then the ALTERs that need their table, then indexes that need their columns.
     existing = {(kind, name) for kind, name in conn.execute("SELECT type, name FROM sqlite_master")}
-    absent = [(kind, ddl) for kind, name, ddl in fleet_hub_events.SCHEMA_OBJECTS if (kind, name) not in existing]
-    missing = [ddl for kind, ddl in absent if kind == "table"]
-    created = {
-        name for kind, name, _ddl in fleet_hub_events.SCHEMA_OBJECTS if kind == "table" and (kind, name) not in existing
-    }
+    schema_objects = (*fleet_hub_events.SCHEMA_OBJECTS, *fleet_ci_schema.LOCAL_GATE_SCHEMA_OBJECTS)
+    absent = [(kind, name, ddl) for kind, name, ddl in schema_objects if (kind, name) not in existing]
+    missing = [ddl for kind, _, ddl in absent if kind == "table"]
+    created = {name for kind, name, _ in absent if kind == "table"}
     missing.extend(missing_column_ddl(conn, columns, created=created))
     missing.extend(fleet_hub_messages.missing_reply_backfills(conn))
-    missing.extend(ddl for kind, ddl in absent if kind == "index")
+    missing.extend(ddl for kind, _, ddl in absent if kind == "index")
     # Index repair shares the current-version self-heal transaction and its
     # read-only fast path. Claim fencing tables retain their strict validation.
     missing.extend(

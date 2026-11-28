@@ -25,6 +25,8 @@ VIEW_RUN_LIMIT = 20
 CHECK_LIMIT = 1000
 RUN_LIMIT = 100
 RETENTION_DAYS = 30
+MAX_LOCAL_GATES = 100
+LOCAL_GATE_LIMIT = 1000
 EVENT_IDS = {
     "workflow_run": "run_id",
     "check_run": "check_run_id",
@@ -233,19 +235,63 @@ def validate_snapshot(raw: Any) -> dict[str, Any]:
     )
 
 
-def store(conn: sqlite3.Connection, raw: Any, *, now: str | None = None) -> dict[str, int]:
+def normalize_local_gate(raw: Any, *, node_id: str, now: str) -> dict[str, Any]:
+    # TODO(#1878): Verify node receipt signatures before accepting signed evidence.
+    fields = {"repo", "run_id", "head_sha", "receipt_digest", "command_digest", "result", "scoreable"}
+    if not isinstance(raw, dict) or set(raw) != fields:
+        raise ValueError("invalid local gate receipt")
+    repo = repo_name(raw.get("repo"))
+    run_id = raw.get("run_id")
+    head = _head(raw.get("head_sha"))
+    if (
+        not isinstance(run_id, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", run_id)
+        or head is None
+        or not isinstance(raw.get("receipt_digest"), str)
+        or not re.fullmatch(r"[a-f0-9]{64}", raw["receipt_digest"])
+        or not isinstance(raw.get("command_digest"), str)
+        or not re.fullmatch(r"[a-f0-9]{64}", raw["command_digest"])
+        or raw.get("result") not in {"pass", "fail", "unknown"}
+        or type(raw.get("scoreable")) is not bool
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", node_id)
+    ):
+        raise ValueError("invalid local gate receipt")
+    return {
+        **raw,
+        "repo": repo,
+        "node_id": node_id,
+        "head_sha": head,
+        "observed_at": now,
+    }
+
+
+def store(conn: sqlite3.Connection, raw: Any, *, now: str | None = None, node_id: str | None = None) -> dict[str, int]:
     now = stamp(now)
-    if not isinstance(raw, dict) or set(raw) - {"events", "repositories", "source", "invalidations", "relay"}:
+    if not isinstance(raw, dict) or set(raw) - {
+        "events",
+        "repositories",
+        "source",
+        "invalidations",
+        "relay",
+        "local_gates",
+    }:
         raise ValueError("invalid CI batch fields")
     events, repositories = raw.get("events", []), raw.get("repositories", [])
+    local_gates = raw.get("local_gates", [])
     if (
         not isinstance(events, list)
         or len(events) > MAX_EVENTS
         or not isinstance(repositories, list)
         or len(repositories) > MAX_REPOSITORIES
+        or not isinstance(local_gates, list)
+        or len(local_gates) > MAX_LOCAL_GATES
         or raw.get("source", "github-relay") not in {"github-relay", "github-reconcile"}
     ):
         raise ValueError("bounded CI batch required")
+    if "local_gates" in raw and (
+        not isinstance(node_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", node_id)
+    ):
+        raise ValueError("local gate receipt requires node identity")
     invalidations = raw.get("invalidations", [])
     if not isinstance(invalidations, list) or len(invalidations) > MAX_EVENTS:
         raise ValueError("bounded CI invalidations required")
@@ -277,6 +323,8 @@ def store(conn: sqlite3.Connection, raw: Any, *, now: str | None = None) -> dict
     counts = {"events": len(events), "repositories": len(repositories)}
     if "invalidations" in raw:
         counts["invalidations"] = len(clean_invalidations)
+    if "local_gates" in raw:
+        counts["local_gates"] = len(local_gates)
     relay = raw.get("relay")
     if relay is not None and (
         source != "github-relay" or not isinstance(relay, str) or not re.fullmatch(r"[a-f0-9]{64}", relay)
@@ -290,6 +338,7 @@ def store(conn: sqlite3.Connection, raw: Any, *, now: str | None = None) -> dict
     repositories = [validate_snapshot(r) for r in repositories]
     for row in repositories:
         row["received_at"] = now
+    local_gates = [normalize_local_gate(item, node_id=node_id or "", now=now) for item in local_gates]
     rank_sql = "CASE json_extract({payload}, '$.status') WHEN 'completed' THEN 3 WHEN 'in_progress' THEN 2 WHEN 'unknown' THEN 0 ELSE 1 END"
     with conn:
         if relay is not None:
@@ -324,6 +373,39 @@ def store(conn: sqlite3.Connection, raw: Any, *, now: str | None = None) -> dict
                     row["refresh_id"],
                     row["repo"],
                 ),
+            )
+        for row in local_gates:
+            conn.execute("INSERT OR IGNORE INTO ci_repo_state(repo) VALUES (?)", (row["repo"],))
+            gate_values = (
+                row["repo"],
+                row["node_id"],
+                row["run_id"],
+                row["head_sha"],
+                row["receipt_digest"],
+                row["command_digest"],
+                row["result"],
+                int(row["scoreable"]),
+                row["observed_at"],
+            )
+            prior = conn.execute(
+                "SELECT head_sha, receipt_digest, command_digest, result, scoreable FROM ci_local_gates "
+                "WHERE repo=? AND node_id=? AND run_id=?",
+                gate_values[:3],
+            ).fetchone()
+            if prior is not None and tuple(prior) != gate_values[3:8]:
+                raise ValueError("local gate run identity conflicts with an existing receipt")
+            conn.execute(
+                "INSERT OR IGNORE INTO ci_local_gates "
+                "(repo, node_id, run_id, head_sha, receipt_digest, command_digest, result, scoreable, observed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                gate_values,
+            )
+            # Trim the UTC suffix so whole seconds sort before their fractional parts.
+            conn.execute(
+                "DELETE FROM ci_local_gates WHERE repo=? AND node_id=? AND rowid NOT IN "
+                "(SELECT rowid FROM ci_local_gates WHERE repo=? AND node_id=? "
+                "ORDER BY rtrim(observed_at, 'Z') DESC, rowid DESC LIMIT ?)",
+                (*gate_values[:2], *gate_values[:2], LOCAL_GATE_LIMIT),
             )
         for row in events:
             conn.execute("INSERT OR IGNORE INTO ci_repo_state(repo) VALUES (?)", (row["repo"],))
@@ -777,17 +859,18 @@ def load_view(conn: sqlite3.Connection, *, operator: bool = False, now: str | No
                     ),
                 )
             )
+        head_fact = fact(
+            source="github-reconcile",
+            observed_at=observed,
+            now=now,
+            sha=head,
+            branch=snapshot.get("default_branch"),
+        )
         rows.append(
             dict(
                 repo=repo,
                 visibility=visibility,
-                head=fact(
-                    source="github-reconcile",
-                    observed_at=observed,
-                    now=now,
-                    sha=head,
-                    branch=snapshot.get("default_branch"),
-                ),
+                head=head_fact,
                 required=rollup(snapshot, checks, head, now=now),
                 latest_run=latest,
                 runs=runs,
@@ -798,9 +881,36 @@ def load_view(conn: sqlite3.Connection, *, operator: bool = False, now: str | No
                 last_event_received=last_event,
                 last_reconciled=last_reconciled,
                 refresh_requested=refresh,
+                local_gates=_local_gate_claims(conn, repo, head, head_fresh=head_fact["freshness"] == "fresh", now=now),
             )
         )
     return {"repositories": rows, "as_of": now}
+
+
+def _local_gate_claims(
+    conn: sqlite3.Connection, repo: str, head: str | None, *, head_fresh: bool, now: str
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT node_id, run_id, head_sha, receipt_digest, command_digest, result, observed_at FROM ("
+        "SELECT *, row_number() OVER (PARTITION BY node_id ORDER BY rtrim(observed_at, 'Z') DESC, rowid DESC) AS rank "
+        "FROM ci_local_gates WHERE repo=?) WHERE rank=1 ORDER BY node_id",
+        (repo,),
+    )
+    return [
+        fact(
+            source="node-claim",
+            observed_at=observed_at,
+            now=now,
+            node_id=node_id,
+            run_id=run_id,
+            head_sha=head_sha,
+            receipt_digest=receipt_digest,
+            command_digest=command_digest,
+            result=result,
+            current=head_fresh and head_sha == head,
+        )
+        for node_id, run_id, head_sha, receipt_digest, command_digest, result, observed_at in rows
+    ]
 
 
 def request_refresh(conn: sqlite3.Connection, repo: str, *, now: str | None = None) -> None:
