@@ -21,6 +21,7 @@ from brigade.claude_hooks import heartbeat, runtime
 from brigade.fleet_mcp import FleetMcp
 from brigade.install import install_selection
 from brigade.selection import Selection
+from tests._home import set_home
 from tests.test_fleet_messages import NODE_A, NODE_B, _request
 
 from brigade.fleet_client_spool_lock import _spool_lock
@@ -123,6 +124,80 @@ def test_each_session_tracks_its_own_cursor(fleet):
     assert delivery.deliver("codex", "session-1", "UserPromptSubmit", now=T0)
     assert delivery.deliver("claude", "session-2", "UserPromptSubmit", now=T0)
     assert delivery.deliver("claude", "session-2", "UserPromptSubmit", now=T0 + 1) is None
+
+
+def test_legacy_cursor_is_migrated_without_replaying_unacked_mail(fleet, monkeypatch):
+    mid = _send(fleet)
+    assert f"Message {mid} from" in delivery.deliver("claude", "resumed", "UserPromptSubmit", now=T0)
+    sharded = delivery.state_path("claude", "resumed")
+    legacy = sharded.parent.parent / sharded.name
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(sharded.read_text(encoding="utf-8"), encoding="utf-8")
+    sharded.unlink()
+
+    assert delivery.deliver("claude", "resumed", "UserPromptSubmit", now=T0 + 100) is None
+    assert sharded.exists()
+    assert not legacy.exists()
+    assert json.loads(sharded.read_text(encoding="utf-8"))["cursor"] == mid
+
+
+def test_legacy_and_sharded_cursors_keep_the_larger_position(fleet):
+    mid = _send(fleet)
+    assert delivery.deliver("claude", "both", "UserPromptSubmit", now=T0)
+    sharded = delivery.state_path("claude", "both")
+    current = json.loads(sharded.read_text(encoding="utf-8"))
+    legacy = sharded.parent.parent / sharded.name
+    legacy.write_text(json.dumps({**current, "cursor": mid + 10}), encoding="utf-8")
+
+    delivery.deliver("claude", "both", "UserPromptSubmit", now=T0 + 100)
+
+    assert json.loads(sharded.read_text(encoding="utf-8"))["cursor"] >= mid + 10
+    assert not legacy.exists()
+
+
+def test_corrupt_legacy_cursor_is_left_in_place_and_does_not_break_delivery(fleet, caplog):
+    path = delivery.state_path("claude", "corrupt-legacy")
+    legacy = path.parent.parent / path.name
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("{broken", encoding="utf-8")
+
+    assert delivery.deliver("claude", "corrupt-legacy", "UserPromptSubmit", now=T0) is None
+
+    assert legacy.exists()
+    assert "corrupt legacy Fleet inbox cursor" in caplog.text
+
+
+def test_different_shard_cursors_can_be_written_concurrently(fleet, monkeypatch, tmp_path):
+    home = set_home(monkeypatch, tmp_path / "isolated-home")
+    monkeypatch.setenv("BRIGADE_HOME", str(home / ".brigade"))
+    paths = []
+    index = 0
+    while len(paths) < 2:
+        candidate = delivery.state_path("claude", f"concurrent-{index}")
+        if not paths or candidate.parent != paths[0].parent:
+            paths.append(candidate)
+        index += 1
+    barrier = threading.Barrier(3)
+    errors: list[BaseException] = []
+
+    def write(path: Path, cursor: int) -> None:
+        try:
+            barrier.wait()
+            assert delivery._write_state(path, scope="test", cursor=cursor)
+        except BaseException as exc:
+            errors.append(exc)
+
+    workers = [
+        threading.Thread(target=write, args=(path, cursor)) for path, cursor in zip(paths, (11, 22), strict=True)
+    ]
+    for worker in workers:
+        worker.start()
+    barrier.wait()
+    for worker in workers:
+        worker.join()
+
+    assert not errors
+    assert [delivery._read_state(path)["cursor"] for path in paths] == [11, 22]
 
 
 def test_mail_for_another_node_is_never_delivered(fleet):

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
 import re
 import secrets
@@ -63,6 +64,7 @@ SECONDS_PER_DAY = 24 * 3600
 PROMPT_EVENTS = frozenset({"UserPromptSubmit"})
 TOOL_EVENTS = frozenset({"PostToolUse"})
 DELIVERY_EVENTS = PROMPT_EVENTS | TOOL_EVENTS
+_LOGGER = logging.getLogger(__name__)
 
 
 def state_dir() -> Path:
@@ -159,6 +161,53 @@ def _write_state(
     except OSError:
         return False
     return True
+
+
+def _migrate_legacy_state(path: Path, dir_fd: int | None) -> dict[str, Any] | None:
+    """Move a flat-layout cursor into its shard while the shard lock is held."""
+    root = path.parent.parent
+    legacy = root / path.name
+    from . import fleet_client as client
+
+    try:
+        root_fd = client._ensure_private_dir(root)
+    except (OSError, client.FleetClientError):
+        return _read_state(path, dir_fd)
+    try:
+        try:
+            _lstat(root, legacy.name, root_fd)
+        except FileNotFoundError:
+            return _read_state(path, dir_fd)
+        legacy_state = _read_state(legacy, root_fd)
+        if not legacy_state:
+            _LOGGER.warning("Ignoring corrupt legacy Fleet inbox cursor %s", legacy)
+            return _read_state(path, dir_fd)
+
+        state = _read_state(path, dir_fd)
+        if state and state["cursor"] >= legacy_state["cursor"]:
+            chosen = state
+        else:
+            chosen = legacy_state
+        if not state or chosen is legacy_state or chosen["cursor"] != state["cursor"]:
+            if not _write_state(
+                path,
+                scope=chosen["scope"],
+                cursor=chosen["cursor"],
+                next_poll_at=chosen["next_poll_at"],
+                retry_at=chosen["retry_at"],
+                dir_fd=dir_fd,
+            ):
+                return None
+        try:
+            os.unlink(legacy.name if root_fd is not None else str(legacy), dir_fd=root_fd)
+        except OSError:
+            pass
+        return _read_state(path, dir_fd)
+    except OSError:
+        return _read_state(path, dir_fd)
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
 
 
 def _lock_path(path: Path) -> Path:
@@ -381,7 +430,9 @@ def _deliver(harness: str, session_id: str, event: str, now: float, hub_timeout:
 
 
 def _deliver_locked(path: Path, event: str, now: float, dir_fd: int | None, hub_timeout: float) -> str | None:
-    state = _read_state(path, dir_fd)
+    state = _migrate_legacy_state(path, dir_fd)
+    if state is None:
+        return None
     # Two stamps: ``retry_at`` is the failure backoff, which every event honors;
     # ``next_poll_at`` is the tool-event throttle, which a prompt skips. A stamp
     # further out than its own window is a clock that moved backwards.
