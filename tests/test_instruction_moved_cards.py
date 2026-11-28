@@ -107,14 +107,43 @@ def test_count_stops_reading_at_the_cap(tmp_path, monkeypatch):  # issue #2565 r
         _write(tmp_path, DIR + f"user-md--section-{index}.md", _card(f"section-{index}"))
     calls: list[Path] = []
     real = instruction_moved_cards.read_regular_file
+    real_scandir = os.scandir
+    visited: list[str] = []
+
+    class CountedScandir:
+        def __init__(self, entries):
+            self.entries = entries
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.entries.close()
+
+        def __iter__(self):
+            for entry in self.entries:
+                visited.append(entry.name)
+                yield entry
 
     def counting_read(path, **kwargs):
         calls.append(Path(path))
         return real(path, **kwargs)
 
+    def counting_scandir(path):
+        return CountedScandir(real_scandir(path))
+
     monkeypatch.setattr(instruction_moved_cards, "read_regular_file", counting_read)
+    monkeypatch.setattr(instruction_moved_cards.os, "scandir", counting_scandir)
     assert count(tmp_path, file_key="user-md", source_name="USER.md") == MAX_MOVED_CARDS_PER_FILE
     assert len(calls) == MAX_MOVED_CARDS_PER_FILE
+    assert len(visited) == MAX_MOVED_CARDS_PER_FILE
+
+
+def test_one_card_counts_for_each_matching_file_key(tmp_path):
+    _write(tmp_path, DIR + "a--b--section.md", _card("section", source_name="USER.md"))
+
+    assert count(tmp_path, file_key="a", source_name="USER.md") == 1
+    assert count(tmp_path, file_key="a--b", source_name="USER.md") == 1
 
 
 @POSIX

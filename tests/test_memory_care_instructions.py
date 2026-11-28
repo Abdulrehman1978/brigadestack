@@ -6,6 +6,7 @@ from tests.memory_read_fixtures import windows_scheduler as windows_scheduler
 
 import json
 import os
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from brigade.memory_care_instructions import (
     severity,
     shorten,
     state_of,
+    _pending_pointers,
 )
 from tests._home import set_home
 from tests._instruction_fixtures import (
@@ -121,6 +123,54 @@ def test_pending_pointers_list_overflow_cards_the_file_does_not_name(tmp_path):
     assert _rows(ws, home, env)[1]["USER.md"]["pending_pointers"] == [
         "memory/cards/instructions/user-md--overflow-preference.md"
     ]
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_pending"),
+    [
+        ("outside-target", True),
+        ("long-key", True),
+        ("symlink-folder", True),
+        ("newline-in-wildcard", True),
+        ("trailing-newline", False),
+    ],
+)
+def test_shared_pending_scan_matches_parent_glob_behavior(tmp_path, case, expected_pending):
+    if case == "symlink-folder" and os.name == "nt":
+        pytest.skip("POSIX symlinks")
+    ws, home, env = field_workspace(tmp_path)
+    file = find(discover(ws, InstructionsConfig(), home=home, environ=env), "USER.md")
+    assert file is not None
+    key = "user-md"
+    folder = ws / "memory/cards/instructions"
+    if case == "symlink-folder":
+        real_folder = tmp_path / "real-cards"
+        real_folder.mkdir()
+        folder.parent.mkdir(parents=True)
+        folder.symlink_to(real_folder, target_is_directory=True)
+        folder = real_folder
+    else:
+        folder.mkdir(parents=True)
+    if case == "outside-target":
+        outside = tmp_path / "outside" / "USER.md"
+        outside.parent.mkdir()
+        outside.write_text("# Outside\n", encoding="utf-8")
+        file = replace(file, real_path=outside)
+    elif case == "long-key":
+        key = "k" * 70
+        file = replace(file, key=key)
+    name = {
+        "newline-in-wildcard": f"{key}--overflow-a\nb.md",
+        "trailing-newline": f"{key}--overflow-name.md\n",
+    }.get(case, f"{key}--overflow-name.md")
+    (folder / name).write_text("# overflow\n", encoding="utf-8")
+
+    parent_result = _pending_pointers(file, ws)
+    shared_scan = instruction_moved_cards.scan(ws, (), overflow_keys=(file.key,))
+    shared_result = _pending_pointers(file, ws, cards=shared_scan.overflow_cards[file.key])
+
+    assert bool(parent_result) is expected_pending
+    assert shared_result == parent_result
 
 
 def test_moved_card_cap_is_reported_with_a_fixed_reason(tmp_path):

@@ -490,7 +490,7 @@ def apply(
     scan = scan_moved_cards(
         target,
         sources,
-        overflow_keys=(item.key for item in inventory.files if inside_target(item, target)),
+        overflow_keys=(item.key for item in inventory.files),
     )
     return {
         "enabled": True,
