@@ -17,6 +17,7 @@ callers keep the fail-closed comparison.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 # Bound the probe so a crowded inbox cannot turn it into a directory walk.
@@ -26,6 +27,20 @@ _ASCII_CASE_FLIP = str.maketrans(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
 )
+
+
+def has_regular_identity_alias(path: Path, tracked_names: set[str], identity: tuple[int, int]) -> bool:
+    """Whether an indexed regular file shares this inode; symlink targets are excluded."""
+    for name in tracked_names:
+        try:
+            indexed = (path.parent / name).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        if stat.S_ISREG(indexed.st_mode) and (indexed.st_dev, indexed.st_ino) == identity:
+            return True
+    return False
 
 
 def _ascii_case_flip(name: str) -> str | None:
