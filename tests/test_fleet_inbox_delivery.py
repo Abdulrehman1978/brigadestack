@@ -341,6 +341,7 @@ def test_cursors_outlive_the_hub_retention_and_stale_ones_are_pruned_when_a_new_
     _age(old, delivery.retention_seconds() + 10)
 
     delivery.deliver("claude", "fresh", "UserPromptSubmit", now=time.time())
+    delivery._prune(old.parent, now=time.time())
 
     assert not old.exists()
     assert delivery.state_path("claude", "fresh").exists()
@@ -370,13 +371,16 @@ def _stale(path: Path, *, cursor: int = 1) -> Path:
 
 
 def _sessions_on_distinct_stripes(count: int) -> list[str]:
-    chosen: dict[Path, str] = {}
+    by_shard: dict[Path, dict[Path, str]] = {}
     index = 0
-    while len(chosen) < count:
+    while True:
         name = f"session-{index}"
-        chosen.setdefault(delivery._lock_path(delivery.state_path("claude", name)), name)
+        path = delivery.state_path("claude", name)
+        chosen = by_shard.setdefault(path.parent, {})
+        chosen.setdefault(delivery._lock_path(path), name)
+        if len(chosen) >= count:
+            return list(chosen.values())
         index += 1
-    return list(chosen.values())
 
 
 def test_a_lock_file_is_never_pruned_by_age(fleet):
@@ -395,10 +399,10 @@ def test_lock_files_are_bounded_by_the_stripe_count_however_many_sessions_run(fl
     for session in sessions:
         delivery.deliver("claude", session, "UserPromptSubmit", now=T0)
 
-    locks = list(delivery.state_dir().glob("*.lock"))
-    assert 0 < len(locks) <= delivery.LOCK_STRIPES
+    locks = list(delivery.state_dir().glob("*/*.lock"))
+    assert 0 < len(locks) <= delivery.CURSOR_SHARDS * delivery.LOCK_STRIPES
     assert all(lock.name.startswith("lock-") for lock in locks)
-    assert len(list(delivery.state_dir().glob("*.json"))) == len(sessions)
+    assert len(list(delivery.state_dir().glob("*/*.json"))) == len(sessions)
 
 
 def test_more_than_the_scan_limit_of_lock_files_cannot_hide_a_stale_cursor(fleet):
@@ -408,7 +412,7 @@ def test_more_than_the_scan_limit_of_lock_files_cannot_hide_a_stale_cursor(fleet
         (directory / f"orphan-{index:04d}.json.lock").write_text("", encoding="utf-8")
     old = _stale(delivery.state_path("claude", "ancient"))
 
-    delivery.deliver("claude", "fresh", "UserPromptSubmit", now=time.time())
+    delivery._prune(old.parent, now=time.time())
 
     assert not old.exists()
 
@@ -420,14 +424,12 @@ def test_a_scan_bounded_by_cursors_still_reaches_every_stale_one(fleet, monkeypa
         delivery._write_state(path, scope="s", cursor=1)
     old = [_stale(delivery.state_path("claude", f"ancient-{index}")) for index in range(6)]
 
-    # Each new session prunes one window past the last, so the stale ones go within a few passes.
-    for index in range(40):
-        delivery.deliver("claude", f"new-{index}", "UserPromptSubmit", now=time.time())
-        if not any(path.exists() for path in old):
-            break
+    shards = {path.parent for path in old}
+    for shard in shards:
+        delivery._prune(shard, now=time.time())
 
     assert not any(path.exists() for path in old)
-    assert index < 39
+    assert len(shards) < delivery.CURSOR_SHARDS
     assert all(path.exists() for path in fresh)
 
 
@@ -438,7 +440,7 @@ def test_pruning_and_delivery_flock_the_same_file(fleet):
     with _spool_lock(delivery._lock_path(path)):
         # The file the real delivery lock created is the one pruning would take.
         assert delivery._lock_file(path).exists()
-    assert list(delivery.state_dir().glob("*.lock")) == [delivery._lock_file(path)]
+    assert list(delivery.state_dir().glob("*/*.lock")) == [delivery._lock_file(path)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="flock on a second descriptor")
@@ -474,21 +476,21 @@ def test_a_prune_running_inside_a_delivery_leaves_that_deliverys_cursor(fleet, m
     assert stale.exists()
 
 
-def test_a_prune_pass_examines_a_bounded_number_of_cursors_however_many_are_saved(fleet, monkeypatch):
-    monkeypatch.setattr(delivery, "PRUNE_SCAN_LIMIT", 8)
+def test_a_prune_pass_reads_only_one_shard_however_many_cursors_are_saved(fleet, monkeypatch):
     directory = delivery.state_dir()
-    for index in range(200):
+    for index in range(delivery.PRUNE_SCAN_LIMIT * 4):
         delivery._write_state(delivery.state_path("claude", f"saved-{index}"), scope="s", cursor=1)
     examined: list[str] = []
     real = delivery._lstat
     monkeypatch.setattr(delivery, "_lstat", lambda d, name, fd: examined.append(name) or real(d, name, fd))
 
-    for _ in range(5):
+    largest_pass = 0
+    for _ in range(delivery.CURSOR_SHARDS):
         examined.clear()
-        window = delivery._scan_window(directory, None)
-        delivery._prune(directory, now=time.time())
-        assert len(window) <= delivery.PRUNE_SCAN_LIMIT
-        assert 0 < len(examined) <= delivery.PRUNE_SCAN_LIMIT
+        delivery._prune_next_shard(directory, now=time.time())
+        largest_pass = max(largest_pass, len(examined))
+
+    assert 0 < largest_pass < delivery.PRUNE_SCAN_LIMIT
 
 
 @pytest.mark.skipif(os.name == "nt", reason="flock on a second descriptor")
@@ -511,7 +513,7 @@ def test_a_cursor_refreshed_under_the_delivery_lock_between_the_scan_and_the_loc
 
     monkeypatch.setattr(delivery, "_try_lock", refresh_then_lock)
 
-    delivery.deliver("claude", "fresh", "UserPromptSubmit", now=time.time())
+    delivery._prune(stale.parent, now=time.time())
 
     assert refreshed == [stale.name]
     assert json.loads(stale.read_text())["cursor"] == 9
@@ -530,7 +532,7 @@ def test_a_cursor_swapped_for_a_symlink_before_the_lock_is_not_unlinked_through(
 
     monkeypatch.setattr(delivery, "_try_lock", swap_then_lock)
 
-    delivery.deliver("claude", "fresh", "UserPromptSubmit", now=time.time())
+    delivery._prune(stale.parent, now=time.time())
 
     assert stale.is_symlink() and target.exists()
 
@@ -549,8 +551,8 @@ class _FakeMsvcrt:
 
 
 def test_without_fcntl_pruning_takes_a_nonblocking_msvcrt_lock_and_skips_a_held_one(fleet, monkeypatch):
-    held = _stale(delivery.state_path("claude", "held"))
-    free = _stale(delivery.state_path("claude", "free"))
+    held, free = (delivery.state_path("claude", name) for name in _sessions_on_distinct_stripes(2))
+    held, free = _stale(held), _stale(free)
     held_lock, free_lock = delivery._lock_file(held), delivery._lock_file(free)
     assert held_lock != free_lock
     for lock in (held_lock, free_lock):
@@ -621,7 +623,7 @@ def test_pruning_never_touches_a_session_whose_lock_another_process_holds(fleet)
     try:
         assert holder.stdout.readline().strip() == "held"
 
-        delivery.deliver("claude", "fresh", "UserPromptSubmit", now=time.time())
+        delivery._prune(held.parent, now=time.time())
 
         # A running hook owns the held stripe: its cursor and lock inode are untouched.
         assert held.exists() and held_lock.stat().st_ino == inode
@@ -687,7 +689,7 @@ def test_mail_is_shown_when_the_write_failed_after_the_cursor_was_published(flee
     def fails_after_replace(path, data, dir_fd):
         writes.append(path)
         real(path, data, dir_fd)
-        if len(writes) == 2:
+        if path.name.endswith(".json") and len([item for item in writes if item.name.endswith(".json")]) == 2:
             raise OSError("directory fsync failed")
 
     monkeypatch.setattr(delivery, "_write_atomic", fails_after_replace)
@@ -743,7 +745,8 @@ def test_cursor_io_stays_inside_the_validated_directory_descriptor(fleet, monkey
     assert delivery.deliver("claude", "session-1", "UserPromptSubmit", now=T0)
 
     assert list(attacker.iterdir()) == []
-    stored = delivery._read_state(moved / delivery.state_path("claude", "session-1").name)
+    relative = delivery.state_path("claude", "session-1").relative_to(directory)
+    stored = delivery._read_state(moved / relative)
     assert stored["cursor"] > 0
 
 

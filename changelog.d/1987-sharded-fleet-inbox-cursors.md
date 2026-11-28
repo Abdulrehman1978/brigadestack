@@ -1,0 +1,1 @@
+- Shard live Fleet inbox delivery cursors so each pruning hook reads only one bounded directory slice.

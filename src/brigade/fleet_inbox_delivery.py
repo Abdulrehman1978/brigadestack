@@ -56,6 +56,7 @@ MAX_STDIN_BYTES = 1_048_576
 STATE_DIRNAME = "fleet-inbox-delivery"
 PRUNE_SCAN_LIMIT = 256
 PRUNE_MARKER = "prune-position"
+CURSOR_SHARDS = 256
 LOCK_STRIPES = 64
 SECONDS_PER_DAY = 24 * 3600
 # A prompt is the natural moment to look; tool events follow the throttle.
@@ -74,7 +75,9 @@ def state_dir() -> Path:
 def state_path(harness: str, session_id: str) -> Path:
     slug = localio.slugify(f"{harness}-{session_id}", fallback="session")[:48]
     digest = localio.stable_hash(harness + "\0" + session_id)[:12]
-    return state_dir() / f"{slug}-{digest}.json"
+    name = f"{slug}-{digest}.json"
+    shard = int(digest[:2], 16) % CURSOR_SHARDS
+    return state_dir() / f"{shard:02x}" / name
 
 
 def retention_seconds() -> float:
@@ -180,61 +183,20 @@ def _lstat(directory: Path, name: str, dir_fd: int | None) -> os.stat_result:
     return os.stat(name if dir_fd is not None else str(directory / name), dir_fd=dir_fd, follow_symlinks=False)
 
 
-def _cursor_names(
-    directory: Path, dir_fd: int | None, *, skip_through: str = "", stop_at: str = "", limit: int
-) -> list[str]:
-    """Up to ``limit`` cursor names in listing order, lazily: nothing is listed in full or sorted.
-
-    ``skip_through`` drops everything up to and including that name; if it never
-    appears the result is empty. ``stop_at`` ends the walk before that name.
-    """
+def _cursor_names(directory: Path, dir_fd: int | None) -> list[str]:
+    """Cursor names in one fixed shard, without sorting or retaining directory entries."""
     names: list[str] = []
-    skipping = bool(skip_through)
     with os.scandir(dir_fd if dir_fd is not None else directory) as entries:
         for entry in entries:
             name = entry.name
-            if skipping:
-                skipping = name != skip_through
-                continue
-            if name == stop_at:
-                break
             if name.endswith(".json"):
                 names.append(name)
-                if len(names) >= limit:
-                    break
-    return [] if skipping else names
+    return names
 
 
 def _scan_window(directory: Path, dir_fd: int | None) -> list[str]:
-    """Up to ``PRUNE_SCAN_LIMIT`` cursor names, resuming after the last name the previous pass reached.
-
-    Only cursor files count: the lock files and the position marker are skipped by
-    suffix. A small directory is read once and returned whole. A large one is walked
-    in listing order from the name saved in the marker and wraps to the start, so
-    the work done on cursors (one stat each) is bounded by ``PRUNE_SCAN_LIMIT`` and
-    nothing is sorted or held in full; every cursor is visited within
-    ``ceil(cursors / PRUNE_SCAN_LIMIT)`` passes while the listing order holds.
-    """
-    from . import fleet_client as client
-
-    head = _cursor_names(directory, dir_fd, limit=PRUNE_SCAN_LIMIT + 1)
-    if len(head) <= PRUNE_SCAN_LIMIT:
-        return head
-    try:
-        fd = client._open_private(directory / PRUNE_MARKER, os.O_RDONLY, dir_fd=dir_fd)
-        with os.fdopen(fd, "rb") as handle:
-            marker = handle.read(MAX_STATE_BYTES).decode("utf-8", "replace").strip()
-    except (OSError, client.FleetClientError):
-        marker = ""
-    window = _cursor_names(directory, dir_fd, skip_through=marker, limit=PRUNE_SCAN_LIMIT) if marker else []
-    if len(window) < PRUNE_SCAN_LIMIT:
-        # Wrap: the rest comes from the start of the listing, up to where the pass began.
-        window += _cursor_names(directory, dir_fd, stop_at=marker, limit=PRUNE_SCAN_LIMIT - len(window))
-    try:
-        _write_atomic(directory / PRUNE_MARKER, window[-1] + "\n", dir_fd)
-    except OSError:
-        pass  # the next pass restarts from the top; still bounded
-    return window
+    """Cursor names in the single shard selected for this pruning pass."""
+    return _cursor_names(directory, dir_fd)
 
 
 def _prune(directory: Path, *, now: float, dir_fd: int | None = None) -> None:
@@ -254,6 +216,38 @@ def _prune(directory: Path, *, now: float, dir_fd: int | None = None) -> None:
                 _unlink_if_still_stale(directory, name, cutoff, dir_fd)
     except OSError:
         return
+
+
+def _prune_next_shard(root: Path, *, now: float) -> None:
+    """Prune one cursor shard and advance the small root-level shard cursor."""
+    from . import fleet_client as client
+
+    root_fd = client._ensure_private_dir(root)
+    try:
+        try:
+            fd = client._open_private(root / PRUNE_MARKER, os.O_RDONLY, dir_fd=root_fd)
+            with os.fdopen(fd, "rb") as handle:
+                previous = int(handle.read(MAX_STATE_BYTES).decode("ascii").strip(), 16)
+        except (OSError, ValueError, client.FleetClientError):
+            previous = -1
+        shard = (previous + 1) % CURSOR_SHARDS
+        try:
+            _write_atomic(root / PRUNE_MARKER, f"{shard:02x}\n", root_fd)
+        except OSError:
+            pass
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
+
+    shard_path = root / f"{shard:02x}"
+    if not shard_path.is_dir():
+        return
+    shard_fd = client._ensure_private_dir(shard_path)
+    try:
+        _prune(shard_path, now=now, dir_fd=shard_fd)
+    finally:
+        if shard_fd is not None:
+            os.close(shard_fd)
 
 
 def _try_lock(fd: int, client: Any) -> bool:
@@ -397,7 +391,7 @@ def _deliver_locked(path: Path, event: str, now: float, dir_fd: int | None, hub_
         if event in TOOL_EVENTS and now < state["next_poll_at"] <= now + TOOL_POLL_INTERVAL_SECONDS:
             return None
     else:
-        _prune(path.parent, now=now, dir_fd=dir_fd)
+        _prune_next_shard(state_dir(), now=now)
     scope = state.get("scope", "")
     cursor = state.get("cursor", 0)
     # Stamp the backoff first: a hung hub, a dead credential, or a killed hook
