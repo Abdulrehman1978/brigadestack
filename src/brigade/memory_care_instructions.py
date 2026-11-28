@@ -321,7 +321,43 @@ def file_row(file: InstructionFile, *, target: Path) -> dict[str, Any]:
     if file.bootstrap_names:
         row["bootstrap_names"] = list(file.bootstrap_names)
     row["pending_pointers"] = _pending_pointers(file, target)
+    moved = _moved_card_count(file, target)
+    if moved is not None:
+        row["moved_cards"] = moved
+        from .instruction_trim import CAP_REASON, MAX_MOVED_CARDS_PER_FILE
+
+        if moved >= MAX_MOVED_CARDS_PER_FILE:
+            row["move_reason"] = CAP_REASON
     return row
+
+
+def _moved_card_count(file: InstructionFile, target: Path) -> int | None:
+    """Count live moved cards only for append files this target can tend."""
+    if file.file_class != "append" or not inside_target(file, target):
+        return None
+    try:
+        source_name = file.real_path.relative_to(target).as_posix()
+    except ValueError:
+        return None
+    from .instruction_moved_cards import count
+
+    return count(target, file_key=file.key, source_name=source_name)
+
+
+def moved_card_alert_lines(inventory: Inventory, *, target: Path) -> list[str]:
+    """Report the fixed stop reason when an append file has reached its live-card cap."""
+    from .instruction_trim import CAP_REASON, MAX_MOVED_CARDS_PER_FILE
+
+    lines = []
+    for item in inventory.files:
+        if item.excluded:
+            continue
+        moved = _moved_card_count(item, target)
+        if moved is not None and moved >= MAX_MOVED_CARDS_PER_FILE:
+            lines.append(
+                f"instruction_budget: move-stopped {field('path', text_name(item))} reason={CAP_REASON} {_NEXT}"
+            )
+    return lines
 
 
 def config_changes(inventory: Inventory) -> dict[str, Any]:
@@ -429,7 +465,7 @@ def apply(
         "enabled": True,
         "files": [file_row(item, target=target) for item in inventory.files],
         "totals": [total_row(total, inventory.loader_reason) for total in inventory.totals],
-        "alerts": alert_lines(inventory),
+        "alerts": [*alert_lines(inventory), *moved_card_alert_lines(inventory, target=target)],
         "override_notes": [
             {"name": note.name, "reason": note.reason, "action": note.action} for note in inventory.override_notes
         ],

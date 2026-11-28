@@ -12,6 +12,7 @@ import pytest
 
 from brigade import memory_care_tend
 from brigade.instruction_inventory import FileOverride, InstructionsConfig, discover, find
+from brigade.instruction_trim import MAX_MOVED_CARDS_PER_FILE
 from brigade.memory_care_instructions import (
     alert_lines,
     apply,
@@ -118,6 +119,23 @@ def test_pending_pointers_list_overflow_cards_the_file_does_not_name(tmp_path):
     assert _rows(ws, home, env)[1]["USER.md"]["pending_pointers"] == [
         "memory/cards/instructions/user-md--overflow-preference.md"
     ]
+
+
+def test_moved_card_cap_is_reported_with_a_fixed_reason(tmp_path):
+    ws, home, env = field_workspace(tmp_path)
+    cards = ws / "memory/cards/instructions"
+    cards.mkdir(parents=True)
+    for index in range(MAX_MOVED_CARDS_PER_FILE):
+        (cards / f"user-md--moved-{index}.md").write_text(
+            "---\ntitle: moved\ntags: [moved-instructions, user-md, moved]\nsource_file: USER.md\n---\nsection\n",
+            encoding="utf-8",
+        )
+
+    payload, rows = _rows(ws, home, env)
+
+    assert rows["USER.md"]["moved_cards"] == MAX_MOVED_CARDS_PER_FILE
+    assert rows["USER.md"]["move_reason"] == "moved_card_cap_reached"
+    assert f'instruction_budget: move-stopped path="USER.md" reason=moved_card_cap_reached {NEXT}' in payload["alerts"]
 
 
 def test_tend_runs_the_stage_and_saves_it(tmp_path, monkeypatch):
