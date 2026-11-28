@@ -1,3 +1,4 @@
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Barrier
@@ -192,3 +193,49 @@ def test_long_chain_rejects_cycle_without_recursion(tmp_path):
         with pytest.raises(store.WorkloreConflict) as ready:
             edges.ready(conn)
         assert ready.value.code == "ready-graph-too-large"
+
+
+def test_blank_title_does_not_bypass_dependency_claim_gate(tmp_path):
+    with closing(_conn(tmp_path)) as conn:
+        blocker = _item(conn, "Blocker")
+        target = _item(conn, "Target")
+        conn.execute("UPDATE work_items SET title = ? WHERE work_id = ?", ("   ", target))
+        conn.commit()
+        edges.add_edge(conn, {"source": blocker, "target": target, "type": "blocks"})
+
+        with pytest.raises(store.WorkloreConflict, match="open blockers") as refusal:
+            store.transition(conn, target, to_status="claimed", expected_version=2, actor_id="operator")
+        assert refusal.value.code == "open-blockers"
+        assert store.get_item(conn, target)["status"] == "ready"
+
+        store.complete_item(conn, blocker, expected_version=2, actor_id="operator")
+        claimed = store.transition(conn, target, to_status="claimed", expected_version=2, actor_id="operator")
+        assert claimed["status"] == "claimed"
+
+
+def test_ready_inherited_blockers_do_not_expand_into_per_item_paths(tmp_path):
+    with closing(_conn(tmp_path)) as conn:
+        ids = _seed_ready_items(conn, 2000)
+        parent = ids[1000]
+        children = ids[:1000]
+        blockers = ids[1001:]
+        edges.ensure_schema(conn)
+        links = [(source, parent, "blocks") for source in blockers]
+        links.extend((parent, target, "parent-child") for target in children)
+        conn.executemany(
+            "INSERT INTO work_edges (edge_id, source_work_id, target_work_id, edge_type, created_at) "
+            "VALUES (?, ?, ?, ?, '2026-01-01T00:00:00+00:00')",
+            ((f"edge-{index}", *link) for index, link in enumerate(links)),
+        )
+        conn.commit()
+
+        tracemalloc.start()
+        try:
+            page = edges.ready(conn, limit=1)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert peak < 16 * 1024 * 1024
+        assert [item["work_id"] for item in page["items"]] == blockers[:1]
+        assert page["truncated"] is True

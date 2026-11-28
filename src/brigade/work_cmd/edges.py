@@ -428,6 +428,61 @@ def _blocker_paths_for_task(
     return open_blockers, orphans
 
 
+def _propagate_to_children(seeds: set[str], children: dict[str, list[str]]) -> set[str]:
+    reached = seeds.copy()
+    pending = list(seeds)
+    while pending:
+        item = pending.pop()
+        for child in children.get(item, ()):
+            if child not in reached:
+                reached.add(child)
+                pending.append(child)
+    return reached
+
+
+def _dependency_refusals(edges: list[dict[str, Any]], tasks: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Summarize dependency refusals without storing blocker paths for each task."""
+    children = _children_by_parent(edges)
+    missing = set(children) - tasks.keys()
+    open_blocked: set[str] = set()
+    for edge in edges:
+        if edge["type"] != "blocks":
+            continue
+        status = _status_of(tasks.get(edge["source"]))
+        if status == "missing":
+            missing.add(edge["target"])
+        elif _is_open_blocker_status(status):
+            open_blocked.add(edge["target"])
+
+    # Later reasons take precedence, matching the diagnostic resolver below.
+    refusals = dict.fromkeys(_propagate_to_children(open_blocked, children), "open_blockers")
+    refusals.update(dict.fromkeys(_propagate_to_children(missing, children), REASON_MISSING_DEPENDENCY))
+    for cycle in find_readiness_cycles(edges):
+        refusals.update(dict.fromkeys(cycle["nodes"], REASON_DEPENDENCY_CYCLE))
+    refusals.update(dict.fromkeys(children, "parent_not_startable"))
+    refusals.update(dict.fromkeys(_unknown_type_blocked_ids(edges), REASON_UNKNOWN_EDGE_TYPE))
+    return refusals
+
+
+def dependency_refusal(ledger: dict[str, Any], task_id: str) -> str | None:
+    """Check dependency eligibility by ID, independent of title and lifecycle status."""
+    return _dependency_refusals(normalize_edges(ledger.get("edges")), _task_map(ledger)).get(task_id)
+
+
+def _is_ready_candidate(task: dict[str, Any]) -> bool:
+    return isinstance(task.get("text"), str) and bool(task["text"].strip()) and _status_of(task) == "pending"
+
+
+def iter_ready_tasks(ledger: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield ready tasks in creation order without building blocker diagnostics."""
+    tasks = _task_map(ledger)
+    refusals = _dependency_refusals(normalize_edges(ledger.get("edges")), tasks)
+    for task_id in sorted(tasks, key=lambda item: (str(tasks[item].get("created_at") or ""), item)):
+        task = tasks[task_id]
+        if task_id not in refusals and _is_ready_candidate(task):
+            yield task
+
+
 def resolve_readiness(ledger: dict[str, Any]) -> ReadinessResult:
     """Pure readiness resolver over a task ledger payload."""
     edges = normalize_edges(ledger.get("edges"))
@@ -444,14 +499,7 @@ def resolve_readiness(ledger: dict[str, Any]) -> ReadinessResult:
     blocked: list[dict[str, Any]] = []
     orphans: list[dict[str, Any]] = []
 
-    candidates = [
-        task
-        for task in tasks.values()
-        if isinstance(task.get("text"), str)
-        and task["text"].strip()
-        and _status_of(task) == "pending"
-        and _status_of(task) not in READY_EXCLUDED_STATUSES
-    ]
+    candidates = [task for task in tasks.values() if _is_ready_candidate(task)]
     candidates.sort(key=lambda task: str(task.get("created_at") or task.get("id") or ""))
 
     for task in candidates:

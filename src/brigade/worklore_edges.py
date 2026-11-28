@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable
+from itertools import islice
 from typing import Any, Mapping
 
 from .work_cmd import edges as graph
@@ -57,14 +58,14 @@ def _graph_rows(conn: sqlite3.Connection, query: str, cap: int | None) -> Iterab
     return rows
 
 
-def _ledger(conn: sqlite3.Connection, *, claim_id: str | None = None, bounded: bool = False) -> dict[str, Any]:
+def _ledger(conn: sqlite3.Connection, *, bounded: bool = False) -> dict[str, Any]:
     tasks = []
     for work_id, title, status, priority, created_at in _graph_rows(
         conn,
         "SELECT work_id, title, status, priority, created_at FROM work_items",
         READY_MAX_ITEMS if bounded else None,
     ):
-        if work_id == claim_id or (claim_id is None and status == "ready"):
+        if status == "ready":
             projected = "pending"
         elif status in TERMINAL_STATUSES:
             projected = "done"
@@ -148,7 +149,7 @@ def ready(conn: sqlite3.Connection, *, limit: object = READY_PAGE_DEFAULT) -> di
     finally:
         if owns_snapshot:
             conn.rollback()
-    claimable = graph.resolve_readiness(ledger).ready
+    claimable = list(islice(graph.iter_ready_tasks(ledger), page_size + 1))
     items = [
         {
             "work_id": item["id"],
@@ -173,10 +174,10 @@ def assert_claimable(conn: sqlite3.Connection, work_id: str) -> None:
         is None
     ):
         return
-    for item in graph.resolve_readiness(_ledger(conn, claim_id=work_id)).blocked:
-        reason = item["reason"]
-        if reason == "parent_not_startable":
-            raise WorkloreConflict("parent work item cannot be claimed", code="parent-not-startable")
-        if reason == "open_blockers":
-            raise WorkloreConflict("work item has open blockers", code="open-blockers")
+    reason = graph.dependency_refusal(_ledger(conn), work_id)
+    if reason == "parent_not_startable":
+        raise WorkloreConflict("parent work item cannot be claimed", code="parent-not-startable")
+    if reason == "open_blockers":
+        raise WorkloreConflict("work item has open blockers", code="open-blockers")
+    if reason is not None:
         raise WorkloreConflict("work item has invalid dependencies", code="dependency-conflict")
