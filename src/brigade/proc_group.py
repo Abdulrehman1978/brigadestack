@@ -6,13 +6,12 @@ of reaping the group mid-write, and keeps the leader's pid and process group id
 reserved for the whole wait, so a recycled id can never be probed or signalled
 (#2286).
 
-A descendant that calls ``setsid`` leaves both the group and the session, so a
-group drain cannot reach it (#2847). Each supervised run gets a random token in
-its environment, which every descendant inherits, so ``stray_processes`` names
-what the run left behind by that token even after it changes its working
-directory. ``kill_strays`` signals each one through the same pinned pidfd
-pattern as ``kill_group_members``. Only a token carrier is ever signalled, so a
-same-user process the run did not start is left alone.
+A descendant that calls ``setsid`` leaves both the group and the session. The
+leftover scan finds processes carrying the run's inherited environment token,
+and ``kill_strays`` rechecks that token before signalling through a pinned pidfd.
+Pipe matching is a best-effort detection signal. A descriptor can be shared
+outside the run, so a pipe match provides neither containment nor proof of
+ancestry. Full containment with cgroup v2 remains open in #2847.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ import subprocess
 import time
 from collections.abc import Collection, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 
 def drain_supported() -> bool:
@@ -192,6 +192,14 @@ def wait_for_group(process: subprocess.Popen[bytes], timeout: float) -> bool:
         time.sleep(min(0.02, remaining))
 
 
+class PipeHolder(NamedTuple):
+    """A pipe match without a confirmed token, with start time in ticks since boot."""
+
+    pid: int
+    start_time: int
+    comm: bytes
+
+
 def stray_processes(
     key: str,
     token: str,
@@ -199,23 +207,17 @@ def stray_processes(
     not_before: int | None = None,
     pipes: Collection[int] = (),
     root: Path | None = None,
+    pipe_holders: set[PipeHolder] | None = None,
 ) -> list[tuple[int, int]] | None:
-    """(pid, starttime) for every live process carrying the token or an owned output pipe.
+    """Return (pid, starttime) for live token carriers after the group and session drain.
 
-    This is the post-teardown scan for a process that left the group and the session, so neither a
-    group kill nor a session drain could reach it. The token is a random per-run environment entry
-    every descendant inherits, so it names the run's own processes without relying on ancestry,
-    which a new session breaks, or on a working directory, which the run can leave. A process which
-    deliberately removes the environment marker is still identified when it holds
-    one of the run's private output pipes. Those pipe inodes are captured from the parent's own
-    descriptors, so an unrelated process cannot acquire one through normal process creation.
+    Pipe matching is a best-effort detection signal, independent of process age. A match without
+    a confirmed token goes into ``pipe_holders`` for diagnostics. Descriptors can be shared across
+    processes, so a match provides neither containment nor proof of ancestry (#2847).
 
-    ``None`` means cleanup cannot be confirmed. That is the process table unreadable, or a
-    same-user environ unreadable on a process that started at or after ``not_before`` and also
-    holds one of ``pipes`` or runs inside ``root``. Those two signals never decide a kill. They
-    only narrow the blind case, because unrelated same-user processes start during a run on a
-    normal desktop and keep their environ unreadable by design (sshd, a compositor). A process that
-    predates the run cannot be its descendant, so its blind environ is skipped.
+    Return ``None`` when the process table is unreadable, or when a same-user process inside
+    ``root`` started at or after ``not_before`` and its environment cannot be read. A pipe match
+    without a confirmed token also returns ``None`` when no collection was supplied for reporting.
     """
     wanted = f"{key}={token}".encode()
     try:
@@ -225,30 +227,40 @@ def stray_processes(
     target = Path(os.path.realpath(root)) if root is not None else None
     mine = os.getpid()
     found: list[tuple[int, int]] = []
+    unreadable = False
     try:
         for entry in entries:
             if not entry.isdigit() or int(entry) == mine:
                 continue
-            fields = _stat_fields(int(entry))
+            pid = int(entry)
+            fields = _stat_fields(pid)
             if fields is None or len(fields) <= 19 or fields[0] in (b"Z", b"X", b"x"):
                 continue
             try:
                 started = int(fields[19])
             except ValueError:
                 continue
-            carries = _carries_token(int(entry), wanted)
-            if carries is None:
-                if not_before is not None and started < not_before:
-                    continue
-                blind = _holds_pipe(int(entry), pipes) or (target is not None and _inside(target, int(entry)))
-                if blind:
-                    return None
-                continue
-            if carries or (carries is False and _holds_pipe(int(entry), pipes)):
-                found.append((int(entry), started))
+            carries = _carries_token(pid, wanted)
+            if carries is True:
+                found.append((pid, started))
+            elif _holds_pipe(pid, pipes):
+                if pipe_holders is not None:
+                    pipe_holders.add(PipeHolder(pid, started, _process_comm(pid, started)))
+                else:
+                    unreadable = True
+            elif carries is None and (not_before is None or started >= not_before):
+                unreadable |= target is not None and _inside(target, pid)
     except OSError:
         return None
-    return found
+    return None if unreadable else found
+
+
+def _process_comm(pid: int, started: int) -> bytes:
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_bytes().removesuffix(b"\n")
+    except OSError:
+        return b"[unavailable]"
+    return comm if process_start_time(pid) == started else b"[unavailable]"
 
 
 def kill_strays(
@@ -256,16 +268,13 @@ def kill_strays(
     sig: int,
     key: str,
     token: str,
-    *,
-    pipes: Collection[int] = (),
 ) -> int:
     """Signal each recorded process through its pidfd, after re-reading its identity and ownership.
 
     The pidfd pins the process itself, so a recycled number cannot redirect the signal. The stat
     re-read drops a pid whose starttime moved or which became a zombie since the scan, and the
-    environ and descriptor re-read drops a pid that carries neither the run's token nor one of its
-    output pipes. Returns how many were signalled. Raises ``ProcessGroupUnreadable`` when the
-    process table cannot be read.
+    environment re-read requires the run's token. Returns how many were signalled.
+    Raises ``ProcessGroupUnreadable`` when the process table cannot be read.
     """
     wanted = f"{key}={token}".encode()
     pidfd_open = getattr(os, "pidfd_open", None)
@@ -288,7 +297,7 @@ def kill_strays(
                 continue
             if started_now != started or fields[0] in (b"Z", b"X", b"x"):
                 continue
-            if _carries_token(pid, wanted) is not True and not _holds_pipe(pid, pipes):
+            if _carries_token(pid, wanted) is not True:
                 continue
             try:
                 pidfd_send_signal(descriptor, sig)

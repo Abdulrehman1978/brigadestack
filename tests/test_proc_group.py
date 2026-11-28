@@ -238,35 +238,35 @@ def test_kill_strays_rechecks_the_token_after_the_pidfd_open(monkeypatch):
 
 
 @requires_pidfd
-def test_kill_strays_stops_a_pipe_holder_that_removed_the_cell_token(monkeypatch):
-    """A detached tool cannot evade cleanup by deleting its inherited environment marker."""
-    read_fd, write_fd = os.pipe()
+def test_a_preexisting_pipe_holder_is_reported_without_signal_authority(monkeypatch):
     process = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import os, sys; os.execve(sys.executable, [sys.executable, '-c', 'import time; time.sleep(60)'], {})",
-        ],
-        pass_fds=(write_fd,),
-        env={TOKEN_KEY: "t0ken"},
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdout=subprocess.PIPE,
+        env={},
     )
-    os.close(write_fd)
     try:
-        target = os.readlink(f"/proc/self/fd/{read_fd}")
-        pipe_inode = int(target.removeprefix("pipe:[").removesuffix("]"))
+        assert process.stdout is not None
+        pipe_inode = os.fstat(process.stdout.fileno()).st_ino
+        started = proc_group.process_start_time(process.pid)
+        assert started is not None
+        comm = Path(f"/proc/{process.pid}/comm").read_bytes().removesuffix(b"\n")
         _only_proc(monkeypatch, process.pid)
-        deadline = time.monotonic() + 10
-        while proc_group._carries_token(process.pid, f"{TOKEN_KEY}=t0ken".encode()) is not False:
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
 
-        records = proc_group.stray_processes(TOKEN_KEY, "t0ken", pipes={pipe_inode})
-        assert records is not None and [pid for pid, _ in records] == [process.pid]
-        assert proc_group.kill_strays(records, signal.SIGKILL, TOKEN_KEY, "t0ken", pipes={pipe_inode}) == 1
-        process.wait(timeout=10)
+        pipe_holders = set()
+        records = proc_group.stray_processes(
+            TOKEN_KEY, "t0ken", not_before=started + 1, pipes={pipe_inode}, pipe_holders=pipe_holders
+        )
+        assert records == []
+        assert pipe_holders == {proc_group.PipeHolder(process.pid, started, comm)}
+        sent = []
+        monkeypatch.setattr(proc_group.signal, "pidfd_send_signal", lambda fd, sig: sent.append(sig))
+        assert proc_group.kill_strays([(process.pid, started)], signal.SIGKILL, TOKEN_KEY, "t0ken") == 0
+        assert sent == []
+        os.kill(process.pid, 0)
     finally:
-        os.close(read_fd)
         _stop(process)
+        if process.stdout is not None:
+            process.stdout.close()
 
 
 def _only_proc(monkeypatch, pid):
