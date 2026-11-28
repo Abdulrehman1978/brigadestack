@@ -579,16 +579,16 @@
         "sha256": "5d1cfcb92ba69300e8194bbb7636f64aec1a2a445ac0e2b6e9551aca41323c88"
       },
       {
-        "byte_size": 4848,
+        "byte_size": 4800,
         "dst": "AGENTS.md",
         "rendered": true,
-        "sha256": "e68f857c6f92591dd31efcad78317881ed8455e676956eda66d8b5e6b107874b"
+        "sha256": "bedac9c05b6dc8c36463659e3b07c1b09229685fe7545b48e5c4163b1ab0bed5"
       },
       {
-        "byte_size": 2580,
+        "byte_size": 1281,
         "dst": "CLAUDE.md",
         "rendered": true,
-        "sha256": "04f7566bf73b2357c48759b1e742753c5704295532c0ed154d59e75a4c449899"
+        "sha256": "91a4ff62d8939a51b96d33c4b8c62231c593ed5fec3a8f2f9aa61e4fddada038"
       },
       {
         "byte_size": 6331,
@@ -623,16 +623,16 @@
         "sha256": "5d1cfcb92ba69300e8194bbb7636f64aec1a2a445ac0e2b6e9551aca41323c88"
       },
       {
-        "byte_size": 4848,
+        "byte_size": 4800,
         "dst": "AGENTS.md",
         "rendered": true,
-        "sha256": "e68f857c6f92591dd31efcad78317881ed8455e676956eda66d8b5e6b107874b"
+        "sha256": "bedac9c05b6dc8c36463659e3b07c1b09229685fe7545b48e5c4163b1ab0bed5"
       },
       {
-        "byte_size": 2580,
+        "byte_size": 1281,
         "dst": "CLAUDE.md",
         "rendered": true,
-        "sha256": "04f7566bf73b2357c48759b1e742753c5704295532c0ed154d59e75a4c449899"
+        "sha256": "91a4ff62d8939a51b96d33c4b8c62231c593ed5fec3a8f2f9aa61e4fddada038"
       },
       {
         "byte_size": 2509,
@@ -709,16 +709,16 @@
         "sha256": "5d1cfcb92ba69300e8194bbb7636f64aec1a2a445ac0e2b6e9551aca41323c88"
       },
       {
-        "byte_size": 10902,
+        "byte_size": 10854,
         "dst": "AGENTS.md",
         "rendered": true,
-        "sha256": "0a7b98df4c5ccea1d858a8b8cf2364f102cd282817ae0b17ca48a3823ce1990c"
+        "sha256": "f8f37751b487cc7d0c972b915762d7f65a15cb20b7fa141226e969cf2e147c64"
       },
       {
-        "byte_size": 3590,
+        "byte_size": 1869,
         "dst": "CLAUDE.md",
         "rendered": true,
-        "sha256": "38d99a3848090fb18f96a5a10dfcb561025f3be2e887f75b957535e3becfd0a0"
+        "sha256": "74cc646ae96c8655b5a10702910f3ac65dbfeb5b392e7dc74f6ace17c684fe16"
       },
       {
         "byte_size": 1578,

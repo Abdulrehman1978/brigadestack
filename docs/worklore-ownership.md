@@ -14,7 +14,7 @@ existing Hub facts at read time; the Hub stores no liveness value. See
 [owner liveness](#owner-liveness).
 New checkpoints record `conflict_check: "path-admission"`, a historical check of
 declared repository paths at that ownership revision. Older unchecked snapshots
-retain `not-performed`. See [checkpoint path admission](phase-worklore-path-scope-admission.md)
+retain `not-performed`. See checkpoint path admission (historical `phase-worklore-path-scope-admission.md` in git history)
 for atomic replacement, overlap rules and bounded refusals. Local filesystem and
 repository locks still control physical exclusion. A previous writer may keep
 running after a handoff has fenced its Hub authority.
@@ -337,7 +337,7 @@ replay returns its original result without clearing a newer holder or incrementi
 again. Conflicting replay is refused. No real fleet recovery is performed by tests.
 
 Atomic checkpoint path admission is implemented as described in the
-[phase document](phase-worklore-path-scope-admission.md). Dependencies,
+phase document (historical `phase-worklore-path-scope-admission.md` in git history). Dependencies,
 authoritative verification and review ingestion, GitHub merge reconciliation,
 resource arbitration, delegated scope, bounded client detail propagation,
 noncampaign lost-holder recovery, and issue completion require later slices.
