@@ -6,7 +6,7 @@ import argparse
 from time import monotonic, sleep
 from typing import Any
 
-from . import fleet_client, fleet_client_messages as messages, mcp_server
+from . import fleet_client, fleet_client_messages as messages, mcp_server, worklore_client
 from .fleet_hub_messages import MAX_SQLITE_INTEGER, MAX_WAIT_MS, MessageError
 from .fleet_ask_user import AskUser, AskUserError
 from .untrusted import scan_untrusted, wrap_untrusted
@@ -137,13 +137,19 @@ def tool_specs() -> list[dict[str, Any]]:
             },
             [],
         ),
+        (
+            "fleet_work_ready",
+            "List a bounded set of claimable hub work items (read-only).",
+            {"limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
+            [],
+        ),
     ]
     return [
         {
             "name": name,
             "description": description,
             "annotations": {
-                "readOnlyHint": name in {"fleet_who", "fleet_inbox", "fleet_sent", "fleet_claims"},
+                "readOnlyHint": name in {"fleet_who", "fleet_inbox", "fleet_sent", "fleet_claims", "fleet_work_ready"},
                 # Sending adds a record. Ack changes existing unread state.
                 "destructiveHint": name == "fleet_ack",
             },
@@ -451,6 +457,8 @@ class FleetMcp:
         authority = self._authority()
         if name == "fleet_ask_user":
             return self._ask_user.ask(authority=authority, **args)
+        if name == "fleet_work_ready":
+            return worklore_client.ready_queue(limit=args.get("limit"), token=authority.token)
         if name in {"fleet_who", "fleet_claims"}:
             action = "who" if name == "fleet_who" else "claims"
             payload = messages._online({"action": action, "limit": 200, **args}, authority=authority)

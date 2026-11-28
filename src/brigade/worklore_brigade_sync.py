@@ -407,6 +407,43 @@ def _add_hub_counts(totals: dict[str, int], response: object) -> None:
     totals["refused"] += _as_count(response.get("refused"))
 
 
+def _remember_hub_items(resolved: dict[str, str], response: object) -> None:
+    """Keep only the import contract's external-key to work-id projection."""
+    if not isinstance(response, Mapping) or not isinstance(response.get("items"), list):
+        return
+    for item in response["items"]:
+        if not isinstance(item, Mapping):
+            continue
+        external_key = item.get("external_key")
+        work_id = item.get("work_id")
+        if isinstance(external_key, str) and isinstance(work_id, str) and external_key and work_id:
+            resolved[external_key] = work_id
+
+
+def _sync_edges(identity: str, observations: Sequence[Mapping[str, Any]], resolved: Mapping[str, str]) -> int:
+    """Create local readiness edges after both endpoints have resolved on the hub."""
+    refused = 0
+    for observation in observations:
+        source = resolved.get(str(observation["external_key"]))
+        dependencies = observation.get("dependencies")
+        if not isinstance(dependencies, list):
+            continue
+        for dependency in dependencies:
+            if not isinstance(dependency, Mapping) or dependency.get("type") not in {"blocks", "parent-child"}:
+                continue
+            target = resolved.get(f"{identity}#{dependency.get('id')}")
+            if source is None or target is None:
+                refused += 1
+                continue
+            try:
+                worklore_client.add_edge(source, target, str(dependency["type"]))
+            except worklore_client.FleetClientError as exc:
+                if getattr(exc, "code", None) == "dependency-cycle":
+                    raise _hub_error("dependency-cycle") from None
+                raise _hub_error(_hub_error_code(exc)) from None
+    return refused
+
+
 def sync_brigade(targets: object) -> dict[str, Any]:
     """Read configured Brigade targets and post idempotent Worklore import batches."""
     parsed = _require_targets(targets)
@@ -417,6 +454,7 @@ def sync_brigade(targets: object) -> dict[str, Any]:
     for identity, observations, identity_skipped in groups:
         adapter_id = f"brigade:{identity}"
         identity_refused = 0
+        resolved: dict[str, str] = {}
         for chunk in _chunks(observations, BATCH_SIZE):
             idempotency_key = _batch_idempotency_key(identity, chunk)
             envelope = {
@@ -441,6 +479,7 @@ def sync_brigade(targets: object) -> dict[str, Any]:
                 raise _hub_error(code) from None
             identity_refused += _as_count(response.get("refused")) if isinstance(response, Mapping) else 0
             _add_hub_counts(totals, response)
+            _remember_hub_items(resolved, response)
             try:
                 _write_receipt(
                     identity,
@@ -455,6 +494,8 @@ def sync_brigade(targets: object) -> dict[str, Any]:
                 raise _receipt_write_failed() from None
             posted += 1
             observation_count += len(chunk)
+        edge_refused = _sync_edges(identity, observations, resolved)
+        totals["refused"] += edge_refused
     return {
         "targets": len(parsed),
         "identities": len(groups),

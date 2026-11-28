@@ -1135,6 +1135,84 @@ def test_reordered_equivalent_edges_are_identical_regardless_of_target_order(
     assert posts[0]["idempotency_key"] == _batch_key(IDENTITY, posts[0]["observations"])
 
 
+def test_sync_creates_local_edge_between_resolved_hub_records(tmp_path, monkeypatch) -> None:
+    target = tmp_path / "repo"
+    target.mkdir()
+    tasks = [_public_task(id="first"), _public_task(id="second", text="Second")]
+    _install_public_reader(monkeypatch, {target: (tasks, [{"source": "first", "target": "second", "type": "blocks"}])})
+    added = []
+
+    def import_batch(payload):
+        return {
+            "created": 2,
+            "updated": 0,
+            "unchanged": 0,
+            "items": [
+                {"external_key": item["external_key"], "work_id": f"hub-{item['external_key'].rsplit('#', 1)[1]}"}
+                for item in payload["observations"]
+            ],
+        }
+
+    monkeypatch.setattr(sync.worklore_client, "import_batch", import_batch)
+    monkeypatch.setattr(
+        sync.worklore_client, "add_edge", lambda source, target, edge_type: added.append((source, target, edge_type))
+    )
+    monkeypatch.setenv("BRIGADE_HOME", str(tmp_path))
+
+    result = sync.sync_brigade([sync.Target(path=target, identity=IDENTITY)])
+
+    assert added == [("hub-first", "hub-second", "blocks")]
+    assert result["refused"] == 0
+
+
+def test_sync_refuses_cycle_with_clear_error(tmp_path, monkeypatch) -> None:
+    target = tmp_path / "repo"
+    target.mkdir()
+    tasks = [_public_task(id="first"), _public_task(id="second", text="Second")]
+    _install_public_reader(monkeypatch, {target: (tasks, [{"source": "first", "target": "second", "type": "blocks"}])})
+
+    def import_batch(payload):
+        return {
+            "items": [
+                {"external_key": item["external_key"], "work_id": f"hub-{item['external_key'].rsplit('#', 1)[1]}"}
+                for item in payload["observations"]
+            ]
+        }
+
+    def reject_cycle(*_args):
+        raise sync.worklore_client.WorkloreClientError("dependency cycle rejected", code="dependency-cycle")
+
+    monkeypatch.setattr(sync.worklore_client, "import_batch", import_batch)
+    monkeypatch.setattr(sync.worklore_client, "add_edge", reject_cycle)
+    monkeypatch.setenv("BRIGADE_HOME", str(tmp_path))
+
+    with pytest.raises(sync.BrigadeSyncError, match="dependency-cycle") as refusal:
+        sync.sync_brigade([sync.Target(path=target, identity=IDENTITY)])
+    assert refusal.value.code == "dependency-cycle"
+
+
+def test_sync_reports_edge_with_endpoint_missing_from_hub(tmp_path, monkeypatch) -> None:
+    target = tmp_path / "repo"
+    target.mkdir()
+    tasks = [_public_task(id="first"), _public_task(id="second", text="Second")]
+    _install_public_reader(
+        monkeypatch,
+        {target: (tasks, [{"source": "first", "target": "second", "type": "blocks"}])},
+    )
+
+    def import_batch(payload):
+        first = payload["observations"][0]
+        return {"items": [{"external_key": first["external_key"], "work_id": "hub-first"}]}
+
+    monkeypatch.setattr(sync.worklore_client, "import_batch", import_batch)
+    monkeypatch.setattr(sync.worklore_client, "add_edge", lambda *_args: pytest.fail("edge must be refused locally"))
+    monkeypatch.setenv("BRIGADE_HOME", str(tmp_path))
+
+    result = sync.sync_brigade([sync.Target(path=target, identity=IDENTITY)])
+
+    assert result["refused"] == 1
+
+
 def test_sync_splits_501_observations_into_two_batches(tmp_path, monkeypatch) -> None:
     posts: list[dict[str, object]] = []
     tasks = [_public_task(id=f"t{index:04d}", text=f"Task {index:04d}") for index in range(1, 502)]

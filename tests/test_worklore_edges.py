@@ -1,4 +1,6 @@
 import tracemalloc
+import json
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Barrier
@@ -103,6 +105,35 @@ def test_ready_cli_is_read_only(monkeypatch, capsys):
     assert "wl-fixture Ready" in output
     assert "truncated" in output
     assert limits == [None, 1]
+
+
+def test_ready_mcp_matches_cli_set_and_truncation(monkeypatch, capsys):
+    from brigade.fleet_mcp import FleetMcp
+
+    expected = {
+        "items": [{"work_id": "wl-first", "title": "First"}, {"work_id": "wl-second", "title": "Second"}],
+        "ready_count": 2,
+        "truncated": True,
+    }
+    calls = []
+
+    def ready_queue(*, limit, token=None):
+        calls.append((limit, token))
+        return expected
+
+    monkeypatch.setattr("brigade.worklore_client.ready_queue", ready_queue)
+    assert cli.main(["fleet", "work", "ready", "--limit", "2", "--json"]) == 0
+    cli_payload = json.loads(capsys.readouterr().out)
+
+    station = FleetMcp()
+    monkeypatch.setattr(station, "_authority", lambda: SimpleNamespace(token="fixture-token"))
+    mcp_payload, is_error = station.call("fleet_work_ready", {"limit": 2})
+
+    assert is_error is False
+    assert mcp_payload == cli_payload
+    assert {item["work_id"] for item in mcp_payload["items"]} == {"wl-first", "wl-second"}
+    assert mcp_payload["truncated"] is cli_payload["truncated"] is True
+    assert calls == [(2, None), (2, "fixture-token")]
 
 
 def test_attempt_start_checks_blocked_record_after_status_changes(tmp_path):
