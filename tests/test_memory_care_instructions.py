@@ -11,10 +11,12 @@ from datetime import date
 import pytest
 
 from brigade import memory_care_tend
+from brigade import memory_care_instructions as instructions
 from brigade.instruction_inventory import FileOverride, InstructionsConfig, discover, find
 from brigade.memory_care_instructions import (
     alert_lines,
     apply,
+    brief_payload,
     config_change_line,
     config_error_detail,
     encode_value,
@@ -133,6 +135,101 @@ def test_tend_runs_the_stage_and_saves_it(tmp_path, monkeypatch):
     assert {path: path.read_bytes() for path in before} == before  # nothing written
 
 
+@pytest.mark.parametrize("intervening_run", ["config-invalid", "inbox-only"])
+def test_pin_shrink_survives_tend_runs_without_a_fresh_instructions_row(tmp_path, monkeypatch, intervening_run):
+    ws, home, _env = field_workspace(tmp_path)
+    set_home(monkeypatch, home)
+    config_path = ws / ".brigade" / "memory-care.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text('[instructions.files."USER.md"]\npin_headings = ["## Keep", "## More"]\n', encoding="utf-8")
+    memory_care_tend.run(ws, stages=["instructions"], today=TODAY)
+
+    if intervening_run == "config-invalid":
+        config_path.write_text('[instructions]\nact_at_percent = "bad"\n', encoding="utf-8")
+        memory_care_tend.run(ws, today=TODAY)
+    else:
+        memory_care_tend.run(ws, stages=["inbox"], today=TODAY)
+
+    config_path.write_text('[instructions.files."USER.md"]\npin_headings = []\n', encoding="utf-8")
+
+    assert any("config-changed" in alert for alert in brief_payload(ws)["alerts"])
+    result = memory_care_tend.run(ws, stages=["instructions"], today=TODAY)
+    user = next(row for row in result["stages"]["instructions"]["files"] if row["path"] == "USER.md")
+    assert user["pin_headings_count"] == 0
+    assert user["action"] == "skipped"
+    assert user["reason"] == "pins-changed"
+
+
+def test_pin_change_is_in_the_real_config_summary_when_a_path_contains_the_alert_name(tmp_path, monkeypatch):
+    ws, home, _env = field_workspace(tmp_path)
+    set_home(monkeypatch, home)
+    sized(ws / "config-changed.md", 1000)
+    config_path = ws / ".brigade" / "memory-care.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        '[instructions]\nexclude = ["AGENTS.md"]\n\n'
+        '[instructions.files."config-changed.md"]\nclass = "append"\nlimit_bytes = 1\npin_headings = []\n',
+        encoding="utf-8",
+    )
+    state_path = ws / memory_care_tend.STATE_REL
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps({"stages": {"instructions": {"files": [{"path": "config-changed.md", "pin_headings_count": 2}]}}}),
+        encoding="utf-8",
+    )
+
+    changes = [line for line in brief_payload(ws)["alerts"] if line.startswith("instruction_budget: config-changed ")]
+    assert len(changes) == 1
+    assert "excluded=1" in changes[0]
+    assert "config=pin_headings-0" in changes[0]
+
+
+def test_pin_baseline_reads_a_valid_tend_state_larger_than_instruction_limit(tmp_path):
+    ws, home, env = field_workspace(tmp_path)
+    sized(ws / "USER.md", 6000)
+    state_path = ws / memory_care_tend.STATE_REL
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "stages": {"instructions": {"files": [{"path": "USER.md", "pin_headings_count": 2}]}},
+                "padding": "x" * (1024 * 1024 + 10),
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = InstructionsConfig(files=(("USER.md", FileOverride(None, None, ())),))
+
+    result = instructions.apply(ws, config, today=TODAY, dry_run=True, home=home, environ=env)
+    user = next(row for row in result["files"] if row["path"] == "USER.md")
+    assert user["action"] == "skipped"
+    assert user["reason"] == "pins-changed"
+
+
+def test_oversized_tend_state_logs_and_reports_the_pin_baseline_reason(tmp_path, monkeypatch, capsys):
+    ws, home, env = field_workspace(tmp_path)
+    state_path = ws / memory_care_tend.STATE_REL
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "stages": {"instructions": {"files": [{"path": "USER.md", "pin_headings_count": 2}]}},
+                "padding": "x" * 500,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(instructions, "INSTRUCTIONS_STATE_MAX_BYTES", 256, raising=False)
+    config = InstructionsConfig(files=(("USER.md", FileOverride(None, None, ())),))
+
+    result = instructions.apply(ws, config, today=TODAY, dry_run=True, home=home, environ=env)
+    user = next(row for row in result["files"] if row["path"] == "USER.md")
+    assert user["action"] == "skipped"
+    assert user["reason"] == "pin-state-too-large"
+    assert any("pin-state-unavailable reason=state-too-large" in line for line in result["alerts"])
+    assert "state-too-large" in capsys.readouterr().err
+
+
 def test_disabled_stage_reports_nothing(tmp_path, monkeypatch):
     ws, home, env = field_workspace(tmp_path)
     set_home(monkeypatch, home)
@@ -215,6 +312,16 @@ def test_keys_that_move_every_limit_are_named(tmp_path):
     assert config_change_line(inventory) == (
         "instruction_budget: config-changed overrides-rejected=0 limits-clamped=0 excluded=0 "
         f"config=act_at_percent,trim_to_percent {NEXT}"
+    )
+
+
+def test_pin_heading_count_is_named_in_the_config_change_line(tmp_path):
+    ws, home, env = field_workspace(tmp_path)
+    config = InstructionsConfig(files=(("USER.md", FileOverride(None, None, ("## Keep", "## Follow-up"))),))
+    inventory = discover(ws, config, home=home, environ=env)
+    assert config_change_line(inventory) == (
+        "instruction_budget: config-changed overrides-rejected=0 limits-clamped=0 excluded=0 "
+        f"config=pin_headings-2 {NEXT}"
     )
 
 

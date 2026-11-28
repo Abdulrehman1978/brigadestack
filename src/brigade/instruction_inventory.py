@@ -73,6 +73,7 @@ ROOT_NAMES = (*dict.fromkeys((*budgets.BOOTSTRAP_BUDGETS, *hp.OPENCLAW_BOOTSTRAP
 class FileOverride:
     file_class: str | None = None  # "append" | "policy" | "report"
     limit_bytes: int | None = None
+    pin_headings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,7 @@ class InstructionFile:
     # False only for a file that exists and whose size neither the read nor `stat` could give:
     # `size` is 0 then and means "unknown". Every other `skip_reason` leaves a trustworthy size.
     size_known: bool = True
+    pin_headings: tuple[str, ...] = ()
 
 
 CODEX_HOME_OUTSIDE = "codex-home-outside-home"
@@ -225,7 +227,12 @@ def load_instructions_config(target: Path) -> InstructionsConfig:
         limit = entry.get("limit_bytes")
         if limit is not None:
             limit = _positive(limit, f"instructions.files.{name}.limit_bytes")
-        files.append((name, FileOverride(file_class, limit)))
+        pin_headings = entry.get("pin_headings", [])
+        if not isinstance(pin_headings, list) or not all(
+            isinstance(heading, str) and heading.startswith("#") for heading in pin_headings
+        ):
+            raise ValueError(f"invalid instructions.files.{name}.pin_headings")
+        files.append((name, FileOverride(file_class, limit, tuple(pin_headings))))
     return InstructionsConfig(enabled, act_at, trim_to, default_limit, tuple(exclude), tuple(files))
 
 
@@ -588,6 +595,9 @@ def discover(
         )
         if differs
     }
+    pin_count = sum(len(override.pin_headings) for _name, override in config.files)
+    if pin_count:
+        config_notes.add(f"pin_headings-{pin_count}")
     return Inventory(
         target,
         tuple(files),
@@ -647,6 +657,7 @@ def _merged_override(found: list[FileOverride]) -> FileOverride | None:
     return FileOverride(
         file_class=min(classes, key=lambda name: _CLASS_STRICTNESS.get(name, 0)) if classes else None,
         limit_bytes=min(limits) if limits else None,
+        pin_headings=tuple(sorted({heading for item in found for heading in item.pin_headings})),
     )
 
 
@@ -765,6 +776,7 @@ def _build(
         limit_clamped=limit_clamped,
         bootstrap_names=tuple(name for name in root_names if name in hp.OPENCLAW_BOOTSTRAP_FILES),
         size_known=size_known,
+        pin_headings=override.pin_headings if override is not None else (),
     )
 
 
