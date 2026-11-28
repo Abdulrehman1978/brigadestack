@@ -262,7 +262,8 @@ def test_post_does_not_follow_redirects_and_bounds_the_response(receiver: Receiv
             self.end_headers()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
     try:
         port = server.server_address[1]
         policy = mcp_events.CallbackPolicy(frozenset({"127.0.0.1"}), allow_loopback_http=True)
@@ -275,6 +276,7 @@ def test_post_does_not_follow_redirects_and_bounds_the_response(receiver: Receiv
     finally:
         server.shutdown()
         server.server_close()
+        thread.join(timeout=5)
 
 
 def _drip_server(*, drip_headers: bool) -> ThreadingHTTPServer:
