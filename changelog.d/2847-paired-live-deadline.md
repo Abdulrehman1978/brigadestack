@@ -1,3 +1,4 @@
-- `brigade model trial paired-live` now ends a cell at its deadline even when a process the arm started left the session and keeps the arm's stdout open, and it stops any process still carrying that cell's random marker after teardown, failing that cell and reporting the pids, without touching a same-user process the cell did not start.
+- `brigade model trial paired-live` ends pipe reads at the cell deadline and uses pidfds to stop processes still carrying the cell's marker after the group and session drain. It fails the cell and reports their PIDs.
 - When teardown has to stop the stderr reader before the stream ends, the cell reports descendant-held pipes instead of passing.
 - The teardown drain of stderr is bounded, so a descendant that keeps writing cannot hold the cell open.
+- A detected pipe holder without a confirmed cell marker is left running. The cell reports `untracked_pipe_holder` with the PID, process start time, and command name, and keeps the work directory for inspection.
