@@ -165,7 +165,7 @@ def list_sessions(
     recent_cloud_reports: bool = False,
     exclude_terminal_cloud_reports: bool = False,
     limit: int | None = None,
-    after_key: tuple[str, str, str] | None = None,
+    after_key: tuple[str, str, str, str] | None = None,
     key_order: bool = False,
     page_probe: bool = False,
 ) -> list[dict[str, object]]:
@@ -222,11 +222,11 @@ def list_sessions(
         )
         params.append(text_filter.casefold())
     if after_key is not None:
-        node_filter += "AND (node_id, harness, session_id) > (?, ?, ?) "
+        node_filter += "AND (node_id, harness, session_id, repo_identity) > (?, ?, ?, ?) "
         params.extend(after_key)
     params.append(limit)
     ordering = (
-        "node_id, harness, session_id"
+        "node_id, harness, session_id, repo_identity"
         if key_order
         else "heartbeat_at DESC, started_at DESC, node_id, harness, session_id"
     )

@@ -11,7 +11,9 @@ from typing import TypeVar
 
 DEFAULT_PAGE_SIZE = 100
 MAX_PAGE_SIZE = 500
-_CURSOR_MAX_CHARS = 1024
+# Covers the ASCII-escaped JSON envelope for the largest supported claim
+# target and the four bounded session-key fields, plus the HMAC and base64.
+_CURSOR_MAX_CHARS = 16_384
 _VERSION = 1
 
 T = TypeVar("T")

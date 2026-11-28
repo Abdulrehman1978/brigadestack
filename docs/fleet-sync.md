@@ -181,6 +181,13 @@ Hub (`src/brigade/fleet_hub.py`):
   `.cancelled`, `.timed_out`, or `.timeout`. `?all=1` includes history. A
   terminal event that omitted `seat` keeps the last non-empty seat from
   earlier events on that run.
+- `GET /status`, `GET /claims`, and `GET /sessions` accept `limit` and an
+  opaque `cursor`. The default page size is 100 and the maximum is 500.
+  Each page is a fresh view, not a shared snapshot. Concurrent inserts,
+  claim expiry, or session heartbeat changes can therefore cause gaps or
+  duplicates while a client walks pages. Claims seek stored rows in SQLite;
+  synthesized Grok Bot claims scan at most 5,000 rows per page and return
+  503 if that bound is exceeded.
 - `GET /preference` — admin or node token; the one-row fleet run preference
   pin (`impl`, `review`, `chef`, `research`, `security`, `scout`, `notes`).
   This is a routing overlay, not roster sync. `--worker` and a spoken seat
@@ -205,7 +212,7 @@ Hub (`src/brigade/fleet_hub.py`):
   `nodes` table; v5 adds the one-row `run_preference` table; v19 adds three
   role columns to `run_preference`); a database from a newer hub is refused
   rather than reinterpreted.
-- `brigade fleet serve --host <ip> [--port 3774] [--db PATH] [--token-file PATH] [--allow-admin-writes]`;
+- `brigade fleet serve --host <ip> [--port 3774] [--db PATH] [--token-file PATH] [--allow-admin-writes]`; <!-- content-guard: allow infrastructure/port-reference -->
   `--host` is required so the hub never binds all interfaces by accident.
 - `brigade fleet nodes add <node_id> [--label L] [--json]`, `nodes list
   [--json]`, `nodes revoke <node_id> [--json]` — the control plane, using
@@ -730,7 +737,7 @@ ORDER BY iso_week;
 ```
 
 Run the hub under a process supervisor on the CT, behind a same-host HTTPS proxy, e.g.
-`brigade fleet serve --host 127.0.0.1 --trust-forwarded-proto --token-file /etc/brigade/fleet-token`.
+`brigade fleet serve --host 127.0.0.1 --trust-forwarded-proto --token-file /etc/brigade/fleet-token`. <!-- content-guard: allow infrastructure/loopback-ipv4 -->
 
 ## Phase 4 surface (claims)
 

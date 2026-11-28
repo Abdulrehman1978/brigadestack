@@ -121,7 +121,9 @@ from .fleet_client_spool_entry import flush_spool as flush_spool
 from .fleet_client_spool_entry import spool_path as spool_path
 from .fleet_client_spool_lock import _spool_lock as _spool_lock
 from .fleet_client_spool_lock import _validate_spool_lock_timeout as _validate_spool_lock_timeout
+from .fleet_client_read_pages import DEFAULT_TOTAL_TIMEOUT_SECONDS as FLEET_READ_TOTAL_TIMEOUT_SECONDS
 from .fleet_client_read_pages import fetch_hub_read_pages as _fetch_hub_read_pages
+from .fleet_client_read_pages import read_bounded_response as _read_bounded_response
 
 from .fleet_claim_lifecycle import (
     CLAIM_FENCE_REFUSALS,
@@ -362,7 +364,7 @@ _DEFAULT_SCHEME_PORTS = {"http": 80, "https": 443}
 
 
 def _hub_host_is_loopback(host: str) -> bool:
-    if host in {"localhost", "localhost."}:
+    if host in {"localhost", "localhost."}:  # content-guard: allow infrastructure/localhost-bare
         return True
     try:
         import ipaddress
@@ -823,8 +825,12 @@ def report_external_event(
     return report_event(event)
 
 
-def fetch_status(*, hub_url: str | None = None, include_all: bool = False) -> list[dict[str, Any]]:
-    """GET every /status page from the hub; raises FleetClientError on failure."""
+def fetch_status(
+    *,
+    hub_url: str | None = None,
+    include_all: bool = False,
+    total_timeout_seconds: float = FLEET_READ_TOTAL_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
     config = load_fleet_config()
     hub = hub_url or config["hub_url"]
     if not hub:
@@ -841,6 +847,8 @@ def fetch_status(*, hub_url: str | None = None, include_all: bool = False) -> li
         timeout=REPORT_TIMEOUT_SECONDS,
         error_type=FleetClientError,
         bounded_reader=_read_bounded_response,
+        deadline_runner=_run_with_deadline,
+        total_timeout_seconds=total_timeout_seconds,
     )
     return runs
 
@@ -1382,25 +1390,13 @@ def end_session(snapshot: SessionSnapshot, *, hub_url: str | None = None) -> boo
     return _post_session(snapshot, action="end", hub_url=hub_url).ok
 
 
-def _read_bounded_response(response: object, *, limit: int) -> bytes:
-    reader = getattr(response, "read", None)
-    if reader is None:
-        raise FleetClientError("fleet hub sessions response could not be read")
-    try:
-        data = reader(limit + 1)
-    except TypeError as exc:
-        raise FleetClientError("fleet hub sessions response does not support bounded reads") from exc
-    if not isinstance(data, (bytes, bytearray)):
-        raise FleetClientError("fleet hub sessions response was not bytes")
-    if len(data) > limit:
-        raise FleetClientError("fleet hub sessions response exceeded the size limit")
-    return bytes(data)
-
-
 def fetch_sessions(
-    *, hub_url: str | None = None, include_all: bool = False, extras: dict[str, Any] | None = None
+    *,
+    hub_url: str | None = None,
+    include_all: bool = False,
+    extras: dict[str, Any] | None = None,
+    total_timeout_seconds: float = FLEET_READ_TOTAL_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
-    """GET /sessions from the hub; raises FleetClientError when unreachable. ``extras`` receives the unknown-T3 fields."""
     config = load_fleet_config()
     hub = hub_url or config["hub_url"]
     if not hub:
@@ -1418,6 +1414,8 @@ def fetch_sessions(
         timeout=REPORT_TIMEOUT_SECONDS,
         error_type=FleetClientError,
         bounded_reader=_read_bounded_response,
+        deadline_runner=_run_with_deadline,
+        total_timeout_seconds=total_timeout_seconds,
         response_limit=limit,
         redact_error_detail=True,
     )
@@ -1426,8 +1424,12 @@ def fetch_sessions(
     return sessions
 
 
-def fetch_claims(*, hub_url: str | None = None, include_all: bool = False) -> list[dict[str, Any]]:
-    """GET /claims from the hub; raises FleetClientError when unreachable."""
+def fetch_claims(
+    *,
+    hub_url: str | None = None,
+    include_all: bool = False,
+    total_timeout_seconds: float = FLEET_READ_TOTAL_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
     config = load_fleet_config()
     hub = hub_url or config["hub_url"]
     if not hub:
@@ -1444,6 +1446,8 @@ def fetch_claims(*, hub_url: str | None = None, include_all: bool = False) -> li
         timeout=REPORT_TIMEOUT_SECONDS,
         error_type=FleetClientError,
         bounded_reader=_read_bounded_response,
+        deadline_runner=_run_with_deadline,
+        total_timeout_seconds=total_timeout_seconds,
     )
     return claims
 
