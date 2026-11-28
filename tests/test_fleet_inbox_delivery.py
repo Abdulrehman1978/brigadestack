@@ -155,6 +155,120 @@ def test_legacy_and_sharded_cursors_keep_the_larger_position(fleet):
     assert not legacy.exists()
 
 
+@pytest.mark.parametrize("active_is_sharded", [True, False])
+def test_migration_prefers_the_active_scope_over_a_larger_inactive_cursor(fleet, active_is_sharded):
+    mid = _send(fleet)
+    session = "different-scopes"
+    assert delivery.deliver("claude", session, "UserPromptSubmit", now=T0)
+    sharded = delivery.state_path("claude", session)
+    active = delivery._read_state(sharded)
+    inactive = {**active, "scope": "old-scope", "cursor": mid + 900}
+    legacy = sharded.parent.parent / sharded.name
+    if active_is_sharded:
+        legacy.write_text(json.dumps(inactive), encoding="utf-8")
+    else:
+        legacy.write_text(json.dumps(active), encoding="utf-8")
+        sharded.write_text(json.dumps(inactive), encoding="utf-8")
+
+    assert delivery.deliver("claude", session, "UserPromptSubmit", now=T0 + 100) is None
+    stored = delivery._read_state(sharded)
+    assert (stored["scope"], stored["cursor"]) == (active["scope"], mid)
+    assert not legacy.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory fsync requires POSIX")
+def test_migration_keeps_legacy_until_the_shard_is_synced_even_after_replace(fleet, monkeypatch, caplog):
+    mid = _send(fleet)
+    session = "migration-retry"
+    assert delivery.deliver("claude", session, "UserPromptSubmit", now=T0)
+    sharded = delivery.state_path("claude", session)
+    legacy = sharded.parent.parent / sharded.name
+    sharded.rename(legacy)
+    real_fsync = os.fsync
+    synced_files = set()
+    synced_directories = []
+    fail_directory_sync = True
+    shard_info = sharded.parent.stat()
+
+    def sync(fd):
+        info = os.fstat(fd)
+        if stat.S_ISREG(info.st_mode):
+            synced_files.add(info.st_ino)
+        if (info.st_dev, info.st_ino) == (shard_info.st_dev, shard_info.st_ino):
+            assert sharded.stat().st_ino in synced_files
+            assert legacy.exists()
+            synced_directories.append(sharded)
+            if fail_directory_sync:
+                raise OSError("directory fsync failed during migration")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    calls = _list_calls(monkeypatch)
+
+    for now in (T0 + 100, T0 + 200):
+        assert delivery.deliver("claude", session, "UserPromptSubmit", now=now) is None
+        assert legacy.exists()
+        assert delivery._read_state(sharded)["cursor"] == mid
+    assert calls == []
+    assert synced_directories == [sharded, sharded]
+    assert str(sharded) in caplog.text
+    assert "directory fsync failed during migration" in caplog.text
+
+    fail_directory_sync = False
+    # Use the stored tool-poll throttle so the only subsequent shard write is migration.
+    assert delivery.deliver("claude", session, "PostToolUse", now=T0 + 1) is None
+    assert synced_directories == [sharded, sharded, sharded]
+    assert not legacy.exists()
+    assert delivery._read_state(sharded)["cursor"] == mid
+
+
+def test_unreadable_legacy_cursor_blocks_polling_and_reports_the_read_error(fleet, monkeypatch, caplog):
+    session = "unreadable-legacy"
+    sharded = delivery.state_path("claude", session)
+    legacy = sharded.parent.parent / sharded.name
+    assert delivery._write_state(legacy, scope="test", cursor=42)
+    before = legacy.read_bytes()
+    real_open = fleet_client._open_private
+    calls = _list_calls(monkeypatch)
+
+    def fail_legacy_open(path, flags, *, dir_fd=None):
+        if path == legacy:
+            raise PermissionError("legacy cursor is unreadable")
+        return real_open(path, flags, dir_fd=dir_fd)
+
+    monkeypatch.setattr(fleet_client, "_open_private", fail_legacy_open)
+    assert delivery.deliver("claude", session, "UserPromptSubmit", now=T0) is None
+    assert calls == []
+    assert legacy.read_bytes() == before
+    assert not sharded.exists()
+    assert str(legacy) in caplog.text
+    assert "legacy cursor is unreadable" in caplog.text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="flock on a second descriptor")
+def test_migration_defers_when_a_flat_layout_writer_holds_its_lock(fleet, monkeypatch):
+    import fcntl
+
+    mid = _send(fleet)
+    session = "legacy-writer"
+    sharded = delivery.state_path("claude", session)
+    legacy = sharded.parent.parent / sharded.name
+    scope = fleet_client_messages.MessageAuthority.capture().scope
+    legacy.parent.mkdir(parents=True)
+    calls = _list_calls(monkeypatch)
+
+    # Simulate a different process that acquired the flat lock before publishing its cursor.
+    with delivery._lock_file(legacy).open("a+b") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert delivery.deliver("claude", session, "UserPromptSubmit", now=T0) is None
+        assert not sharded.exists() and calls == []
+        assert delivery._write_state(legacy, scope=scope, cursor=mid)
+
+    assert delivery.deliver("claude", session, "UserPromptSubmit", now=T0 + 100) is None
+    assert delivery._read_state(sharded)["cursor"] == mid
+    assert not legacy.exists()
+
+
 def test_corrupt_legacy_cursor_is_left_in_place_and_does_not_break_delivery(fleet, caplog):
     path = delivery.state_path("claude", "corrupt-legacy")
     legacy = path.parent.parent / path.name
@@ -494,17 +608,16 @@ def test_more_than_the_scan_limit_of_lock_files_cannot_hide_a_stale_cursor(fleet
 
 def test_a_scan_bounded_by_cursors_still_reaches_every_stale_one(fleet, monkeypatch):
     monkeypatch.setattr(delivery, "PRUNE_SCAN_LIMIT", 8)
-    fresh = [delivery.state_path("claude", f"fresh-{index}") for index in range(30)]
+    shard = delivery.state_dir() / "00"
+    fresh = [shard / f"fresh-{index}.json" for index in range(30)]
     for path in fresh:
         delivery._write_state(path, scope="s", cursor=1)
-    old = [_stale(delivery.state_path("claude", f"ancient-{index}")) for index in range(6)]
+    old = [_stale(shard / f"ancient-{index}.json") for index in range(6)]
 
-    shards = {path.parent for path in old}
-    for shard in shards:
+    for _ in range(len(fresh) + len(old)):
         delivery._prune(shard, now=time.time())
 
     assert not any(path.exists() for path in old)
-    assert len(shards) < delivery.CURSOR_SHARDS
     assert all(path.exists() for path in fresh)
 
 
@@ -553,19 +666,18 @@ def test_a_prune_running_inside_a_delivery_leaves_that_deliverys_cursor(fleet, m
 
 def test_a_prune_pass_reads_only_one_shard_however_many_cursors_are_saved(fleet, monkeypatch):
     directory = delivery.state_dir()
-    for index in range(delivery.PRUNE_SCAN_LIMIT * 4):
-        delivery._write_state(delivery.state_path("claude", f"saved-{index}"), scope="s", cursor=1)
-    examined: list[str] = []
+    for index in range(delivery.PRUNE_SCAN_LIMIT + 1):
+        _stale(directory / "00" / f"saved-{index}.json")
+    _stale(directory / "01" / "other.json")
+    examined: list[Path] = []
     real = delivery._lstat
-    monkeypatch.setattr(delivery, "_lstat", lambda d, name, fd: examined.append(name) or real(d, name, fd))
+    monkeypatch.setattr(delivery, "_lstat", lambda d, name, fd: examined.append(d) or real(d, name, fd))
 
-    largest_pass = 0
-    for _ in range(delivery.CURSOR_SHARDS):
-        examined.clear()
-        delivery._prune_next_shard(directory, now=time.time())
-        largest_pass = max(largest_pass, len(examined))
+    delivery._prune_next_shard(directory, now=time.time())
 
-    assert 0 < largest_pass < delivery.PRUNE_SCAN_LIMIT
+    assert 0 < len(examined) <= delivery.PRUNE_SCAN_LIMIT
+    assert set(examined) == {directory / "00"}
+    assert (directory / "01" / "other.json").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="flock on a second descriptor")
@@ -577,7 +689,7 @@ def test_a_cursor_refreshed_under_the_delivery_lock_between_the_scan_and_the_loc
     refreshed: list[str] = []
 
     def refresh_then_lock(fd, client):
-        # A hook for that session ran after the scan judged it stale: it holds the
+        # A hook for that session ran after the scan listed it: it holds the
         # delivery lock file, writes, and releases before pruning takes the lock.
         if not refreshed:
             with open(delivery._lock_file(stale), "a+b") as held:
