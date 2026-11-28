@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .. import __version__, localio, roster
 from . import claiming, constants, edges, footprint, partition, dispatch_state
-from .dispatch_apply import Apply
+from .dispatch_apply import Apply, has_unresolved_dispatch
 from .ledger import locking, queries_handoffs
 
 
@@ -164,6 +164,13 @@ def dispatch(
     drain_wait: bool = False,
     only_tasks: Sequence[str] | None = None,
 ) -> int:
+    """Plan or apply work dispatch.
+
+    Pass one complete task ID in ``only_tasks`` to select exact mode.
+    Exact mode is incompatible with ``watch``, ``no_wait``, and an explicit
+    ``wave``. An empty exact plan (including ``batch_size=0``) returns 0,
+    saves the plan and session, and launches no worker.
+    """
     try:
         exact_task_id: str | None = None
         if only_tasks is not None:
@@ -225,22 +232,10 @@ def dispatch(
         if not dry_run and (base_sha is None or roster_path is None):
             raise ValueError("apply requires a committed Git base and a primary roster")
         selected_tasks = frozenset({exact_task_id}) if exact_task_id is not None else None
+        if batch_size is None:
+            batch_size = 1 if exact_task_id is not None else cap
         result = 0
         with nullcontext() if dry_run else dispatch_state.dispatch_lock(target):
-            ledger = locking._read_task_ledger(target)
-            if exact_task_id is not None:
-                task_ids = {str(task["id"]) for task in ledger["tasks"] if isinstance(task, dict) and "id" in task}
-                if exact_task_id not in task_ids:
-                    raise ValueError(f"unknown complete task id: {exact_task_id}")
-                if not dry_run:
-                    prior = [
-                        row
-                        for _, row in dispatch_state.intents(target)
-                        if row["task_id"] == exact_task_id
-                        and (row["state"] == "unknown" or row["state"] not in dispatch_state.TERMINAL)
-                    ]
-                    if prior:
-                        raise ValueError(f"selected task has an unresolved prior dispatch: {exact_task_id}")
             engine = Apply(target)
             if not dry_run and not watch and exact_task_id is None:
                 result = engine.reconcile(no_wait=True)
@@ -249,11 +244,18 @@ def dispatch(
                         json.dumps({"status": "canceled"}) if json_output else "dispatch canceled during reconciliation"
                     )
                     return result
+            ledger = locking._read_task_ledger(target)
+            if exact_task_id is not None:
+                task_ids = {str(task["id"]) for task in ledger["tasks"] if isinstance(task, dict) and "id" in task}
+                if exact_task_id not in task_ids:
+                    raise ValueError(f"unknown complete task id: {exact_task_id}")
+                if not dry_run and has_unresolved_dispatch(target, exact_task_id):
+                    raise ValueError(f"selected task has an unresolved prior dispatch: {exact_task_id}")
             plan = _plan(
                 target,
                 ledger,
                 cap=cap,
-                batch_size=1 if exact_task_id is not None else (batch_size if batch_size is not None else cap),
+                batch_size=batch_size,
                 wave=wave,
                 worker=worker,
                 seat_map=mapping,

@@ -406,6 +406,57 @@ class DispatchCrash(BaseException):
     pass
 
 
+def _save_interrupted_plan(target, monkeypatch, **options):
+    from brigade.work_cmd.dispatch_apply import Apply
+
+    def crash_before_first_intent(*args, **kwargs):
+        raise DispatchCrash()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Apply, "session", crash_before_first_intent)
+        with pytest.raises(DispatchCrash):
+            dispatch(target=target, worker="coder", **options)
+    assert _intents(target) == []
+
+
+@requires_dispatch_apply
+def test_ordinary_apply_plans_after_recovery_claims_footprint(apply_target, capsys, monkeypatch):
+    _tasks(apply_target, [["base.txt"], ["base.txt"]])
+    _save_interrupted_plan(apply_target, monkeypatch, only_tasks=["task-0"])
+
+    plan = _apply(apply_target, capsys)["plan"]
+
+    assert plan["selected"] == []
+    assert {"task_id": "task-1", "reason": "occupied"} in plan["skipped"]
+    (intent,) = _intents(apply_target)
+    assert intent["task_id"] == "task-0"
+    assert (Path(intent["run_dir"]) / "launch-count").read_text() == "launch\n"
+
+
+@requires_dispatch_apply
+@pytest.mark.parametrize("only_tasks", [None, ["task-0"]])
+def test_exact_apply_refuses_saved_plan_before_first_intent(apply_target, capsys, monkeypatch, only_tasks):
+    _save_interrupted_plan(apply_target, monkeypatch, only_tasks=only_tasks)
+    root = apply_target / ".brigade" / "dispatch"
+    before = set(root.glob("dispatch-*/session.json"))
+
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"]) == 2
+
+    assert "unresolved prior dispatch: task-0" in capsys.readouterr().err
+    assert set(root.glob("dispatch-*/session.json")) == before
+    assert _intents(apply_target) == []
+
+
+@requires_dispatch_apply
+def test_exact_apply_preserves_zero_batch_size(apply_target, capsys):
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"], batch_size=0, json_output=True) == 0
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert plan["batch_size"] == plan["dispatch_count"] == 0
+    assert plan["selected"] == []
+    assert _intents(apply_target) == []
+
+
 @pytest.mark.parametrize(
     "point",
     [
