@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
@@ -95,9 +96,10 @@ def command(
     cwd: Path,
     env: dict[str, str] | None = None,
     data: bytes | None = None,
+    timeout: float = 120,
 ) -> bytes:
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        args, cwd=cwd, env=env, input=data, capture_output=True, timeout=120, check=False
+        args, cwd=cwd, env=env, input=data, capture_output=True, timeout=timeout, check=False
     )
     if result.returncode:
         error = result.stderr.decode("utf-8", "replace").strip()[-1200:]
@@ -225,8 +227,8 @@ class Publisher:
         self.ev = ev
         self.main = main
 
-    def _gh(self, *args: str, data: bytes | None = None) -> bytes:
-        return command("gh", *args, cwd=self.ev.repo.path, data=data)
+    def _gh(self, *args: str, data: bytes | None = None, timeout: float = 120) -> bytes:
+        return command("gh", *args, cwd=self.ev.repo.path, data=data, timeout=timeout)
 
     def _ref(self, branch: str) -> str | None:
         endpoint = f"repos/{self.ev.slug}/git/ref/heads/{quote(branch, safe='/')}"
@@ -333,6 +335,29 @@ class Publisher:
         if runs["total_count"] == 0:
             self._dispatch(branch)
 
+    def _wait_for_auto_head(self, number: int, commit: str) -> bool:
+        """Wait for GitHub's PR head to catch up to the push and return its auto-merge state."""
+        args = ("pr", "view", str(number), "--repo", self.ev.slug, "--json", "headRefOid,autoMergeRequest")
+        deadline = time.monotonic() + 10
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                result = json.loads(self._gh(*args, timeout=remaining))
+            except subprocess.TimeoutExpired:
+                break
+            if (
+                not isinstance(result, dict)
+                or not is_sha(result.get("headRefOid"))
+                or "autoMergeRequest" not in result
+                or (result["autoMergeRequest"] is not None and not isinstance(result["autoMergeRequest"], dict))
+            ):
+                raise PublicationError(f"the head or auto-merge state for pull request #{number} is unreadable")
+            if result["headRefOid"] == commit:
+                return result["autoMergeRequest"] is not None
+            delay = min(1, deadline - time.monotonic())
+            if delay > 0:
+                time.sleep(delay)
+        raise RetryPublication(f"pull request #{number} did not report the pushed head {commit} within 10 seconds")
+
     def auto(self, commit: str) -> None:
         branch = planner.AUTO_BRANCH
         action, pull = self._decision(branch)
@@ -349,6 +374,9 @@ class Publisher:
         number = pull["number"]
         say(f"automatic ledger pull request #{number}")
         self._dispatch(branch)
+        if self._wait_for_auto_head(number, commit):
+            say(f"auto-merge is already enabled for ledger pull request #{number} at {commit}")
+            return
         self._gh(
             "pr",
             "merge",

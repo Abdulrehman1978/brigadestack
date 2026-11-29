@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -197,8 +198,10 @@ def test_publish_routes_actions_separately_from_pr_and_git(seeded, writer_script
     monkeypatch.setattr(writer_script.sys, "argv", ["ledger_decide.py", "publish", "--artifact", str(tmp_path)])
     calls = []
 
-    def command(*args, cwd, env=None, data=None):
+    def command(*args, cwd, env=None, data=None, timeout=120):
         calls.append((args, (os.environ if env is None else env)["GH_TOKEN"]))
+        if args[:3] == ("gh", "pr", "view"):
+            return json.dumps({"headRefOid": seeded.repo.resolve("HEAD"), "autoMergeRequest": None}).encode()
         return b'{"total_count":0,"number":6}'
 
     def default_api(endpoint):
@@ -232,8 +235,10 @@ def test_publish_routes_actions_separately_from_pr_and_git(seeded, writer_script
         ("git", "push"),
         ("gh", "api"),  # PR creation
         ("gh", "workflow"),
-        ("gh", "pr"),  # Auto-merge
+        ("gh", "pr"),  # PR head and auto-merge state
+        ("gh", "pr"),  # Enable auto-merge
     ]
+    assert [args[2] for args, _ in calls if args[:2] == ("gh", "pr")] == ["view", "merge"]
     for args, token in calls:
         uses_actions = args[:2] == ("gh", "workflow") or any("/actions/" in arg for arg in args)
         assert token == ("test-workflow-token" if uses_actions else "test-app-token")
@@ -264,22 +269,57 @@ def test_queued_automatic_pull_has_no_side_effects(seeded, writer_script, monkey
     assert "in the merge queue" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("existing", [False, True], ids=["create", "update"])
-def test_automatic_pull_pushes_dispatches_and_enables_auto_merge(seeded, writer_script, monkeypatch, existing):
+@pytest.mark.parametrize(
+    "existing,stale_reads,enabled",
+    [
+        pytest.param(False, 0, False, id="create"),
+        pytest.param(True, 0, False, id="update"),
+        pytest.param(True, 1, False, id="stale-then-converged"),
+        pytest.param(True, None, False, id="never-converged"),
+        pytest.param(True, 0, True, id="already-enabled"),
+        pytest.param(True, None, True, id="enabled-at-different-head"),
+    ],
+)
+def test_automatic_pull_pushes_dispatches_and_enables_auto_merge(
+    seeded, writer_script, monkeypatch, existing, stale_reads, enabled
+):
     publisher = writer_script.Publisher(seeded.ev, seeded.c0)
     calls = []
+    delays = []
+    view = ("pr", "view", "6", "--repo", seeded.ev.slug, "--json", "headRefOid,autoMergeRequest")
+    merge = ("pr", "merge", "6", "--repo", seeded.ev.slug, "--auto", "--squash", "--match-head-commit", seeded.c0)
     pull = {"number": 6} if existing else None
+    monkeypatch.setattr(writer_script, "time", SimpleNamespace(monotonic=lambda: sum(delays), sleep=delays.append))
     monkeypatch.setattr(publisher, "_decision", lambda _: ("update" if existing else "create", pull))
     monkeypatch.setattr(publisher, "_push", lambda *args: calls.append(("push", *args)))
     monkeypatch.setattr(publisher, "_open", lambda *args: calls.append(("open", args[0])) or {"number": 6})
-    monkeypatch.setattr(publisher, "_gh", lambda *args: calls.append(args))
+
+    def gh(*args, **kwargs):
+        calls.append(args)
+        if args == view:
+            assert kwargs["timeout"] > 0
+            stale = stale_reads is None or calls.count(view) <= stale_reads
+            head = MAIN if stale else seeded.c0
+            request = {"enabledAt": NOW.isoformat()} if enabled else None
+            return json.dumps({"headRefOid": head, "autoMergeRequest": request}).encode()
+        assert args == merge and stale_reads is not None and not enabled
+        return b""
+
+    monkeypatch.setattr(publisher, "_gh", gh)
     monkeypatch.setattr(writer_script, "actions_command", lambda _, *args: calls.append(args))
-    publisher.auto(seeded.c0)
+    if stale_reads is None:
+        with pytest.raises(writer_script.RetryPublication, match="did not report the pushed head"):
+            publisher.auto(seeded.c0)
+        assert len(delays) > 1
+    else:
+        publisher.auto(seeded.c0)
+        assert len(delays) == stale_reads
     assert calls == [
         ("push", writer.AUTO_BRANCH, seeded.c0, pull),
         *([] if existing else [("open", writer.AUTO_BRANCH)]),
         ("workflow", "run", "ci.yml", "--repo", seeded.ev.slug, "--ref", writer.AUTO_BRANCH),
-        ("pr", "merge", "6", "--repo", seeded.ev.slug, "--auto", "--squash", "--match-head-commit", seeded.c0),
+        *([view] * (len(delays) if stale_reads is None else stale_reads + 1)),
+        *([merge] if stale_reads is not None and not enabled else []),
     ]
 
 

@@ -1,0 +1,1 @@
+- Scheduled ledger updates wait for GitHub to report the pushed commit before enabling auto-merge, so a stale pull request head does not fail publication.
