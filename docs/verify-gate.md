@@ -1,4 +1,18 @@
-# The local verify gate
+# Verification modes, receipts, and the local gate
+
+The [setup guide](agent-assisted-setup.md#strict-observe-and-off-modes-and-safety-rails) explains `strict`, `observe`, and `off`, how to change modes, and why the Git push gate has its own setting. Version 0.31.0 used `engineer` and `yolo` and had no `observe` mode. Brigade still accepts those names as aliases for `strict` and `off`.
+
+You can record a check in any mode. For example, from a Git repository:
+
+```bash
+brigade work verify run --command "git diff --check"
+```
+
+The receipt records the command, exit status, log paths, and the fingerprint of the tree that was checked. A failed command leaves a receipt too. See the [walkthrough for inspecting a receipt](first-10-minutes.md#6-run-a-check-and-inspect-its-receipt) and [code intelligence](code-intelligence.md) for graph queries and receipt deltas. For managed-engine upgrade errors, see [Repair managed engines](update-channels.md#repair-managed-engines).
+
+![A check record showing the command, exit code, log paths, and tree fingerprint](assets/readme-check-record.svg)
+
+## The local verify gate
 
 A strict Claude Stop hook checks for a completed verify receipt from the same
 session and target, after the last write, covering the current tree. A receipt

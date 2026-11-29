@@ -40,7 +40,7 @@ def test_readme_header_matches_brigade_tools_brand() -> None:
     raw_assets = "https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/"
     assert f'<img src="{raw_assets}brigade-wordmark.svg" alt="BrigadeStack by Escoffier Labs"' in readme
     assert f'<source media="(prefers-color-scheme: dark)" srcset="{raw_assets}brigade-wordmark-dark.svg">' in readme
-    assert "Run agents anywhere. Same memory everywhere." in readme
+    assert "Run agents anywhere. Give them a shared memory." in readme
     # The CI badge is GitHub's own, filtered to merge queue runs. The push run on main
     # is cancelled whenever another pull request merges, so a badge on it never settles.
     ci_badge = "https://github.com/escoffier-labs/brigadestack/actions/workflows/ci.yml/badge.svg?event=merge_group"
