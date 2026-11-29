@@ -56,7 +56,6 @@ if TYPE_CHECKING:
         _insert_item,
         _insert_link,
         _item_from_create,
-        _items_for_observations,
         _link_claim,
         _link_from_observation,
         _load_json_list,
@@ -138,7 +137,6 @@ _CORE_BINDING_NAMES = (
     "_insert_item",
     "_insert_link",
     "_item_from_create",
-    "_items_for_observations",
     "_link_claim",
     "_link_from_observation",
     "_load_json_list",
@@ -200,6 +198,55 @@ def _core() -> ModuleType:
     if _CORE is None:
         raise RuntimeError("worklore store operations core is not bound")
     return _CORE
+
+
+def _items_for_observations(
+    conn: sqlite3.Connection,
+    observations: Sequence[Mapping[str, Any]],
+    *,
+    eligible_external_keys: set[str] | frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for observation in observations:
+        external_key = str(observation["external_key"])
+        link = _find_link(conn, str(observation["link_type"]), external_key)
+        if link is not None:
+            items.append(
+                {
+                    "work_id": str(link["work_id"]),
+                    "external_key": str(link["external_key"]),
+                    "eligible": external_key in eligible_external_keys,
+                }
+            )
+    return items
+
+
+def _encode_import_key_receipt(fingerprint: str, eligible_external_keys: set[str]) -> str:
+    """Persist the payload fingerprint and successful identities in the existing key row."""
+    return json.dumps(
+        {
+            "version": 1,
+            "fingerprint": fingerprint,
+            "eligible_external_keys": sorted(eligible_external_keys),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def _decode_import_key_receipt(value: str) -> tuple[str, set[str]]:
+    """Read current receipts while treating legacy hash-only rows as ineligible."""
+    try:
+        receipt = json.loads(value)
+    except (TypeError, ValueError):
+        return value, set()
+    if not isinstance(receipt, dict) or receipt.get("version") != 1:
+        return value, set()
+    fingerprint = receipt.get("fingerprint")
+    eligible = receipt.get("eligible_external_keys")
+    if not isinstance(fingerprint, str) or not isinstance(eligible, list):
+        return value, set()
+    return fingerprint, {item for item in eligible if isinstance(item, str)}
 
 
 _ATTEMPT_EVENT_TYPES = ("attempt-started", "attempt-failed", "attempt-reset")
@@ -996,7 +1043,8 @@ def import_batch(
             (adapter, key),
         ).fetchone()
         if stored is not None:
-            if str(stored[0]) != fingerprint:
+            stored_fingerprint, replayed_eligible_external_keys = _decode_import_key_receipt(str(stored[0]))
+            if stored_fingerprint != fingerprint:
                 raise WorkloreConflict("idempotency key reused with a different payload", code="import-conflict")
             _touch_cursor(
                 conn,
@@ -1013,13 +1061,18 @@ def import_batch(
                 # Counts are stored and replayed exactly; the reasons are not, because a
                 # replay re-reports a decision it did not take.
                 "refused_details": [],
-                "items": _items_for_observations(conn, parsed_observations),
+                "items": _items_for_observations(
+                    conn,
+                    parsed_observations,
+                    eligible_external_keys=replayed_eligible_external_keys,
+                ),
             }
         created = 0
         updated = 0
         unchanged = 0
         refused = 0
         refused_details: list[dict[str, str]] = []
+        eligible_external_keys: set[str] = set()
 
         def _refuse(observation: Mapping[str, Any], reason: str) -> None:
             nonlocal refused
@@ -1088,6 +1141,7 @@ def import_batch(
                 if not changed_for_revision:
                     _touch_link_synced_at(conn, str(existing["link_id"]), now)
                     unchanged += 1
+                    eligible_external_keys.add(str(parsed["external_key"]))
                     continue
                 if stale_transition:
                     conn.execute(
@@ -1129,6 +1183,7 @@ def import_batch(
                     )
                 _trim_adapter_events(conn, work_id)
                 updated += 1
+                eligible_external_keys.add(str(parsed["external_key"]))
                 continue
             creation_reason = _revision_refusal(None, parsed.get("external_updated_at"), changed=True)
             if creation_reason is not None:
@@ -1205,10 +1260,21 @@ def import_batch(
                 )
             _trim_adapter_events(conn, item["work_id"])
             created += 1
+            eligible_external_keys.add(str(parsed["external_key"]))
         conn.execute(
             "INSERT INTO work_import_keys (adapter_id, idempotency_key, fingerprint, created, updated, unchanged, "
             "refused, received_at, owner_node) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (adapter, key, fingerprint, created, updated, unchanged, refused, now, owner_node),
+            (
+                adapter,
+                key,
+                _encode_import_key_receipt(fingerprint, eligible_external_keys),
+                created,
+                updated,
+                unchanged,
+                refused,
+                now,
+                owner_node,
+            ),
         )
         _trim_import_keys(conn, adapter_id=adapter, owner_node=owner_node)
         _touch_cursor(
@@ -1224,7 +1290,7 @@ def import_batch(
             "unchanged": unchanged,
             "refused": refused,
             "refused_details": refused_details,
-            "items": _items_for_observations(conn, parsed_observations),
+            "items": _items_for_observations(conn, parsed_observations, eligible_external_keys=eligible_external_keys),
         }
 
     return _in_transaction(conn, _write)

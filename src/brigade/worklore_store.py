@@ -1214,17 +1214,6 @@ def _one_way_stale_transition(
     )
 
 
-def _items_for_observations(
-    conn: sqlite3.Connection, observations: Sequence[Mapping[str, Any]]
-) -> list[dict[str, str]]:
-    items: list[dict[str, str]] = []
-    for observation in observations:
-        link = _find_link(conn, str(observation["link_type"]), str(observation["external_key"]))
-        if link is not None:
-            items.append({"work_id": str(link["work_id"]), "external_key": str(link["external_key"])})
-    return items
-
-
 def _touch_cursor(
     conn: sqlite3.Connection,
     *,

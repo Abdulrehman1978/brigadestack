@@ -123,6 +123,59 @@ def add_edge(conn: sqlite3.Connection, raw: object) -> tuple[dict[str, Any], boo
     return _in_transaction(conn, write)
 
 
+def add_edges(conn: sqlite3.Connection, raw: object) -> dict[str, int]:
+    """Validate an edge batch against one graph snapshot, then commit it atomically."""
+    if not isinstance(raw, list) or len(raw) > READY_MAX_EDGES:
+        raise WorkloreValidationError(
+            f"edges must be an array with at most {READY_MAX_EDGES} entries", code="field-bound"
+        )
+    parsed: list[tuple[str, str, str]] = []
+    for edge in raw:
+        if not isinstance(edge, Mapping) or set(edge) - {"source", "target", "type"}:
+            raise WorkloreValidationError("edge must contain source, target, and type", code="field-bound")
+        source, target, edge_type = edge.get("source"), edge.get("target"), edge.get("type")
+        if not (
+            isinstance(source, str)
+            and source
+            and isinstance(target, str)
+            and target
+            and isinstance(edge_type, str)
+            and edge_type
+        ):
+            raise WorkloreValidationError("source, target, and type are required", code="field-bound")
+        if edge_type not in graph.READINESS_EDGE_TYPES:
+            raise WorkloreValidationError("type must be blocks or parent-child", code="field-bound")
+        parsed.append((source, target, edge_type))
+
+    def write() -> dict[str, int]:
+        ledger = _ledger(conn)
+        staged: list[dict[str, str]] = []
+        for source, target, edge_type in parsed:
+            try:
+                edge, created = graph.add_edge_to_ledger(ledger, source=source, target=target, edge_type=edge_type)
+            except graph.EdgeError as exc:
+                if exc.reason in {graph.REASON_UNKNOWN_SOURCE, graph.REASON_UNKNOWN_TARGET}:
+                    raise WorkloreNotFound(str(exc)) from None
+                if exc.reason in {graph.REASON_DEPENDENCY_CYCLE, graph.REASON_SELF_EDGE}:
+                    raise WorkloreConflict("dependency cycle rejected", code="dependency-cycle") from None
+                raise WorkloreValidationError(str(exc), code="field-bound") from None
+            if created:
+                staged.append(edge)
+
+        ensure_schema(conn)
+        now = _utc_now()
+        for edge in staged:
+            edge_id = _mint_id("wle-")
+            conn.execute(
+                "INSERT INTO work_edges (edge_id, source_work_id, target_work_id, edge_type, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (edge_id, edge["source"], edge["target"], edge["type"], now),
+            )
+        return {"created": len(staged), "unchanged": len(parsed) - len(staged)}
+
+    return _in_transaction(conn, write)
+
+
 def remove_edge(conn: sqlite3.Connection, edge_id: str) -> dict[str, Any]:
     def write() -> dict[str, Any]:
         if _has_edges_table(conn):

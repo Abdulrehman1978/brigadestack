@@ -44,6 +44,7 @@ __all__ = [
     "WorkloreClientError",
     "add_link",
     "add_edge",
+    "add_edges",
     "burn_queue",
     "complete_item",
     "create_campaign",
@@ -528,10 +529,10 @@ def burn_queue(*, limit: int | None = None, cursor: str | None = None) -> dict[s
     return _request("GET", "/work/queue/burn", token=_token(), query=query or None)
 
 
-def ready_queue(*, limit: int | None = None) -> dict[str, Any]:
+def ready_queue(*, limit: int | None = None, token: str | None = None) -> dict[str, Any]:
     """Return a bounded list of claimable hub work items."""
     query = None if limit is None else {"limit": str(limit)}
-    return _request("GET", "/work/queue/ready", token=_token(), query=query)
+    return _request("GET", "/work/queue/ready", token=token or _token(), query=query)
 
 
 def add_edge(source: str, target: str, edge_type: str) -> dict[str, Any]:
@@ -540,6 +541,16 @@ def add_edge(source: str, target: str, edge_type: str) -> dict[str, Any]:
         "/work/edges",
         token=_token(admin=False),
         body={"source": source, "target": target, "type": edge_type},
+    )
+
+
+def add_edges(edges: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    """Add dependency edges as one transaction, rejecting the full batch on a cycle."""
+    return _request(
+        "POST",
+        "/work/edges",
+        token=_token(admin=False),
+        body={"edges": [dict(edge) for edge in edges]},
     )
 
 

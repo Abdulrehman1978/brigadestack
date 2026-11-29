@@ -266,6 +266,8 @@ def _dispatch(conn: sqlite3.Connection, request: Request) -> tuple[int, dict[str
         _require_operator(request)
         from . import worklore_edges
 
+        if set(request.body) == {"edges"}:
+            return 200, worklore_edges.add_edges(conn, request.body["edges"])
         edge, created = worklore_edges.add_edge(conn, request.body)
         return (201 if created else 200), {"edge": edge, "created": created}
     if len(rest) == 2 and rest[0] == "edges" and method == "DELETE":
