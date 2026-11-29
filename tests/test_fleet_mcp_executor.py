@@ -63,10 +63,11 @@ def test_http_discovery_preserves_explicit_annotations(agent_http):
         "fleet_reply",
         "fleet_ack",
         "fleet_ask_user",
+        "fleet_work_ready",
     }
     for name, tool in tools.items():
         assert tool["annotations"] == {
-            "readOnlyHint": name in {"fleet_who", "fleet_inbox", "fleet_sent", "fleet_claims"},
+            "readOnlyHint": name in {"fleet_who", "fleet_inbox", "fleet_sent", "fleet_claims", "fleet_work_ready"},
             "destructiveHint": name == "fleet_ack",
         }
         assert tool["inputSchema"]["additionalProperties"] is False

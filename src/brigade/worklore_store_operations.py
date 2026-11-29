@@ -221,6 +221,34 @@ def _items_for_observations(
     return items
 
 
+def _encode_import_key_receipt(fingerprint: str, eligible_external_keys: set[str]) -> str:
+    """Persist the payload fingerprint and successful identities in the existing key row."""
+    return json.dumps(
+        {
+            "version": 1,
+            "fingerprint": fingerprint,
+            "eligible_external_keys": sorted(eligible_external_keys),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def _decode_import_key_receipt(value: str) -> tuple[str, set[str]]:
+    """Read current receipts while treating legacy hash-only rows as ineligible."""
+    try:
+        receipt = json.loads(value)
+    except (TypeError, ValueError):
+        return value, set()
+    if not isinstance(receipt, dict) or receipt.get("version") != 1:
+        return value, set()
+    fingerprint = receipt.get("fingerprint")
+    eligible = receipt.get("eligible_external_keys")
+    if not isinstance(fingerprint, str) or not isinstance(eligible, list):
+        return value, set()
+    return fingerprint, {item for item in eligible if isinstance(item, str)}
+
+
 _ATTEMPT_EVENT_TYPES = ("attempt-started", "attempt-failed", "attempt-reset")
 
 
@@ -1010,12 +1038,13 @@ def import_batch(
             # cursor row that would hand this node the adapter namespace forever.
             return {"created": 0, "updated": 0, "unchanged": 0, "refused": 0, "refused_details": [], "items": []}
         stored = conn.execute(
-            "SELECT fingerprint, created, updated, unchanged, refused, eligible_external_keys FROM work_import_keys "
+            "SELECT fingerprint, created, updated, unchanged, refused FROM work_import_keys "
             "WHERE adapter_id = ? AND idempotency_key = ?",
             (adapter, key),
         ).fetchone()
         if stored is not None:
-            if str(stored[0]) != fingerprint:
+            stored_fingerprint, replayed_eligible_external_keys = _decode_import_key_receipt(str(stored[0]))
+            if stored_fingerprint != fingerprint:
                 raise WorkloreConflict("idempotency key reused with a different payload", code="import-conflict")
             _touch_cursor(
                 conn,
@@ -1035,7 +1064,7 @@ def import_batch(
                 "items": _items_for_observations(
                     conn,
                     parsed_observations,
-                    eligible_external_keys={value for value in _load_json_list(stored[5]) if isinstance(value, str)},
+                    eligible_external_keys=replayed_eligible_external_keys,
                 ),
             }
         created = 0
@@ -1234,16 +1263,15 @@ def import_batch(
             eligible_external_keys.add(str(parsed["external_key"]))
         conn.execute(
             "INSERT INTO work_import_keys (adapter_id, idempotency_key, fingerprint, created, updated, unchanged, "
-            "refused, eligible_external_keys, received_at, owner_node) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "refused, received_at, owner_node) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 adapter,
                 key,
-                fingerprint,
+                _encode_import_key_receipt(fingerprint, eligible_external_keys),
                 created,
                 updated,
                 unchanged,
                 refused,
-                json.dumps(sorted(eligible_external_keys), separators=(",", ":")),
                 now,
                 owner_node,
             ),

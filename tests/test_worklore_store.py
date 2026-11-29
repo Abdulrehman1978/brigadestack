@@ -365,6 +365,8 @@ def test_import_batch_is_idempotent_and_keeps_scheduling(tmp_path):
         actor_id="node-a",
         owner_node="node-a",
     )
+    assert first["items"][0]["eligible"] is True
+    assert second["items"][0]["eligible"] is True
     replay_cursor = conn.execute(
         "SELECT last_success_at, updated_at FROM work_sync_cursors WHERE adapter_id = ?",
         ("github:escoffier-labs",),
@@ -398,6 +400,7 @@ def test_import_batch_is_idempotent_and_keeps_scheduling(tmp_path):
     assert replay["created"] == second["created"]
     assert replay["updated"] == 0
     assert [entry["external_key"] for entry in replay["items"]] == [observation["external_key"]]
+    assert replay["items"][0]["eligible"] is True
     assert item["burn_rank"] == 5
     assert item["token_appetite"] == "large"
     assert item["acceptance"] == ["operator override"]
