@@ -1,1 +1,0 @@
-- Expose the Fleet Hub ready queue to agents over MCP and preserve local work dependency edges when syncing Brigade ledgers to the hub.

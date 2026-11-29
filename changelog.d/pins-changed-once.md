@@ -1,1 +1,0 @@
-- Skip an instructions file for one pass after its configured pinned heading set shrinks, preserve pin baselines across tend runs without instruction rows, and report an oversized tend state instead of dropping the baseline.

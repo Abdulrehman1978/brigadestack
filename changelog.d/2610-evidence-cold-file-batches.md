@@ -1,2 +1,0 @@
-- Batch cold evidence file exports and checkpoint only files with durable completion markers, so interrupted crawls replay safely with accurate committed counts. Replays finish relation resolution even when every file is already cached.
-- Preserve queued files across timeouts, retry files with rejected records, count each cached file once per crawl, and support filenames with line breaks.
