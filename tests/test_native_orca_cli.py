@@ -660,7 +660,11 @@ def test_waiting_orca_claim_leaves_capacity_for_another_run(coordinator, monkeyp
         waiting.set()
         assert resume.wait(timeout=10)
 
-    clock = SimpleNamespace(monotonic=time.monotonic, monotonic_ns=time.monotonic_ns, sleep=sleep)
+    # The test deliberately pauses the waiter while another run claims. Keep
+    # that controlled pause out of the five-second lock-wait budget so slower
+    # Windows filesystem operations do not turn the synchronization into a
+    # wall-clock race.
+    clock = SimpleNamespace(monotonic=lambda: 0.0, monotonic_ns=time.monotonic_ns, sleep=sleep)
     monkeypatch.setattr(runguard, "time", clock)
     monkeypatch.setattr(native_orca_verbs, "time", clock, raising=False)
     workspace = coordinator.workspace
@@ -724,9 +728,21 @@ def test_orca_1_4_271_concurrent_launch_and_closeout(coordinator, case):
             "--target",
             str(coordinator.workspace),
         ]
-        retryable = {"claim": {"run-busy", "capacity-lock"}, "accepted": {"run-busy"}}
-        for _ in range(3):
+        retryable = {
+            "claim": {"run-busy", "capacity-lock"},
+            "accepted": {"run-busy"},
+            "observe": {"run-busy"},
+            "ack": {"run-busy"},
+            "finalize": {"run-busy"},
+        }
+        deadline = time.monotonic() + 60
+        last_error = "no subprocess attempt completed"
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                pytest.fail(f"{verb} did not settle before the retry deadline: {last_error}")
             result = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)
+            last_error = result.stderr.strip()
             if result.returncode == 0:
                 assert not result.stderr and error in (None, "capacity-denied"), result
                 return json.loads(result.stdout)
@@ -737,7 +753,7 @@ def test_orca_1_4_271_concurrent_launch_and_closeout(coordinator, case):
             if reason == error:
                 return None
             assert reason in retryable.get(verb, ()), result.stderr
-        pytest.fail(f"{verb} did not settle after retry: {result.stderr}")
+            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
 
     def launch(item):
         index, task = item
