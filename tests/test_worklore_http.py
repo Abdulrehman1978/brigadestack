@@ -1595,6 +1595,50 @@ def test_dependency_edges_wire_contract(tmp_path, monkeypatch):
         assert request("DELETE", f"/work/edges/{created['edge']['id']}")[0] == 200
 
 
+def test_dependency_edge_batch_route_commits_all_or_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
+    with _hub(tmp_path) as hub:
+        work_ids = []
+        for title in ("Batch A", "Batch B", "Batch C"):
+            status, created = _request(
+                hub,
+                "POST",
+                "/work/items",
+                token=ADMIN_TOKEN,
+                body={"title": title, "kind": "other"},
+            )
+            assert status == 201
+            work_ids.append(created["item"]["work_id"])
+        first, second, third = work_ids
+        status, original = _request(
+            hub,
+            "POST",
+            "/work/edges",
+            token=ADMIN_TOKEN,
+            body={"source": third, "target": first, "type": "blocks"},
+        )
+        assert status == 201
+
+        status, refusal = _request(
+            hub,
+            "POST",
+            "/work/edges",
+            token=ADMIN_TOKEN,
+            body={
+                "edges": [
+                    {"source": first, "target": second, "type": "blocks"},
+                    {"source": second, "target": third, "type": "blocks"},
+                ]
+            },
+        )
+
+        assert (status, refusal["code"]) == (409, "dependency-cycle")
+        with fleet_hub.open_db(hub[2]) as conn:
+            rows = conn.execute("SELECT source_work_id, target_work_id FROM work_edges").fetchall()
+        assert [tuple(row) for row in rows] == [(third, first)]
+        assert original["edge"]["source"] == third
+
+
 def test_ready_route_reports_graph_bound(tmp_path, monkeypatch):
     monkeypatch.setattr("brigade.worklore_edges.READY_MAX_ITEMS", 1)
     conn = _http_conn(tmp_path)

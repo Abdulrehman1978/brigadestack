@@ -145,7 +145,11 @@ def register(
     p_work_sync_github.set_defaults(func=handlers["sync_github"])
     p_work_sync_brigade = work_sub.add_parser(
         "sync-brigade",
-        help="Import configured Brigade ledgers into Worklore.",
+        description="Sync is add-only. Remove stale hub edges with brigade fleet work edge remove <edge_id>.",
+        help=(
+            "Import configured Brigade ledgers and add discovered edges. Sync is add-only; remove stale edges with "
+            "`brigade fleet work edge remove <edge_id>`."
+        ),
     )
     p_work_sync_brigade.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
     p_work_sync_brigade.set_defaults(func=handlers["sync_brigade"])
