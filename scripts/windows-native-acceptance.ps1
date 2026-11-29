@@ -814,6 +814,7 @@ function Install-BrigadeFromPyPI {
                 }
                 if ($lastErrorLog) {
                     Write-Host "pipx install failed 20 times. Last pip error log: $($lastErrorLog.FullName)"
+                    Write-Host (Get-BoundedStderr -Path $lastErrorLog.FullName)
                 }
                 else {
                     Write-Host "pipx install failed 20 times. No pip error log found in '$logDir'."

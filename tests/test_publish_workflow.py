@@ -260,7 +260,12 @@ def test_publish_acceptance_covers_native_arm64_and_rosetta_without_self_hosted_
     pypi_function = script[
         script.index("function Install-BrigadeFromPyPI") : script.index("function Set-AcceptancePath")
     ]
-    assert 'Invoke-RestMethod -Uri "https://pypi.org/simple/brigadestack/"' in pypi_function
+    assert (
+        'Invoke-RestMethod -Uri "https://pypi.org/simple/brigadestack/" -Method Get -Headers $headers'
+    ) in pypi_function
+    assert (
+        'if ($file.filename -like "*-${Version}-*" -or $file.filename -like "*-$Version.tar.gz") {'
+    ) in pypi_function
     assert 'Accept = "application/vnd.pypi.simple.v1+json"' in pypi_function
     assert '"Cache-Control" = "no-cache"' in pypi_function
     assert 'install "brigadestack==$Version" "--pip-args=--no-cache-dir"' in pypi_function
