@@ -1,0 +1,1 @@
+- Document how two interactive Codex sessions inside a personal Rex server can pass a Brigade handoff.

@@ -6,6 +6,8 @@ The target can be a code repo, an OpenClaw or Hermes memory workspace, a VPS ope
 
 For the shortest path, see [`first-10-minutes.md`](first-10-minutes.md). This page keeps the fuller setup and troubleshooting detail.
 
+Running interactive agents in Rex on Linux? See [Running Brigade with Rex](brigade-in-rex.md).
+
 ## Install
 
 Brigade supports Linux, macOS, and Windows with Python 3.11 or newer. Follow the [per-OS install steps](../QUICKSTART.md#1-install) if `pipx` is not already available.
