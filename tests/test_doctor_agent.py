@@ -19,7 +19,7 @@ def _expected_init_command(target: Path, *, selection: Selection | None = None) 
     return doctor_agent.init_command_for_target(target, selection=selection)
 
 
-def _wire(tmp_path: Path, *, harnesses: list[str] | None = None) -> Path:
+def _wire(tmp_path: Path, *, harnesses: list[str] | None = None, mode: str | None = None) -> Path:
     target = tmp_path / "ws"
     assert (
         install_selection(
@@ -30,6 +30,7 @@ def _wire(tmp_path: Path, *, harnesses: list[str] | None = None) -> Path:
                 owner=(harnesses or ["claude"])[0],
                 includes=[],
             ),
+            work_mode=mode,
         )
         == 0
     )
@@ -102,7 +103,7 @@ def test_doctor_agent_findings_carry_structured_fields_text_and_json(tmp_path: P
 
 
 def test_doctor_agent_dormant_loop_clears_after_verify(tmp_path: Path, capsys):
-    target = _wire(tmp_path)
+    target = _wire(tmp_path, mode="strict")
     capsys.readouterr()
 
     assert doctor_mod.run(target=target, agent=True, json_output=True) == 0
@@ -359,7 +360,7 @@ def test_doctor_agent_split_findings_preserve_suppressed_check_counts(tmp_path: 
 
 
 def test_doctor_agent_ledger_stale_finding(tmp_path: Path, monkeypatch):
-    target = _wire(tmp_path)
+    target = _wire(tmp_path, mode="strict")
     stale_ts = (datetime.now(timezone.utc) - timedelta(days=doctor_mod.OUTCOME_LEDGER_STALE_DAYS + 2)).isoformat()
 
     class _Record:

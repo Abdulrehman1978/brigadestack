@@ -17,8 +17,7 @@ from tests._home import set_home
 def _wired(path: Path, mode: str, capsys) -> Path:
     selection = Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])
     assert install_selection(path, selection) == 0
-    if mode != "engineer":
-        assert cli.main(["work", "mode", "set", mode, "--target", str(path)]) == 0
+    assert cli.main(["work", "mode", "set", mode, "--target", str(path)]) == 0
     capsys.readouterr()
     return path.resolve()
 

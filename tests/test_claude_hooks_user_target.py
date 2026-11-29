@@ -17,10 +17,10 @@ from brigade.selection import Selection
 from tests._home import set_home
 
 
-def _wired_claude(tmp_path: Path) -> Path:
+def _wired_claude(tmp_path: Path, *, mode: str | None = None) -> Path:
     target = tmp_path / "repo"
     selection = Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])
-    assert install_selection(target, selection) == 0
+    assert install_selection(target, selection, work_mode=mode) == 0
     return target
 
 

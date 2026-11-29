@@ -30,7 +30,12 @@ def inherited_cache(tmp_path: Path, monkeypatch) -> Path:
 def target(tmp_path: Path, monkeypatch, inherited_cache) -> Path:
     target = tmp_path / "repo"
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    assert install_selection(target, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])) == 0
+    assert (
+        install_selection(
+            target, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[]), work_mode="strict"
+        )
+        == 0
+    )
     (target / "api.py").write_text("def serve(): pass\n")
     (target / "caller.py").write_text("from api import serve\nserve()\n")
     (target / "tests").mkdir()

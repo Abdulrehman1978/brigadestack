@@ -71,7 +71,7 @@ def _latched_writer(target: Path, session_id: str = "latched-stop") -> dict:
 
 
 def test_latched_strict_stop_blocks_once_and_doctor_reports_unverified(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target)
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
 
@@ -85,7 +85,7 @@ def test_latched_strict_stop_blocks_once_and_doctor_reports_unverified(tmp_path:
 
 
 def test_latched_stop_with_covering_receipt_passes(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target)
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: True)
 
@@ -95,7 +95,7 @@ def test_latched_stop_with_covering_receipt_passes(tmp_path: Path, monkeypatch) 
 
 @pytest.mark.parametrize("failure", ["raises", "times_out"])
 def test_latched_receipt_lookup_failure_blocks_only_once(tmp_path: Path, monkeypatch, failure: str) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target)
     if failure == "raises":
 
@@ -113,7 +113,7 @@ def test_latched_receipt_lookup_failure_blocks_only_once(tmp_path: Path, monkeyp
 
 
 def test_latched_stop_without_write_or_strict_mode_is_silent(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target)
     state = runtime.read_session_state(target, "latched-stop")
     state["write_observed"] = False
@@ -127,7 +127,7 @@ def test_latched_stop_without_write_or_strict_mode_is_silent(tmp_path: Path, mon
 
 
 def test_latched_stop_active_stop_records_unverified_end(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "active-stop")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
 
@@ -141,7 +141,7 @@ def test_latched_stop_active_stop_records_unverified_end(tmp_path: Path, monkeyp
 
 @pytest.mark.parametrize("covered", [False, True])
 def test_latched_stop_active_stop_records_only_without_receipt(tmp_path: Path, monkeypatch, covered: bool) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     _latched_writer(target, "active-stop")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: covered)
 
@@ -153,7 +153,7 @@ def test_latched_stop_active_stop_records_only_without_receipt(tmp_path: Path, m
 
 
 def test_latched_stop_records_unverified_after_journal_only_claim(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "journal-only-stop")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
     original_save = latched_stop._save
@@ -168,7 +168,7 @@ def test_latched_stop_records_unverified_after_journal_only_claim(tmp_path: Path
 
 
 def test_latched_stop_counts_pending_write_as_write(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "pending-write-stop")
     now = runtime.localio.utc_now()
     pending = now - timedelta(seconds=50)
@@ -213,7 +213,7 @@ def test_latched_task_boundary_keeps_timeout_history(tmp_path: Path) -> None:
 
 
 def test_latched_claim_integrity_refusal_propagates(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "integrity-stop")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
 
@@ -226,7 +226,7 @@ def test_latched_claim_integrity_refusal_propagates(tmp_path: Path, monkeypatch)
 
 
 def test_latched_claim_oserror_still_fails_open(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "oserror-stop")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
 
@@ -238,7 +238,7 @@ def test_latched_claim_oserror_still_fails_open(tmp_path: Path, monkeypatch) -> 
 
 
 def test_latched_claim_near_journal_cap_fails_open(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "capped-stop")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
     journal = session_state._journal_path(target, "capped-stop")
@@ -1366,7 +1366,7 @@ def test_concurrent_hook_run_bodies_one_latched_one_silent(tmp_path: Path) -> No
 
 
 def test_overlapping_latched_stops_claim_one_block(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "overlap-stop")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(runtime, "_shared_tree_block_is_foreign", lambda *_args, **_kwargs: False)
@@ -1414,7 +1414,7 @@ def test_step_marker_creates_private_sessions_directory(tmp_path: Path) -> None:
 @pytest.mark.parametrize("record", ["commands", "legacy"])
 def test_latched_stop_blocks_on_a_pending_bash_write(tmp_path: Path, monkeypatch, record: str) -> None:
     """A pending Bash start is a write, and a receipt older than it does not cover it."""
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     now = datetime.now(UTC)
     started = (now - timedelta(minutes=10)).isoformat()
     pending = now - timedelta(minutes=1)
@@ -1454,7 +1454,7 @@ def test_latched_stop_blocks_on_a_pending_bash_write(tmp_path: Path, monkeypatch
 @pytest.mark.parametrize("failure", ["refused", "lock_timeout"])
 def test_latched_stop_blocks_once_when_the_state_write_fails(tmp_path: Path, monkeypatch, failure: str) -> None:
     """The journal claim alone still lets the first Stop block, and only the first."""
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     session_id = f"write-{failure}"
     payload = _latched_writer(target, session_id)
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
@@ -1475,7 +1475,7 @@ def test_latched_stop_blocks_once_when_the_state_write_fails(tmp_path: Path, mon
 
 
 def test_latched_stop_without_a_journal_claim_does_not_block(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "claim-failed")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
 
@@ -1488,7 +1488,7 @@ def test_latched_stop_without_a_journal_claim_does_not_block(tmp_path: Path, mon
 
 
 def test_second_latched_stop_after_a_covering_receipt_is_not_unverified(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "late-receipt")
     covered = [False]
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: covered[0])
@@ -1502,7 +1502,7 @@ def test_second_latched_stop_after_a_covering_receipt_is_not_unverified(tmp_path
 
 def test_latched_stop_receipt_deadline_counts_as_no_receipt(tmp_path: Path, monkeypatch) -> None:
     """One expired deadline is the blocking result, without a receipt lookup."""
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "expired-look")
     looks: list[bool] = []
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: looks.append(True) or True)
@@ -1516,7 +1516,7 @@ def test_latched_stop_receipt_deadline_counts_as_no_receipt(tmp_path: Path, monk
 
 def test_latched_stop_with_no_receipts_starts_no_git(tmp_path: Path, monkeypatch) -> None:
     """An empty receipt set is decided before any policy or tree work reaches git."""
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "no-receipts")
     assert list(runtime._iter_verify_receipts(target)) == []
     calls: list[tuple[str, ...]] = []
@@ -1532,7 +1532,7 @@ def test_latched_stop_with_no_receipts_starts_no_git(tmp_path: Path, monkeypatch
 
 
 def test_latched_stop_waives_a_foreign_shared_tree_drift(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     payload = _latched_writer(target, "shared-tree")
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(runtime, "_shared_tree_block_is_foreign", lambda *_args, **_kwargs: True)
@@ -1544,7 +1544,7 @@ def test_latched_stop_waives_a_foreign_shared_tree_drift(tmp_path: Path, monkeyp
 
 
 def test_task_boundary_keeps_the_latch_and_rearms_one_block(tmp_path: Path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     session_id = "task-boundary"
     _latched_writer(target, session_id)
     monkeypatch.setattr(runtime, "_receipt_since", lambda *_args, **_kwargs: False)

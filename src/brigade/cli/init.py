@@ -101,23 +101,21 @@ def register(sub: argparse._SubParsersAction) -> None:
         "--yolo",
         dest="off",
         action="store_true",
-        help="Keep shared context (brief, recall, Fleet Hub, Memory Handoffs) without verification "
-        "enforcement. Switch back with `brigade work mode set strict`.",
+        help="Off mode (the default for fresh workspaces): keep shared context and optional manual verification receipts.",
     )
     mode_group.add_argument(
         "--strict",
         "--engineer",
         dest="strict",
         action="store_true",
-        help="Strict mode (the default for new installs): route checks through `brigade work verify run` "
-        "and keep the Stop receipt gate. Switches an existing unenforced install back.",
+        help="Strict mode: route checks through `brigade work verify run` and enable the Stop receipt gate.",
     )
     mode_group.add_argument("--observe", action="store_true", help="Observe mode: no verification enforcement.")
     p_init.set_defaults(func=dispatch)
 
 
 def _requested_work_mode(args: argparse.Namespace) -> str | None:
-    """``off`` or ``strict`` when a mode flag was passed; None keeps the recorded mode."""
+    """Return the explicit mode flag, or None to use the target's install default."""
     if getattr(args, "off", False):
         return "off"
     if getattr(args, "strict", False):

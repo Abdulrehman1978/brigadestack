@@ -11,6 +11,7 @@ from typing import Any
 from .. import center_cmd, doctor as core_doctor, engine_paths, handoff_cmd, security_cmd, skills_cmd, tools_cmd
 from ..install import install_selection
 from ..selection import KNOWN_HARNESSES, WRITER_INBOXES, Selection, resolve_owner
+from ..work_mode import resolve_mode
 from ..work_cmd.scanner_platform import (
     SCANNER_DESCRIPTOR_OPERATIONS_UNAVAILABLE,
     ScannerDescriptorOperationsUnavailable,
@@ -588,6 +589,8 @@ def quickstart(
         "next_commands": next_commands,
         "local_only_notes": _quickstart_local_notes(),
     }
+    if not dry_run:
+        payload["work_mode"] = resolve_mode(target)
     payload["issue_report"] = _quickstart_issue_report(payload)
     if json_output:
         print(json.dumps(payload, indent=2, sort_keys=True))
@@ -793,6 +796,8 @@ def _print_quickstart(payload: dict[str, Any]) -> None:
     print(f"harnesses: {','.join(payload['harnesses']) or 'none'}")
     owner_note = "" if payload.get("owner_override") else " (auto-selected; override with --owner)"
     print(f"owner: {payload['owner']}{owner_note}")
+    if "work_mode" in payload:
+        print(f"work mode: {payload['work_mode']}")
     print(f"dry_run: {payload['dry_run']}")
     for step in payload["steps"]:
         advisory = (

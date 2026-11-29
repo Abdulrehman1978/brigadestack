@@ -84,7 +84,7 @@ brigadestack work brief --target .
 
 Choose the writer harnesses you use, such as `codex,claude`. Preview first and review the generated files after applying. Quickstart installs templates, local operator configuration, MCP catalog configuration, and the work-loop configuration. It does not start services or install schedulers.
 
-Health output depends on the host. Read each warning and any `blocking_issues` before continuing. The [first 10 minutes](docs/first-10-minutes.md) explains the output and records a first check with a receipt.
+Health output depends on the host. Read each warning and any `blocking_issues` before continuing. The [first 10 minutes](docs/first-10-minutes.md) explains the output and shows how to record an optional first check.
 
 For template files alone, use `brigadestack init --target . --harnesses codex`. For an existing custom setup, read [agent-assisted setup](docs/agent-assisted-setup.md) before applying changes.
 
