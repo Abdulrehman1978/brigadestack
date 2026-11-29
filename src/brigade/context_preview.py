@@ -239,7 +239,6 @@ def _row(scope: str, path: str, info: os.stat_result, order: int, cumulative: in
         "cumulative_selected_bytes": cumulative,
         "consumed_raw_bytes": None,
         "rendered_utf8_bytes": None,
-        "truncated_prefix_bytes": None,
         "contribution": "unknown",
         "brigade_advisory_budget_bytes": bootstrap_budget(path.rsplit("/", 1)[-1]),
     }
@@ -325,7 +324,12 @@ def _project(
             evidence.sources.append({"path": row["path"], "info": info, "sha256": sha256(raw).hexdigest()})
         else:
             raw = _read(fd, name, info, remaining) if remaining else b""
-        remaining = _account_project(row, raw[:remaining], remaining, info.st_size)
+        raw_prefix = raw[:remaining]
+        remaining = _account_project(row, raw_prefix, remaining, info.st_size)
+        # Codex warns before skipping whitespace. Keep this display annotation
+        # out of the versioned handoff, where the contribution is still empty.
+        if evidence is None and row["contribution"] == "empty" and info.st_size > len(raw_prefix):
+            row.update(contribution="truncated", truncated_prefix_bytes=len(raw_prefix))
     result["totals"]["project"] = _totals(result["files"], "project")
     return selections
 
@@ -336,17 +340,13 @@ def _account_project(row: dict[str, Any], raw: bytes, remaining: int, size: int)
         row.update(consumed_raw_bytes=0, rendered_utf8_bytes=0, contribution="cap_exhausted")
         return remaining
     text = raw.decode("utf-8", errors="replace")
-    truncated = size > remaining
-    if truncated:
-        row["truncated_prefix_bytes"] = len(raw)
     if not text.strip(RUST_WHITESPACE):
-        # Codex warns before checking whitespace, then debits only loaded text.
-        row.update(consumed_raw_bytes=0, rendered_utf8_bytes=0, contribution="truncated" if truncated else "empty")
+        row.update(consumed_raw_bytes=0, rendered_utf8_bytes=0, contribution="empty")
         return remaining
     row.update(
         consumed_raw_bytes=len(raw),
         rendered_utf8_bytes=len(text.encode("utf-8")),
-        contribution="truncated" if truncated else "loaded",
+        contribution="truncated" if size > remaining else "loaded",
     )
     return remaining - len(raw)
 
@@ -392,9 +392,9 @@ def _invalidate(result: dict[str, Any], scope: str, exc: _Boundary) -> None:
                 consumed_raw_bytes=None,
                 rendered_utf8_bytes=None,
                 cumulative_selected_bytes=None,
-                truncated_prefix_bytes=None,
                 contribution="unknown",
             )
+            row.pop("truncated_prefix_bytes", None)
     result["totals"][scope] = dict.fromkeys(["selected_bytes", "consumed_raw_bytes", "rendered_utf8_bytes"])
 
 
