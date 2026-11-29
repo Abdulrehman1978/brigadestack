@@ -239,6 +239,7 @@ def _row(scope: str, path: str, info: os.stat_result, order: int, cumulative: in
         "cumulative_selected_bytes": cumulative,
         "consumed_raw_bytes": None,
         "rendered_utf8_bytes": None,
+        "truncated_prefix_bytes": None,
         "contribution": "unknown",
         "brigade_advisory_budget_bytes": bootstrap_budget(path.rsplit("/", 1)[-1]),
     }
@@ -335,13 +336,17 @@ def _account_project(row: dict[str, Any], raw: bytes, remaining: int, size: int)
         row.update(consumed_raw_bytes=0, rendered_utf8_bytes=0, contribution="cap_exhausted")
         return remaining
     text = raw.decode("utf-8", errors="replace")
+    truncated = size > remaining
+    if truncated:
+        row["truncated_prefix_bytes"] = len(raw)
     if not text.strip(RUST_WHITESPACE):
-        row.update(consumed_raw_bytes=0, rendered_utf8_bytes=0, contribution="empty")
+        # Codex warns before checking whitespace, then debits only loaded text.
+        row.update(consumed_raw_bytes=0, rendered_utf8_bytes=0, contribution="truncated" if truncated else "empty")
         return remaining
     row.update(
         consumed_raw_bytes=len(raw),
         rendered_utf8_bytes=len(text.encode("utf-8")),
-        contribution="truncated" if size > remaining else "loaded",
+        contribution="truncated" if truncated else "loaded",
     )
     return remaining - len(raw)
 
@@ -387,6 +392,7 @@ def _invalidate(result: dict[str, Any], scope: str, exc: _Boundary) -> None:
                 consumed_raw_bytes=None,
                 rendered_utf8_bytes=None,
                 cumulative_selected_bytes=None,
+                truncated_prefix_bytes=None,
                 contribution="unknown",
             )
     result["totals"][scope] = dict.fromkeys(["selected_bytes", "consumed_raw_bytes", "rendered_utf8_bytes"])

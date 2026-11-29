@@ -97,7 +97,9 @@ held-file raw size, cumulative selected bytes, consumed raw prefix bytes,
 rendered UTF-8 bytes, contribution and Brigade advisory bootstrap budget.
 For root `root` (4 bytes), child `abcdef` (6 bytes), and cap 7, selected
 cumulative sizes are 4 and 10. Consumed prefixes are 4 and 3. A whitespace-only
-prefix contributes zero and debits no project budget. A 3-byte prefix of `éé`
+prefix contributes zero and debits no project budget. When Codex truncates a
+file to a whitespace-only prefix, the preview labels it `truncated` and
+records the retained bytes in `truncated_prefix_bytes`. A 3-byte prefix of `éé`
 consumes 3 raw bytes and renders 5 bytes after replacement decoding. Separators
 and prompt wrappers are excluded from these counts. A zero cap skips project
 loading. Brigade advisory budgets are independent of Codex's consumer cap.
@@ -205,8 +207,12 @@ brigade doctor --harness codex --target /approved/project --cwd /approved/projec
 ```
 
 The `instruction-chain: codex` check appears in text and `--json` output.
-Relative `--cwd` paths use the invocation directory. `--target` bounds the
-root search, and cwd must be inside it. An explicit cwd also includes the
+Relative `--cwd` paths use the invocation directory. With `--cwd` and no
+`--target`, doctor uses the nearest enclosing checkout or Brigade workspace
+around the invocation directory. An explicit `--target` bounds the root
+search, and cwd must be inside it. Doctor refuses `..` components in `--cwd`
+because lexical normalization could hide a symlink from inspection.
+An explicit cwd also includes the
 Codex home as user scope, before project scope. Without `--cwd`, doctor
 inspects the target directory and shows the project chain only. Use `--full`
 to see successful implicit checks in text.

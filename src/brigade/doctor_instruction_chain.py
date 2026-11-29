@@ -54,6 +54,9 @@ def _file_details(rows: list[dict[str, Any]], advisory: int | None, *, include_s
             description += f", cumulative {_bytes(cumulative)}"
         if row["consumed_raw_bytes"] is not None:
             description += f", consumed {_bytes(row['consumed_raw_bytes'])}"
+        prefix_size = row.get("truncated_prefix_bytes")
+        if prefix_size is not None and row["rendered_utf8_bytes"] == 0:
+            description += f", retained whitespace prefix {_bytes(prefix_size)}"
         if advisory is not None:
             over = ", over advisory budget" if size > advisory else ""
             description += f" (Brigade advisory budget {_bytes(advisory)}{over})"
@@ -70,12 +73,20 @@ def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> C
     from . import context_preview
     from .instruction_staleness import instruction_byte_budget
 
-    cap = read_user_base_cap(include_filenames=True)
     explicit_cwd = cwd is not None
     try:
-        working = Path(os.path.abspath(cwd.expanduser())) if cwd is not None else target
+        working = Path.cwd() / cwd.expanduser() if cwd is not None else target
     except (OSError, RuntimeError, ValueError):
         return (MANUAL, _CODEX_CHAIN_NAME, "not evaluated (cwd unavailable). Installed Codex version unverified.")
+    # Preview normalizes paths lexically. A parent component could hide a
+    # symlink from its descriptor-relative checks.
+    if explicit_cwd and ".." in working.parts:
+        return (
+            MANUAL,
+            _CODEX_CHAIN_NAME,
+            "not evaluated (cwd_parent_component_not_evaluated). Pass --cwd without '..' components.",
+        )
+    cap = read_user_base_cap(include_filenames=True)
     working_label = "target"
     if explicit_cwd:
         working_label = (

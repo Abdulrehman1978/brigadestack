@@ -150,3 +150,72 @@ def test_doctor_honors_configured_project_root_marker(tmp_path, monkeypatch, cap
     assert 'project "project/AGENTS.md" 7 bytes' in row["detail"]
     assert 'project "project/leaf/AGENTS.md" 4 bytes' in row["detail"]
     assert 'project "AGENTS.md"' not in row["detail"]
+
+
+@pytest.mark.parametrize("explicit_target", [False, True])
+def test_doctor_nested_launch_respects_project_boundary(tmp_path, monkeypatch, capsys, explicit_target):
+    set_home(monkeypatch, tmp_path / "home")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    repo = tmp_path / "checkout"
+    leaf = repo / "leaf"
+    leaf.mkdir(parents=True)
+    (repo / ".git").write_bytes(b"gitdir: ../common")
+    (repo / "AGENTS.md").write_bytes(b"root")
+    (leaf / "AGENTS.md").write_bytes(b"leaf")
+    monkeypatch.chdir(leaf)
+
+    args = ["doctor", "--harness", "codex", "--cwd", ".", "--json"]
+    cli.main([*args, "--target", "."] if explicit_target else args)
+    payload = json.loads(capsys.readouterr().out)
+    row = next(row for row in payload["checks"] if row["name"] == "instruction-chain: codex")
+    if explicit_target:
+        assert payload["target"] == str(leaf)
+        assert row["status"] == "MANUAL"
+        assert "root_outside_scope_or_unknown" in row["detail"]
+    else:
+        assert payload["target"] == str(repo)
+        assert row["status"] == "OK"
+        assert 'project "AGENTS.md" 4 bytes' in row["detail"]
+        assert 'project "leaf/AGENTS.md" 4 bytes' in row["detail"]
+
+
+def test_doctor_rejects_symlink_before_cwd_parent_component(tmp_path, monkeypatch, capsys):
+    set_home(monkeypatch, tmp_path / "home")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    repo = tmp_path / "checkout"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "leaf").mkdir()
+    (repo / "leaf" / "AGENTS.md").write_bytes(b"wrong lexical chain")
+    other = tmp_path / "sibling"
+    (other / ".git").mkdir(parents=True)
+    (other / "nested").mkdir()
+    (other / "leaf").mkdir()
+    (other / "leaf" / "AGENTS.md").write_bytes(b"outside target")
+    (repo / "link").symlink_to(other / "nested", target_is_directory=True)
+    monkeypatch.chdir(repo)
+
+    cli.main(["doctor", "--harness", "codex", "--target", ".", "--cwd", "link/../leaf", "--json"])
+    rows = json.loads(capsys.readouterr().out)["checks"]
+    row = next(row for row in rows if row["name"] == "instruction-chain: codex")
+    assert row["status"] == "MANUAL"
+    assert "cwd_parent_component_not_evaluated" in row["detail"]
+    assert "leaf/AGENTS.md" not in row["detail"]
+
+
+def test_doctor_warns_on_truncated_whitespace_prefix(tmp_path, monkeypatch, capsys):
+    home = set_home(monkeypatch, tmp_path / "home")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    (home / ".codex").mkdir(parents=True)
+    (home / ".codex" / "config.toml").write_bytes(b"project_doc_max_bytes = 3\n")
+    repo = tmp_path / "checkout"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "AGENTS.md").write_bytes(b"   instructions")
+    monkeypatch.chdir(repo)
+
+    cli.main(["doctor", "--harness", "codex", "--cwd", ".", "--json"])
+    rows = json.loads(capsys.readouterr().out)["checks"]
+    row = next(row for row in rows if row["name"] == "instruction-chain: codex")
+    assert row["status"] == "WARN"
+    assert "truncated" in row["detail"]
+    assert "retained whitespace prefix 3 bytes" in row["detail"]
+    assert "consumed 0 bytes" in row["detail"]
