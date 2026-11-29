@@ -261,3 +261,25 @@ def test_active_status_work_does_not_scale_with_old_winners(tmp_path):
         baseline = _sqlite_work(conn, read_empty_page)
         seed(100, 100_000)
         assert _sqlite_work(conn, read_empty_page) <= max(4, 2 * baseline)
+
+
+def test_repair_replaces_stale_insert_trigger_and_backfills(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(fleet_hub.init_db(path)) as conn:
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 1, "original"))
+        conn.execute("DROP TRIGGER fleet_latest_status_insert")
+        conn.execute("CREATE TRIGGER fleet_latest_status_insert AFTER INSERT ON events BEGIN SELECT 1; END")
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 2, "missed"))
+    with closing(fleet_hub.init_db(path)) as conn:
+        assert conn.execute("SELECT digest FROM fleet_latest_status").fetchone() == ("missed",)
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 3, "new"))
+        _assert_projection(conn)
+
+
+def test_losing_insert_only_changes_the_event_journal(tmp_path):
+    with closing(fleet_hub.init_db(tmp_path / "hub.db")) as conn:
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 2, "winner"))
+        before = conn.total_changes
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 1, "loser"))
+        assert conn.total_changes - before == 1
+        _assert_projection(conn)

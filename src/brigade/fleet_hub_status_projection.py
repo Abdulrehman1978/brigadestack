@@ -42,10 +42,9 @@ def _rank(prefix: str) -> str:
     return f"({prefix}.sequence, {prefix}.received_at IS NOT NULL, coalesce({prefix}.received_at, ''), {prefix}.digest)"
 
 
-_UPSERT = (
+_UPSERT_WINNER = (
     "ON CONFLICT(scope_key, run_id) DO UPDATE SET node_id=excluded.node_id, "
-    "sequence=excluded.sequence, digest=excluded.digest, received_at=excluded.received_at "
-    f"WHERE {_rank('excluded')} > {_rank(TABLE)}"
+    "sequence=excluded.sequence, digest=excluded.digest, received_at=excluded.received_at"
 )
 BACKFILL_SQL = (
     f"INSERT INTO {TABLE} ({_COLUMNS}) "
@@ -53,9 +52,20 @@ BACKFILL_SQL = (
     f"ROW_NUMBER() OVER (PARTITION BY {_scope()}, run_id ORDER BY {_WINNER_ORDER}) AS rn "
     "FROM events e) WHERE rn = 1"
 )
+_NEW_KEY = f"scope_key = ({_scope('NEW.')}) AND run_id = NEW.run_id"
+_NEW_VALUES = f"{_scope('NEW.')}, NEW.node_id, NEW.run_id, NEW.sequence, NEW.digest, NEW.received_at"
 _INSERT_NEW = (
-    f"INSERT INTO {TABLE} ({_COLUMNS}) "
-    f"VALUES ({_scope('NEW.')}, NEW.node_id, NEW.run_id, NEW.sequence, NEW.digest, NEW.received_at) {_UPSERT};"
+    f"INSERT INTO {TABLE} ({_COLUMNS}) VALUES ({_NEW_VALUES}) {_UPSERT_WINNER} "
+    f"WHERE {_rank('excluded')} > {_rank(TABLE)};"
+)
+_CAN_WIN = f"NOT EXISTS (SELECT 1 FROM {TABLE} WHERE {_NEW_KEY} AND {_rank(TABLE)} >= {_rank('NEW')})"
+# A native batch gives all events the same receipt. Update only the winner
+# fields when its node and receipt still match, so SQLite leaves both receipt
+# indexes alone. New groups and winners that move use the full upsert.
+_ADVANCE_NEW = (
+    f"UPDATE {TABLE} SET sequence = NEW.sequence, digest = NEW.digest "
+    f"WHERE {_NEW_KEY} AND node_id = NEW.node_id AND received_at IS NEW.received_at; "
+    f"INSERT INTO {TABLE} ({_COLUMNS}) SELECT {_NEW_VALUES} WHERE changes() = 0 {_UPSERT_WINNER};"
 )
 # A single ordered seek replaces the winner, even when many events share
 # the same sequence and receipt and retention deletes them in winner order.
@@ -68,10 +78,17 @@ _REPLACE_OLD_WINNER = (
     f"ORDER BY {_WINNER_ORDER} LIMIT 1;"
 )
 _TRIGGERS = {
-    "insert": ("INSERT", _INSERT_NEW),
+    "insert": ("INSERT", _ADVANCE_NEW),
     "update": ("UPDATE OF node_id, run_id, sequence, digest, received_at, harness", _REPLACE_OLD_WINNER + _INSERT_NEW),
     "delete": ("DELETE", _REPLACE_OLD_WINNER),
 }
+
+
+def _trigger_ddl(name: str, event: str, sql: str) -> str:
+    when = f" WHEN {_CAN_WIN}" if name == "insert" else ""
+    return f"CREATE TRIGGER {TABLE}_{name} AFTER {event} ON events{when} BEGIN {sql} END"
+
+
 _SCHEMA_OBJECTS = (
     ("table", TABLE, TABLE_DDL),
     ("index", PAGE_INDEX, PAGE_INDEX_DDL),
@@ -86,7 +103,7 @@ _SCHEMA_OBJECTS = (
         (
             "trigger",
             f"{TABLE}_{name}",
-            f"CREATE TRIGGER IF NOT EXISTS {TABLE}_{name} AFTER {event} ON events BEGIN {sql} END",
+            _trigger_ddl(name, event, sql),
         )
         for name, (event, sql) in _TRIGGERS.items()
     ),
@@ -104,11 +121,19 @@ def ready(conn: sqlite3.Connection) -> bool:
     return bool(conn.execute(_READY_SQL).fetchone()[0] == len(_SCHEMA_OBJECTS))
 
 
-def missing_schema(existing: set[tuple[str, str]]) -> list[str]:
-    absent = [(kind, ddl) for kind, name, ddl in _SCHEMA_OBJECTS if (kind, name) not in existing]
+def missing_schema(existing: dict[tuple[str, str], str | None]) -> list[str]:
+    absent = []
+    replace = []
+    for kind, name, ddl in _SCHEMA_OBJECTS:
+        key = (kind, name)
+        if key not in existing:
+            absent.append((kind, ddl))
+        elif kind == "trigger" and existing[key] != ddl:
+            replace.append(f"DROP TRIGGER {name}")
+            absent.append((kind, ddl))
     if not absent:
         return []
-    repair = [ddl for _, ddl in absent]
+    repair = replace + [ddl for _, ddl in absent]
     # A missing trigger means writes could have been missed. Rebuild from the
     # journal, including removing rows for events deleted in the meantime.
     if any(kind != "index" for kind, _ in absent):
@@ -117,6 +142,6 @@ def missing_schema(existing: set[tuple[str, str]]) -> list[str]:
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    existing = {(kind, name) for kind, name in conn.execute("SELECT type, name FROM sqlite_master")}
+    existing = {(kind, name): sql for kind, name, sql in conn.execute("SELECT type, name, sql FROM sqlite_schema")}
     for sql in missing_schema(existing):
         conn.execute(sql)

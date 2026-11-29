@@ -27,7 +27,7 @@ def missing_additive_schema(
 
     # A current-version hub may predate an additive table. Create tables first,
     # then the ALTERs that need their table, then indexes that need their columns.
-    existing = {(kind, name) for kind, name in conn.execute("SELECT type, name FROM sqlite_master")}
+    existing = {(kind, name): sql for kind, name, sql in conn.execute("SELECT type, name, sql FROM sqlite_schema")}
     schema_objects = (
         *fleet_hub_events.SCHEMA_OBJECTS,
         *fleet_ci_schema.LOCAL_GATE_SCHEMA_OBJECTS,
