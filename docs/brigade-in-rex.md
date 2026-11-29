@@ -6,8 +6,9 @@ handoffs from one session to the next.
 
 ## Use a personal Rex server
 
-Start with Rex, Codex CLI, and Brigade installed on the Linux server. In a
-terminal on your personal Rex server, run these checks:
+Start with Rex, Codex CLI, and Brigade installed on the Linux server. Run
+the personal server under the OS account that owns your Codex login and
+Brigade configuration. In a Rex terminal, run these checks:
 
 ```bash
 id -un
@@ -46,12 +47,27 @@ cd "$scratch"
 ```
 
 1. Start a new interactive `codex` session inside Rex. Give it a distinctive
-   checkpoint phrase. Ask it to run `brigade handoff draft --target . --inbox
-   codex --type setup` for a `create-card` draft titled `Rex checkpoint` with
-   target `rex-checkpoint.md`. Put the phrase in the handoff summary and in
-   the proposed card's summary and body. The proposed card needs YAML
-   frontmatter with a title, category, and tags. Record the draft path the
-   command prints, then exit Codex.
+   phrase and ask it to run this command with that phrase substituted for
+   the example. Record the draft path the command prints, then exit Codex.
+
+   ```bash
+   phrase='A compass points to the paper moon'
+   brigade handoff draft --target . --inbox codex --type setup \
+     --title 'Rex checkpoint' --id rex-checkpoint --action create-card \
+     --target-card rex-checkpoint.md --summary "$phrase" --fact "$phrase" \
+     --content "$(cat <<EOF
+   ---
+   title: Rex checkpoint
+   category: setup
+   tags: [rex, smoke-test]
+   summary: $phrase
+   ---
+
+   $phrase
+   EOF
+   )"
+   ```
+
 2. In the scratch workspace, review the draft's content. Replace
    `<draft-path>` below with the path reported by the writer. Apply only
    after the dry run shows one promotion and zero inboxed or failed drafts.
@@ -61,6 +77,9 @@ cd "$scratch"
    brigade ingest --target . --dry-run --promote-cards --no-tend
    brigade ingest --target . --promote-cards --no-tend
    ```
+
+   Confirm the apply reports one promotion and zero inboxed or failed drafts
+   before starting the reader.
 
 3. Open another Rex terminal in the same scratch workspace and start a
    fresh interactive `codex` session. Ask it to run the following command
