@@ -245,7 +245,6 @@ def test_publish_acceptance_covers_native_arm64_and_rosetta_without_self_hosted_
     assert "softwareupdate --install-rosetta --agree-to-license" in rosetta
     assert "self-hosted" not in section
     script = (ROOT / "scripts/windows-native-acceptance.ps1").read_text()
-    assert "pypi.org/pypi/brigadestack/json" in script
     assert "Get-BrigadeCliVersion" in script
     assert r"if ($line -match '^brigade\s+(.+)$')" in script
     assert "Assert-BrigadeVersionMatches" in script
@@ -261,6 +260,10 @@ def test_publish_acceptance_covers_native_arm64_and_rosetta_without_self_hosted_
     pypi_function = script[
         script.index("function Install-BrigadeFromPyPI") : script.index("function Set-AcceptancePath")
     ]
+    assert 'Invoke-RestMethod -Uri "https://pypi.org/simple/brigadestack/"' in pypi_function
+    assert 'Accept = "application/vnd.pypi.simple.v1+json"' in pypi_function
+    assert '"Cache-Control" = "no-cache"' in pypi_function
+    assert 'install "brigadestack==$Version" "--pip-args=--no-cache-dir"' in pypi_function
     assert "Assert-BrigadeVersionMatches" not in pypi_function
     main = script[script.index("$acceptRoot = $null") :]
     assert main.index("Set-AcceptancePath") < main.index("Install-BrigadeFromPyPI")

@@ -776,13 +776,20 @@ function Install-BrigadeFromPyPI {
 
     $maxAttempts = 36
     $installed = $false
+    $failedInstalls = 0
+    $headers = @{
+        Accept = "application/vnd.pypi.simple.v1+json"
+        "Cache-Control" = "no-cache"
+    }
     for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
         $releaseReady = $false
         try {
-            $response = Invoke-RestMethod -Uri "https://pypi.org/pypi/brigadestack/json" -Method Get -UseBasicParsing
-            $releaseNames = @($response.releases.PSObject.Properties.Name)
-            if ($releaseNames -contains $Version) {
-                $releaseReady = $true
+            $response = Invoke-RestMethod -Uri "https://pypi.org/simple/brigadestack/" -Method Get -Headers $headers -UseBasicParsing
+            foreach ($file in $response.files) {
+                if ($file.filename -like "*-${Version}-*" -or $file.filename -like "*-$Version.tar.gz") {
+                    $releaseReady = $true
+                    break
+                }
             }
         }
         catch {
@@ -791,10 +798,26 @@ function Install-BrigadeFromPyPI {
 
         if ($releaseReady) {
             Remove-BrigadePipxInstall -BootstrapPython $BootstrapPython
-            Invoke-Pipx -BootstrapPython $BootstrapPython install "brigadestack==$Version"
+            Invoke-Pipx -BootstrapPython $BootstrapPython install "brigadestack==$Version" "--pip-args=--no-cache-dir"
             if ($LASTEXITCODE -eq 0) {
                 $installed = $true
                 break
+            }
+            $failedInstalls++
+            if ($failedInstalls -eq 20) {
+                $logDir = Invoke-Pipx -BootstrapPython $BootstrapPython environment --value PIPX_LOG_DIR
+                $lastErrorLog = $null
+                if ($logDir) {
+                    $lastErrorLog = Get-ChildItem -LiteralPath $logDir -Filter "cmd_*_pip_errors.log" -File -ErrorAction SilentlyContinue |
+                        Sort-Object LastWriteTimeUtc -Descending |
+                        Select-Object -First 1
+                }
+                if ($lastErrorLog) {
+                    Write-Host "pipx install failed 20 times. Last pip error log: $($lastErrorLog.FullName)"
+                }
+                else {
+                    Write-Host "pipx install failed 20 times. No pip error log found in '$logDir'."
+                }
             }
             Remove-BrigadePipxInstall -BootstrapPython $BootstrapPython
         }
