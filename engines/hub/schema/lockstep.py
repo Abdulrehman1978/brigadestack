@@ -312,6 +312,21 @@ def databases(directory: Path):
         assert conn.execute("PRAGMA user_version").fetchone() == (51,)
         assert conn.execute("SELECT * FROM ci_local_gates").fetchall() == []
         yield "ci-after-local-gates", conn
+    # Existing v51 hubs are also readable by Rust before Python adds the
+    # latest-status projection and its maintenance trigger.
+    status_before_path = directory / "status-before-projection.db"
+    with closing(fleet_hub.init_db(status_before_path)) as conn:
+        for write in ("insert", "update", "delete"):
+            conn.execute(f"DROP TRIGGER fleet_latest_status_{write}")
+        conn.execute("DROP TABLE fleet_latest_status")
+        conn.commit()
+        yield "status-before-projection", conn
+    status_after_path = directory / "status-after-projection.db"
+    with closing(sqlite3.connect(status_before_path)) as before, closing(sqlite3.connect(status_after_path)) as after:
+        before.backup(after)
+    with closing(fleet_hub.init_db(status_after_path)) as conn:
+        assert conn.execute("SELECT * FROM fleet_latest_status").fetchall() == []
+        yield "status-after-projection", conn
     # Existing regression builders remove additive columns from a current DB.
     # Replay their complete old-table shapes, rather than accepting column-wise unions.
     drops = {
@@ -375,7 +390,15 @@ def generate(directory: Path) -> dict:
     lazy = snapshots["lazy"]
     required = dict(fresh)
     required["tables"] = {
-        name: table for name, table in fresh["tables"].items() if name in snapshots["ci-before-local-gates"]["tables"]
+        name: table
+        for name, table in fresh["tables"].items()
+        if name in snapshots["ci-before-local-gates"]["tables"]
+        and name in snapshots["status-before-projection"]["tables"]
+    }
+    required["triggers"] = {
+        name: trigger
+        for name, trigger in fresh["triggers"].items()
+        if name in snapshots["status-before-projection"]["triggers"]
     }
     required["optional"] = {
         kind: {name: value for name, value in lazy[kind].items() if name not in required[kind]}

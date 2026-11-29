@@ -588,7 +588,7 @@ def _apply_schema(
     prune_messages: bool = True,
 ) -> None:
     """Create or upgrade every hub table. Caller holds BEGIN IMMEDIATE."""
-    from . import fleet_hub_claims
+    from . import fleet_hub_claims, fleet_hub_status_projection
 
     conn.execute(_SCHEMA)
     for column in _EVENTS_ADDITIVE_COLUMNS:
@@ -720,6 +720,7 @@ def _apply_schema(
     fleet_hub_message_keys.ensure_schema(conn)
     fleet_hub_identity.ensure_schema(conn)
     fleet_hub_findings.ensure_schema(conn)
+    fleet_hub_status_projection.ensure_schema(conn)
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
@@ -804,7 +805,7 @@ def _refuse_newer_schema(conn: sqlite3.Connection, db_path: Path) -> None:
         )
 
 
-def open_db(db_path: Path) -> sqlite3.Connection:
+def open_db(db_path: Path, *, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     """Open a read/write connection to an **existing** hub database without
     touching its schema or persistence mode.
 
@@ -820,10 +821,9 @@ def open_db(db_path: Path) -> sqlite3.Connection:
     before raising rather than leaking it.
     """
     db_path = Path(db_path).expanduser().resolve()
-    conn = sqlite3.connect(f"{db_path.as_uri()}?mode=rw", timeout=10, uri=True)
+    conn = sqlite3.connect(f"{db_path.as_uri()}?mode=rw", timeout=busy_timeout_ms / 1000, uri=True)
     try:
         configure_connection(conn)
-        conn.execute("PRAGMA busy_timeout=5000")
         _refuse_newer_schema(conn, db_path)
     except BaseException:
         conn.close()

@@ -23,6 +23,14 @@ fn python_lockstep_and_both_sqlite_builds() {
     let lazy = Connection::open(dir.join("lazy.db")).unwrap();
     let required: serde_json::Value = serde_json::from_str(schema::REQUIRED).unwrap();
     let legacy = Connection::open(dir.join("ci-before-local-gates.db")).unwrap();
+    for event in ["insert", "update", "delete"] {
+        legacy
+            .execute_batch(&format!("DROP TRIGGER fleet_latest_status_{event}"))
+            .unwrap();
+    }
+    legacy
+        .execute_batch("DROP TABLE fleet_latest_status")
+        .unwrap();
     for table in required["optional"]["tables"].as_object().unwrap().keys() {
         legacy.execute_batch("BEGIN").unwrap();
         let mut statements = lazy.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('table','index') AND sql IS NOT NULL ORDER BY type DESC").unwrap();

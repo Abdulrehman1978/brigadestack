@@ -296,7 +296,7 @@ def make_handler(
         deck=frozen_deck,
         storage_policy=storage_policy,
         policy_inventory=policy_inventory,
-        open_db=lambda path: open_db(path),
+        open_db=lambda path, **kwargs: open_db(path, **kwargs),
     )
     routes = fleet_hub_routes.RouteTable()
     for module in _route_modules():
