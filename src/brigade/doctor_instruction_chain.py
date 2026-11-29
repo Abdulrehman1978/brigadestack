@@ -10,9 +10,9 @@ from typing import Any
 
 from . import extras
 from .codex_user_config import read_user_base_cap
-from .doctor import MANUAL, OK, WARN, CheckResult
+from .station import CheckResult, DoctorContext
 
-_CODEX_CHAIN_NAME = "instruction-chain: codex"
+CHECK_NAME = "instruction-chain: codex"
 _CODEX_CHAIN_VERSION = "0.160.0"
 # Preview limitations present on every result; only the rest explain an outcome.
 _CODEX_CHAIN_BASELINE_LIMITATIONS = frozenset(
@@ -25,6 +25,33 @@ _CODEX_CHAIN_BASELINE_LIMITATIONS = frozenset(
         "global_not_requested",
     }
 )
+
+
+def station_checks(ctx: DoctorContext) -> list[CheckResult]:
+    """Inspect the chain when Codex is selected for this doctor run."""
+    if "codex" in ctx.harnesses:
+        return [check_codex_instruction_chain(ctx.target, cwd=ctx.cwd)]
+    return []
+
+
+def print_condensed_footer(
+    visible: int, total: int, target: Path | None, cwd: Path | None, harness: str, operator: bool
+) -> None:
+    """Show a full-report hint with the same instruction scope when checks are hidden."""
+    if visible == total:
+        return
+    kind = "checks" if cwd is not None else "actionable checks"
+    argv = ["brigade", "doctor", "--full"]
+    if cwd is not None:
+        argv.extend(["--harness", harness, "--target", str(target or Path(".")), f"--cwd={cwd}"])
+        if operator:
+            argv.append("--operator")
+    hint = (
+        f"run `{shlex.join(argv)}`"
+        if all(arg.isprintable() and "`" not in arg for arg in argv)
+        else "rerun with --full"
+    )
+    print(f"\nshowing {visible} {kind}; {hint} to show all checks")
 
 
 def _bytes(value: int) -> str:
@@ -71,19 +98,20 @@ def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> C
     session consumption. The preview itself remains caller-supplied only.
     """
     from . import context_preview
+    from .doctor import MANUAL, OK, WARN
     from .instruction_staleness import instruction_byte_budget
 
     explicit_cwd = cwd is not None
     try:
         working = Path.cwd() / cwd.expanduser() if cwd is not None else target
     except (OSError, RuntimeError, ValueError):
-        return (MANUAL, _CODEX_CHAIN_NAME, "not evaluated (cwd unavailable). Installed Codex version unverified.")
+        return (MANUAL, CHECK_NAME, "not evaluated (cwd unavailable). Installed Codex version unverified.")
     # Preview normalizes paths lexically. A parent component could hide a
     # symlink from its descriptor-relative checks.
     if explicit_cwd and ".." in working.parts:
         return (
             MANUAL,
-            _CODEX_CHAIN_NAME,
+            CHECK_NAME,
             "not evaluated (cwd_parent_component_not_evaluated). Pass --cwd without '..' components.",
         )
     cap = read_user_base_cap(include_filenames=True)
@@ -116,7 +144,7 @@ def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> C
     if over_ceiling:
         return (
             MANUAL,
-            _CODEX_CHAIN_NAME,
+            CHECK_NAME,
             f"not evaluated (project_resource_limit_not_evaluated); {assumptions}; "
             f"above the Brigade resource ceiling of {_bytes(context_preview.RESOURCE_MAX_BYTES)} "
             f"for instruction inspection. In {cap.config_label}, lower project_doc_max_bytes to "
@@ -159,11 +187,11 @@ def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> C
             "to brigade context preview"
         )
     if cap.value is None:
-        return (MANUAL, _CODEX_CHAIN_NAME, f"not evaluated ({cap.reason}); {assumptions}; {remedy}")
+        return (MANUAL, CHECK_NAME, f"not evaluated ({cap.reason}); {assumptions}; {remedy}")
     if cap.value == 0 and not explicit_cwd:
         return (
             WARN,
-            _CODEX_CHAIN_NAME,
+            CHECK_NAME,
             f"project instruction loading disabled under this cap; instruction files were not inspected; "
             f"{assumptions}; {remedy}",
         )
@@ -183,18 +211,18 @@ def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> C
             global_max_bytes=context_preview.RESOURCE_MAX_BYTES if codex_home is not None else None,
         )
     except Exception as exc:  # noqa: BLE001 - doctor must stay advisory
-        return (MANUAL, _CODEX_CHAIN_NAME, f"not evaluated ({type(exc).__name__}); {assumptions}; {remedy}")
+        return (MANUAL, CHECK_NAME, f"not evaluated ({type(exc).__name__}); {assumptions}; {remedy}")
     reasons = [item for item in result["limitations"] if item not in _CODEX_CHAIN_BASELINE_LIMITATIONS]
     reason_text = ", ".join(reasons) or result["status"]
     if "posix_nofollow_required" in reasons:
         return (
             MANUAL,
-            _CODEX_CHAIN_NAME,
+            CHECK_NAME,
             f"not evaluated (reasons: {reason_text}); {assumptions}; "
             "preview is unsupported on this platform (requires POSIX nofollow capabilities)",
         )
     if result["status"] == "not_evaluated":
-        return (MANUAL, _CODEX_CHAIN_NAME, f"not evaluated (reasons: {reason_text}); {assumptions}; {remedy}")
+        return (MANUAL, CHECK_NAME, f"not evaluated (reasons: {reason_text}); {assumptions}; {remedy}")
 
     parts = [assumptions]
     try:
@@ -234,7 +262,7 @@ def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> C
     parts.append("consumer cap is separate from Brigade advisory budgets")
     truncated = any(row["contribution"] in {"truncated", "cap_exhausted"} for row in rows)
     if result["status"] != "complete" or result["matches_codex"] is not True:
-        return (MANUAL, _CODEX_CHAIN_NAME, "; ".join([*parts, remedy]))
+        return (MANUAL, CHECK_NAME, "; ".join([*parts, remedy]))
     if truncated:
         parts.append(
             "reduce startup instructions or increase project_doc_max_bytes if the full chain is necessary; "
@@ -242,4 +270,4 @@ def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> C
         )
         parts.append(remedy)
     status = WARN if truncated or cap.value == 0 else MANUAL if advisory is None else OK
-    return (status, _CODEX_CHAIN_NAME, "; ".join(parts))
+    return (status, CHECK_NAME, "; ".join(parts))

@@ -18,6 +18,7 @@ from .budgets import (
     MEMORY_CARE_SCAN_STALE_DAYS,
 )
 from . import config, engine_paths, localio, memory_read_recorder_doctor, publish_doctor
+from . import doctor_instruction_chain as codex_chain
 from .selection import WRITER_INBOXES
 from .station import DoctorContext
 
@@ -108,11 +109,7 @@ def core_station_checks(ctx: DoctorContext) -> List[CheckResult]:
         checks.extend(_operator_check(status, name, detail) for status, name, detail in _check_openclaw())
     if "hermes" in ctx.harnesses:
         checks.extend(_check_hermes(ctx.target))
-    if "codex" in ctx.harnesses:
-        from .doctor_instruction_chain import check_codex_instruction_chain
-
-        checks.append(check_codex_instruction_chain(ctx.target, cwd=ctx.cwd))
-    # After the Codex chain estimate, so the chain reads the user config first.
+    checks.extend(codex_chain.station_checks(ctx))
     from .doctor_instruction_budget import check_instruction_budgets
 
     checks.extend(check_instruction_budgets(ctx.target))
@@ -1905,11 +1902,10 @@ def _report(
     visible_checks = [
         check
         for check in scoped_checks
-        if full or check[0] in ACTIONABLE_STATUSES or (cwd is not None and check[1] == "instruction-chain: codex")
+        if full or check[0] in ACTIONABLE_STATUSES or (cwd is not None and check[1] == codex_chain.CHECK_NAME)
     ]
     target_checks = [check for check in visible_checks if _check_scope(check) == SCOPE_TARGET]
     operator_checks = [check for check in visible_checks if _check_scope(check) == SCOPE_OPERATOR]
-    hidden_detail = len(visible_checks) < len(scoped_checks)
 
     def _emit(items: List[ScopedCheckResult]) -> None:
         for status, name, detail, scope in items:
@@ -1930,30 +1926,14 @@ def _report(
         return emitted
 
     print()
-    if visible_checks:
-        if not _emit_grouped(target_checks):
-            print("  no failures, warnings, or manual actions")
-    else:
+    if not _emit_grouped(target_checks):
         print("  no failures, warnings, or manual actions")
     if operator and operator_checks:
         print()
         print(_OPERATOR_SECTION_HEADER)
         _emit_grouped(operator_checks)
 
-    if hidden_detail:
-        print()
-        kind = "checks" if cwd is not None else "actionable checks"
-        argv = ["brigade", "doctor", "--full"]
-        if cwd is not None:
-            argv.extend(["--harness", harness, "--target", str(target or Path(".")), f"--cwd={cwd}"])
-            if operator:
-                argv.append("--operator")
-        hint = (
-            f"run `{shlex.join(argv)}`"
-            if all(arg.isprintable() and "`" not in arg for arg in argv)
-            else "rerun with --full"
-        )
-        print(f"showing {len(visible_checks)} {kind}; {hint} to show all checks")
+    codex_chain.print_condensed_footer(len(visible_checks), len(scoped_checks), target, cwd, harness, operator)
 
     print()
     print(f"summary: {len(scoped_checks)} checks, {counts[FAIL]} failed, {counts[MANUAL]} manual")
