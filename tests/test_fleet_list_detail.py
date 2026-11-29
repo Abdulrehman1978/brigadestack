@@ -318,10 +318,11 @@ def test_approved_models_display_preserves_dispatch_projection(
         "Writing",
     ]
     assert [markup.text[i] for i in models] == [
-        "GPT 6.2 Sol (medium), GPT 6 Luna, DeepSeek V4.1 Flash (opencode Go), Claude Sonnet 5.5 (Claude builds)",
-        "DeepSeek V4.1 Flash (opencode Go) and Gemini 4 Hydrogen (first pass), Claude Opus 5.5 (final)",
+        "GPT 6.2 Sol (medium), GPT 6 Luna, Claude Sonnet 5.5 (Claude builds), free opencode routes for small public tasks",
+        "Public repos: DeepSeek V4.1 Flash free, then HY4 Flash free. Private repos: GPT 6 Luna for both passes. "
+        "Claude Opus 5.5 (final)",
         "Claude Opus 5.5",
-        "DeepSeek V4.1 Flash (opencode Go) first",
+        "DeepSeek V4.1 Flash free on public repos, GPT 6 Luna on private repos",
         "GPT Daybreak Blue",
         "GPT 6.2 Astra and Claude Fable 5.2, low or medium effort, sign-off required",
         "Gemini 4 Neon (via agy)",
@@ -329,5 +330,5 @@ def test_approved_models_display_preserves_dispatch_projection(
     codes = markup.descendants(section, "code")
     rendered_ids = [markup.text[i] for i in codes]
     assert rendered_ids == [ids for _, _, ids in fleet_live_routing._APPROVED_MODELS]
-    assert rendered_ids[0] == "gpt-6.2-sol, gpt-6-luna, opencode-go/deepseek-v4.1-flash, claude-sonnet-5-5"
+    assert rendered_ids[0] == "gpt-6.2-sol, gpt-6-luna, claude-sonnet-5-5, opencode/deepseek-v4.1-flash-free"
     assert not markup.descendants(section, "a")

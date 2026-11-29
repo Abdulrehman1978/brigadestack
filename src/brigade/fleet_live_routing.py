@@ -42,16 +42,21 @@ CSS = """
 _APPROVED_MODELS = (
     (
         "Worker",
-        "GPT 6.2 Sol (medium), GPT 6 Luna, DeepSeek V4.1 Flash (opencode Go), Claude Sonnet 5.5 (Claude builds)",
-        "gpt-6.2-sol, gpt-6-luna, opencode-go/deepseek-v4.1-flash, claude-sonnet-5-5",
+        "GPT 6.2 Sol (medium), GPT 6 Luna, Claude Sonnet 5.5 (Claude builds), free opencode routes for small public tasks",
+        "gpt-6.2-sol, gpt-6-luna, claude-sonnet-5-5, opencode/deepseek-v4.1-flash-free",
     ),
     (
         "Reviewer",
-        "DeepSeek V4.1 Flash (opencode Go) and Gemini 4 Hydrogen (first pass), Claude Opus 5.5 (final)",
-        "opencode-go/deepseek-v4.1-flash, gemini-4-hydrogen-high, claude-opus-5-5",
+        "Public repos: DeepSeek V4.1 Flash free, then HY4 Flash free. Private repos: GPT 6 Luna for both passes. "
+        "Claude Opus 5.5 (final)",
+        "opencode/deepseek-v4.1-flash-free, opencode-go/hy4-flash-free, gpt-6-luna, claude-opus-5-5",
     ),
     ("Orchestrator", "Claude Opus 5.5", "claude-opus-5-5"),
-    ("Researcher and Scout", "DeepSeek V4.1 Flash (opencode Go) first", "opencode-go/deepseek-v4.1-flash"),
+    (
+        "Researcher and Scout",
+        "DeepSeek V4.1 Flash free on public repos, GPT 6 Luna on private repos",
+        "opencode/deepseek-v4.1-flash-free, gpt-6-luna",
+    ),
     ("Security reviewer", "GPT Daybreak Blue", "gpt-daybreak-blue-latest"),
     (
         "Second opinion",
