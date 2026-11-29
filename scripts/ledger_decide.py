@@ -25,7 +25,9 @@ from brigade.outcome_ledger_git import GitError, Repo, is_sha  # noqa: E402
 PLAN_FILE = "plan.json"
 CANDIDATE_TITLE = "chore(outcome): update the CI outcome ledger"
 AUTO_MERGE_WAIT = 10
-AUTO_MERGE_HEAD_REJECTION = "expected head oid does not match the current head oid (enablePullRequestAutoMerge)"
+AUTO_MERGE_HEAD_REJECTION = (
+    "GraphQL: expected head oid does not match the current head oid (enablePullRequestAutoMerge)"
+)
 BRANCH_CONFIG = (
     "-c",
     "user.name=brigadestack-ledger-writer[bot]",
@@ -38,6 +40,10 @@ BRANCH_CONFIG = (
 
 class PublicationError(Exception):
     """The scheduled proposal could not safely be published."""
+
+
+class AutoMergeHeadMismatch(PublicationError):
+    """GitHub rejected auto-merge solely because the pinned head did not match."""
 
 
 class RetryPublication(PublicationError):
@@ -104,8 +110,19 @@ def command(
         args, cwd=cwd, env=env, input=data, capture_output=True, timeout=timeout, check=False
     )
     if result.returncode:
-        error = result.stderr.decode("utf-8", "replace").strip()[-1200:]
-        raise PublicationError(f"{args[0]} {args[1]} failed ({result.returncode}): {error}")
+        error = result.stderr.decode("utf-8", "replace").strip()
+        message = f"{args[0]} {args[1]} failed ({result.returncode}): {error[-1200:]}"
+        # Classify the full output before truncating it for display.
+        if (
+            args[:3] == ("gh", "pr", "merge")
+            and "--auto" in args
+            and "--match-head-commit" in args
+            and result.returncode == 1
+            and not result.stdout.strip()
+            and error == AUTO_MERGE_HEAD_REJECTION
+        ):
+            raise AutoMergeHeadMismatch(message)
+        raise PublicationError(message)
     return result.stdout
 
 
@@ -373,9 +390,7 @@ class Publisher:
                     self._gh(
                         "pr", "merge", *args, "--auto", "--squash", "--match-head-commit", commit, timeout=remaining
                     )
-                except PublicationError as exc:
-                    if AUTO_MERGE_HEAD_REJECTION not in str(exc):
-                        raise
+                except AutoMergeHeadMismatch:
                     deferred = f"auto-merge for pull request #{number} kept rejecting the pushed head {commit}"
                 else:
                     self._check_auto_merge_enabler(number)

@@ -287,6 +287,8 @@ def test_queued_automatic_pull_has_no_side_effects(seeded, writer_script, monkey
         pytest.param(True, ["head", "reject", "stale", "head", "enable", "verify"], None, id="enable-retry"),
         pytest.param(True, ["head", "reject"] * 10, "kept rejecting the pushed head", id="enable-retry-exhausted"),
         pytest.param(True, ["head", "enable-error"], "merge permission denied", id="other-enable-error"),
+        pytest.param(True, ["head", "compound-error"], "merge permission denied", id="compound-mismatch-error"),
+        pytest.param(True, ["head", "embedded-error"], "unexpected server response", id="embedded-mismatch-error"),
         pytest.param(True, ["head", "enable", "verify-other"], None, id="unexpected-enabler"),
         pytest.param(True, ["head", "enable", "verify-app"], None, id="app-enabler"),
         pytest.param(True, ["head", "enable", "verify-error"], None, id="enabler-read-fails"),
@@ -310,6 +312,14 @@ def test_automatic_pull_pushes_dispatches_and_enables_auto_merge(
     monkeypatch.setattr(publisher, "_open", lambda *args: calls.append(("open", args[0])) or {"number": 6})
     monkeypatch.setattr(writer_script, "actions_command", lambda _, *args: calls.append(args))
 
+    mismatch = "expected head oid does not match the current head oid (enablePullRequestAutoMerge)"
+    merge_errors = {
+        "reject": f"GraphQL: {mismatch}",
+        "enable-error": "GraphQL: merge permission denied",
+        "compound-error": f"GraphQL: {mismatch}, merge permission denied (enablePullRequestAutoMerge)",
+        "embedded-error": f"GraphQL: unexpected server response containing {mismatch}",
+    }
+
     def gh(*args, **kwargs):
         step = next(pending, None)
         calls.append(step)
@@ -324,15 +334,14 @@ def test_automatic_pull_pushes_dispatches_and_enables_auto_merge(
             if step == "disable-error":
                 raise writer_script.PublicationError("disable permission denied")
             return b""
-        if step in {"enable", "reject", "enable-error"}:
+        if step == "enable" or step in merge_errors:
             assert args == ("pr", "merge", *pr, "--auto", "--squash", "--match-head-commit", seeded.c0)
             assert kwargs["timeout"] == 10 - sum(delays)
-            if step == "reject":
-                raise writer_script.PublicationError(
-                    "gh pr failed (1): expected head oid does not match the current head oid (enablePullRequestAutoMerge)"
-                )
-            if step == "enable-error":
-                raise writer_script.PublicationError("merge permission denied")
+            if step in merge_errors:
+                result = SimpleNamespace(returncode=1, stdout=b"", stderr=(merge_errors[step] + "\n").encode())
+                with monkeypatch.context() as patch:
+                    patch.setattr(writer_script.subprocess, "run", lambda *_args, **_kwargs: result)
+                    return writer_script.command("gh", *args, cwd=seeded.repo.path, **kwargs)
             return b""
         assert step in {"verify", "verify-other", "verify-app", "verify-error"} and args == (
             "pr",

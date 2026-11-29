@@ -1,1 +1,1 @@
-- Scheduled ledger updates wait for the pushed pull request head, replace existing auto-merge requests with a fresh pinned enable, and retry transient head-mismatch rejections. The workflow warns if GitHub reports an unexpected enabler.
+- Scheduled ledger updates wait for the pushed pull request head, replace existing auto-merge requests with a fresh pinned enable, and retry when GitHub reports a head mismatch as the sole error. The workflow warns if GitHub reports an unexpected enabler.
