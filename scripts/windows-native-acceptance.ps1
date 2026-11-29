@@ -798,27 +798,19 @@ function Install-BrigadeFromPyPI {
 
         if ($releaseReady) {
             Remove-BrigadePipxInstall -BootstrapPython $BootstrapPython
-            Invoke-Pipx -BootstrapPython $BootstrapPython install "brigadestack==$Version" "--pip-args=--no-cache-dir"
-            if ($LASTEXITCODE -eq 0) {
+            $pipxExitCode = & {
+                # Windows PowerShell can promote native stderr to a terminating error.
+                $ErrorActionPreference = "Continue"
+                Invoke-Pipx -BootstrapPython $BootstrapPython install "brigadestack==$Version" "--pip-args=--no-cache-dir --index-url https://pypi.org/simple" *> $null
+                $LASTEXITCODE
+            }
+            if ($pipxExitCode -eq 0) {
                 $installed = $true
                 break
             }
             $failedInstalls++
             if ($failedInstalls -eq 20) {
-                $logDir = Invoke-Pipx -BootstrapPython $BootstrapPython environment --value PIPX_LOG_DIR
-                $lastErrorLog = $null
-                if ($logDir) {
-                    $lastErrorLog = Get-ChildItem -LiteralPath $logDir -Filter "cmd_*_pip_errors.log" -File -ErrorAction SilentlyContinue |
-                        Sort-Object LastWriteTimeUtc -Descending |
-                        Select-Object -First 1
-                }
-                if ($lastErrorLog) {
-                    Write-Host "pipx install failed 20 times. Last pip error log: $($lastErrorLog.FullName)"
-                    Write-Host (Get-BoundedStderr -Path $lastErrorLog.FullName)
-                }
-                else {
-                    Write-Host "pipx install failed 20 times. No pip error log found in '$logDir'."
-                }
+                Write-Host "pipx install failed 20 times"
             }
             Remove-BrigadePipxInstall -BootstrapPython $BootstrapPython
         }

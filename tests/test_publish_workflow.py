@@ -268,7 +268,13 @@ def test_publish_acceptance_covers_native_arm64_and_rosetta_without_self_hosted_
     ) in pypi_function
     assert 'Accept = "application/vnd.pypi.simple.v1+json"' in pypi_function
     assert '"Cache-Control" = "no-cache"' in pypi_function
-    assert 'install "brigadestack==$Version" "--pip-args=--no-cache-dir"' in pypi_function
+    assert (
+        'install "brigadestack==$Version" "--pip-args=--no-cache-dir --index-url https://pypi.org/simple" *> $null'
+    ) in pypi_function
+    assert 'Write-Host "pipx install failed 20 times"' in pypi_function
+    assert "PIPX_LOG_DIR" not in pypi_function
+    assert "pip_errors.log" not in pypi_function
+    assert "Get-BoundedStderr" not in pypi_function
     assert "Assert-BrigadeVersionMatches" not in pypi_function
     main = script[script.index("$acceptRoot = $null") :]
     assert main.index("Set-AcceptancePath") < main.index("Install-BrigadeFromPyPI")
