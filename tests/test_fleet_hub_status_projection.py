@@ -139,11 +139,125 @@ def test_repair_rebuilds_a_projection_after_a_missing_trigger(tmp_path):
         _assert_projection(conn)
 
 
-def test_board_window_is_applied_after_ranking(tmp_path):
+@pytest.mark.parametrize("projected", [False, True])
+def test_board_window_is_applied_after_ranking(tmp_path, projected):
     with closing(fleet_hub.init_db(tmp_path / "hub.db")) as conn:
         conn.executemany(
             "INSERT INTO events (node_id, run_id, sequence, digest, state, ts, received_at) "
             "VALUES ('node-a', 'run-a', ?, ?, 'run.started', ?, ?)",
             [(2, "winner", "2026-01-01", "2026-01-01"), (1, "late", "2026-01-01", "2026-01-03")],
         )
-        assert conn.execute(fleet_hub_status.board_latest_sql(windowed=True), ("2026-01-02", 10, 0)).fetchall() == []
+        sql = fleet_hub_status.board_latest_sql(windowed=True, projected=projected)
+        assert conn.execute(sql, ("2026-01-02", 10, 0)).fetchall() == []
+        if projected:
+            plan = conn.execute("EXPLAIN QUERY PLAN " + sql, ("2026-01-02", 10, 0)).fetchall()
+            assert any("SEARCH fleet_latest_status USING INDEX fleet_latest_status_received" in row[3] for row in plan)
+
+
+def test_rust_first_upgrade_and_rollback_preserve_the_previous_contract(tmp_path):
+    import hashlib
+    import json
+    import runpy
+    from pathlib import Path
+
+    schema = Path(__file__).resolve().parents[1] / "engines/hub/schema"
+    lockstep = runpy.run_path(str(schema / "lockstep.py"))
+    drop = (schema / "drop-status-projection.sql").read_text(encoding="utf-8")
+    # Fresh v51 snapshot from c41ddb361, checked against its Rust required.json.
+    previous = "8a787ca7102244b2f6a406f2f8912f777aa2950143b2435800c577c99c573159"
+
+    def assert_previous_contract(conn):
+        encoded = json.dumps(lockstep["snapshot"](conn), sort_keys=True, separators=(",", ":")).encode()
+        assert hashlib.sha256(encoded).hexdigest() == previous
+
+    path = tmp_path / "hub.db"
+    with closing(fleet_hub.init_db(path)) as conn:
+        conn.executescript(drop)
+        assert_previous_contract(conn)
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 1, "before-upgrade"))
+
+    with closing(fleet_hub.init_db(path)) as conn:
+        _assert_projection(conn)
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 2, "after-upgrade"))
+        conn.executescript(drop)
+        conn.executescript(drop)
+        assert_previous_contract(conn)
+        assert conn.execute("SELECT digest FROM events ORDER BY sequence").fetchall() == [
+            ("before-upgrade",),
+            ("after-upgrade",),
+        ]
+
+
+def test_missing_insert_trigger_falls_back_then_backfills(tmp_path):
+    path = tmp_path / "hub.db"
+    with closing(fleet_hub.init_db(path)) as conn:
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 1, "original"))
+        conn.execute("DROP TRIGGER fleet_latest_status_insert")
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 2, "missed"))
+        assert conn.execute("SELECT digest FROM fleet_latest_status").fetchone() == ("original",)
+        statements = []
+        conn.set_trace_callback(statements.append)
+        assert [r["digest"] for r in fleet_hub_status.latest_status(conn, include_all=True)] == ["missed"]
+        assert any("ROW_NUMBER" in sql for sql in statements)
+    with closing(fleet_hub.init_db(path)) as conn:
+        _assert_projection(conn)
+        assert conn.execute("SELECT digest FROM fleet_latest_status").fetchone() == ("missed",)
+        fleet_hub.store_events(conn, _event("node-a", "run-a", 3, "new"))
+        _assert_projection(conn)
+
+
+def _sqlite_work(conn, operation):
+    calls = 0
+
+    def progress():
+        nonlocal calls
+        calls += 1
+        return 0
+
+    conn.set_progress_handler(progress, 100)
+    try:
+        operation()
+    finally:
+        conn.set_progress_handler(None, 0)
+    return calls
+
+
+def test_retention_delete_scales_with_tied_events(tmp_path):
+    def prune(size):
+        with closing(fleet_hub.init_db(tmp_path / f"hub-{size}.db")) as conn:
+            # Equal receipt and sequence. Descending digest insertion visits
+            # each successive winner in receipt-index order during DELETE.
+            conn.executemany(
+                "INSERT INTO events (node_id, run_id, sequence, digest, state, ts, received_at) "
+                "VALUES ('node-a', 'run-a', 1, ?, 'run.started', '2026-01-01', '2026-01-01')",
+                ((f"{i:05}",) for i in reversed(range(size))),
+            )
+            work = _sqlite_work(conn, lambda: conn.execute("DELETE FROM events WHERE received_at < ?", ("2026-01-02",)))
+            _assert_projection(conn)
+            assert conn.execute("SELECT count(*) FROM events").fetchone() == (0,)
+            return work
+
+    assert 0 < prune(9000) <= 4 * prune(3000)
+
+
+def test_active_status_work_does_not_scale_with_old_winners(tmp_path):
+    from datetime import datetime, timezone
+
+    with closing(fleet_hub.init_db(tmp_path / "hub.db")) as conn:
+        now = datetime(2026, 1, 1, 1, tzinfo=timezone.utc)
+
+        def read_empty_page():
+            assert fleet_hub_status.latest_status(conn, limit=101, now=now) == []
+
+        def seed(start, end):
+            conn.executemany(
+                "INSERT INTO events (node_id, run_id, sequence, digest, state, ts, received_at) "
+                "VALUES ('node-a', ?, 1, 'digest', 'run.started', '2026-01-01', '2026-01-01')",
+                ((str(i),) for i in range(start, end)),
+            )
+            conn.commit()
+
+        seed(0, 100)
+        baseline = _sqlite_work(conn, read_empty_page)
+        seed(100, 100_000)
+        assert _sqlite_work(conn, read_empty_page) <= max(4, 2 * baseline)

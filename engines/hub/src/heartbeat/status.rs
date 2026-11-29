@@ -196,17 +196,18 @@ pub(super) fn list(tx: &dyn ReadTx, all: bool, now: f64, stale: i64) -> Result<O
             return Ok(Some(fence_error(message)));
         }
     }
-    let has_projection = !tx
-        .query(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fleet_latest_status'",
-            &[],
-        )?
-        .is_empty();
+    let has_projection = brigade_hub::schema::status_projection_ready(tx)?;
     let rows = if has_projection && all {
         tx.query(&format!("{PROJECTION} {PROJECTION_ORDER}"), &[])?
     } else if has_projection {
         tx.query(
-            &format!("{PROJECTION} WHERE latest.received_at>=? {PROJECTION_ORDER}"),
+            &format!(
+                "{} WHERE latest.received_at>=? {PROJECTION_ORDER}",
+                PROJECTION.replace(
+                    "AS latest JOIN",
+                    "AS latest INDEXED BY fleet_latest_status_received JOIN"
+                )
+            ),
             &[candidate_bound(now)],
         )?
     } else if all {
@@ -994,11 +995,30 @@ mod tests {
             &at(-60.0),
             &at(-60.0),
         );
-        let projected =
-            assert_active_view_plan(&path, "FROM fleet_latest_status AS latest JOIN events");
+        let projected = assert_active_view_plan(
+            &path,
+            "FROM fleet_latest_status AS latest INDEXED BY fleet_latest_status_received",
+        );
+        db.execute_batch("DROP TRIGGER fleet_latest_status_insert")
+            .unwrap();
+        brigade_hub::schema::check(&db).unwrap();
+        event(
+            &db,
+            ("node-a", "live-0", 2, "after-missing-trigger"),
+            Some("seat"),
+            Some("codex"),
+            "run.progress",
+            &at(-30.0),
+            &at(-30.0),
+        );
+        let partial = assert_active_view_plan(
+            &path,
+            "harness='grokbot' AND run_id=? ORDER BY sequence DESC",
+        );
+        assert!(partial.contains("after-missing-trigger"));
+        assert!(!projected.contains("after-missing-trigger"));
         db.execute_batch(
-            "DROP TRIGGER fleet_latest_status_insert;
-             DROP TRIGGER fleet_latest_status_update;
+            "DROP TRIGGER fleet_latest_status_update;
              DROP TRIGGER fleet_latest_status_delete;
              DROP TABLE fleet_latest_status;",
         )
@@ -1007,7 +1027,7 @@ mod tests {
             &path,
             "harness='grokbot' AND run_id=? ORDER BY sequence DESC",
         );
-        assert_eq!(projected, legacy);
+        assert_eq!(partial, legacy);
     }
 
     fn assert_active_view_plan(path: &std::path::Path, source: &str) -> String {

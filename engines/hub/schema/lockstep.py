@@ -12,10 +12,11 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[3]), str(Path(__file__).resolve().parents[3] / "src")]
 
-from brigade import fleet_hub  # noqa: E402 - repository-local import after path bootstrap
+from brigade import fleet_hub, fleet_hub_status_projection  # noqa: E402 - repository-local import after path bootstrap
 
 ROOT = Path(__file__).resolve().parents[3]
 REQUIRED = Path(__file__).with_name("required.json")
+DROP_STATUS_PROJECTION = Path(__file__).with_name("drop-status-projection.sql")
 
 
 _SQL_SPACE = " \t\n\r\x0b\x0c"
@@ -134,6 +135,19 @@ def snapshot(conn: sqlite3.Connection) -> dict:
     }
 
 
+def matches_table(actual: dict, variant: dict) -> bool:
+    indexes = dict(variant["indexes"])
+    for name in (
+        fleet_hub_status_projection.PAGE_INDEX,
+        fleet_hub_status_projection.RECEIPT_INDEX,
+        fleet_hub_status_projection.ACTIVE_INDEX,
+        fleet_hub_status_projection.WINNER_INDEX,
+    ):
+        if name not in actual["indexes"]:
+            indexes.pop(name, None)
+    return actual == {**variant, "indexes": indexes}
+
+
 def compatible(actual: dict, required: dict) -> bool:
     expected = {key: value for key, value in required.items() if key not in {"optional", "variants"}}
     for kind, objects in required["optional"].items():
@@ -143,8 +157,9 @@ def compatible(actual: dict, required: dict) -> bool:
                 expected[kind][name] = structure
     expected["tables"] = dict(expected["tables"])
     for name, variants in required["variants"].items():
-        if actual["tables"].get(name) in variants:
-            expected["tables"][name] = actual["tables"][name]
+        table = actual["tables"].get(name)
+        if table is not None and any(matches_table(table, variant) for variant in variants):
+            expected["tables"][name] = table
     return actual == expected
 
 
@@ -316,10 +331,7 @@ def databases(directory: Path):
     # latest-status projection and its maintenance trigger.
     status_before_path = directory / "status-before-projection.db"
     with closing(fleet_hub.init_db(status_before_path)) as conn:
-        for write in ("insert", "update", "delete"):
-            conn.execute(f"DROP TRIGGER fleet_latest_status_{write}")
-        conn.execute("DROP TABLE fleet_latest_status")
-        conn.commit()
+        conn.executescript(DROP_STATUS_PROJECTION.read_text(encoding="utf-8"))
         yield "status-before-projection", conn
     status_after_path = directory / "status-after-projection.db"
     with closing(sqlite3.connect(status_before_path)) as before, closing(sqlite3.connect(status_after_path)) as after:

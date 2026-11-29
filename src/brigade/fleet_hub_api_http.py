@@ -83,17 +83,29 @@ def refuse_missing_bearer(request: Any, path: str) -> bool:
     return True
 
 
-def _read_timeout(request: Any) -> None:
+def send_read_timeout(request: Any) -> None:
     request._send_json(503, {"error": "hub busy", "reason": "reader-timeout"})
 
 
-def _sqlite_read_refused(exc: sqlite3.Error) -> bool:
+def sqlite_read_refused(exc: sqlite3.Error) -> bool:
     # Extended codes preserve the primary result code in the low byte.
     return getattr(exc, "sqlite_errorcode", 0) & 0xFF in (
         sqlite3.SQLITE_INTERRUPT,
         sqlite3.SQLITE_BUSY,
         sqlite3.SQLITE_LOCKED,
     )
+
+
+def read_deadline() -> float:
+    return time.monotonic() + READ_LIMIT_SECONDS
+
+
+def read_expired(deadline: float) -> bool:
+    return time.monotonic() >= deadline
+
+
+def install_read_budget(conn: sqlite3.Connection, deadline: float) -> None:
+    conn.set_progress_handler(lambda: int(read_expired(deadline)), READ_PROGRESS_OPCODES)
 
 
 def open_conn(request: Any, hub: HubContext, *, bounded_read: bool = False) -> sqlite3.Connection | None:
@@ -106,8 +118,8 @@ def open_conn(request: Any, hub: HubContext, *, bounded_read: bool = False) -> s
     except FleetHubUnsupportedSchema:
         request._send_json(503, {"error": FleetHubUnsupportedSchema.public_message})
     except (FleetHubError, sqlite3.Error) as exc:
-        if bounded_read and isinstance(exc, sqlite3.Error) and _sqlite_read_refused(exc):
-            _read_timeout(request)
+        if bounded_read and isinstance(exc, sqlite3.Error) and sqlite_read_refused(exc):
+            send_read_timeout(request)
         else:
             request._send_json(500, {"error": f"hub database error: {exc}"})
     return None
@@ -116,12 +128,12 @@ def open_conn(request: Any, hub: HubContext, *, bounded_read: bool = False) -> s
 def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
     if refuse_missing_bearer(request, path):
         return
-    deadline = time.monotonic() + READ_LIMIT_SECONDS
+    deadline = read_deadline()
     conn = open_conn(request, hub, bounded_read=True)
     if conn is None:
         return
     payload: dict[str, Any]
-    conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), READ_PROGRESS_OPCODES)
+    install_read_budget(conn, deadline)
     try:
         caller = request._caller(conn)
         if caller is None:
@@ -144,6 +156,7 @@ def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
                 return
             payload = {"nodes": _hub.list_nodes(conn)}
         elif path == "/status":
+            conn.execute("BEGIN")
             runs, next_cursor = fleet_hub_read_paging.page_rows(
                 _hub.latest_status(
                     conn,
@@ -285,16 +298,16 @@ def serve_get(request: Any, hub: HubContext, path: str, query: str) -> None:
         request._send_json(503, {"error": str(exc)})
         return
     except sqlite3.Error as exc:
-        if _sqlite_read_refused(exc):
-            _read_timeout(request)
+        if sqlite_read_refused(exc):
+            send_read_timeout(request)
         else:
             request._send_json(500, {"error": f"hub database error: {exc}"})
         return
     finally:
         conn.set_progress_handler(None, 0)
         conn.close()
-    if time.monotonic() >= deadline:
-        _read_timeout(request)
+    if read_expired(deadline):
+        send_read_timeout(request)
         return
     request._send_json(200, payload)
 

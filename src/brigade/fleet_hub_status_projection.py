@@ -20,6 +20,14 @@ TABLE_DDL = f"""CREATE TABLE IF NOT EXISTS {TABLE} (
 PAGE_KEY = "node_id, run_id, CASE WHEN scope_key = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest"
 PAGE_INDEX = "fleet_latest_status_page"
 PAGE_INDEX_DDL = f"CREATE INDEX IF NOT EXISTS {PAGE_INDEX} ON {TABLE} ({PAGE_KEY})"
+RECEIPT_INDEX = "fleet_latest_status_received"
+ACTIVE_INDEX = "fleet_latest_status_active"
+# SQLite treats these special strings as the current time. A journal receipt
+# is a stored instant and the expression index must be deterministic.
+ACTIVE_RECEIPT = (
+    "CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END"
+)
+WINNER_INDEX = "events_status_winner"
 
 _COLUMNS = "scope_key, node_id, run_id, sequence, digest, received_at"
 _WINNER_ORDER = "sequence DESC, received_at DESC, digest DESC"
@@ -49,19 +57,15 @@ _INSERT_NEW = (
     f"INSERT INTO {TABLE} ({_COLUMNS}) "
     f"VALUES ({_scope('NEW.')}, NEW.node_id, NEW.run_id, NEW.sequence, NEW.digest, NEW.received_at) {_UPSERT};"
 )
-# Re-rank only when a winning row is edited or removed. The two branches use
-# the event indexes for normal runs and for Grok Bot runs that span nodes.
+# A single ordered seek replaces the winner, even when many events share
+# the same sequence and receipt and retention deletes them in winner order.
 _REPLACE_OLD_WINNER = (
     f"DELETE FROM {TABLE} WHERE scope_key = ({_scope('OLD.')}) "
     "AND (node_id, run_id, sequence, digest) = (OLD.node_id, OLD.run_id, OLD.sequence, OLD.digest); "
     f"INSERT INTO {TABLE} ({_COLUMNS}) "
-    f"SELECT ({_scope('OLD.')}), node_id, run_id, sequence, digest, received_at FROM ("
-    "SELECT node_id, run_id, sequence, digest, received_at FROM events "
-    "WHERE OLD.harness IS NOT 'grokbot' AND harness IS NOT 'grokbot' "
-    "AND node_id = OLD.node_id AND run_id = OLD.run_id UNION ALL "
-    "SELECT node_id, run_id, sequence, digest, received_at FROM events "
-    "WHERE OLD.harness = 'grokbot' AND harness = 'grokbot' AND run_id = OLD.run_id) "
-    f"WHERE changes() > 0 ORDER BY {_WINNER_ORDER} LIMIT 1;"
+    f"SELECT ({_scope('OLD.')}), node_id, run_id, sequence, digest, received_at FROM events "
+    f"WHERE changes() > 0 AND ({_scope()}) = ({_scope('OLD.')}) AND run_id = OLD.run_id "
+    f"ORDER BY {_WINNER_ORDER} LIMIT 1;"
 )
 _TRIGGERS = {
     "insert": ("INSERT", _INSERT_NEW),
@@ -71,6 +75,13 @@ _TRIGGERS = {
 _SCHEMA_OBJECTS = (
     ("table", TABLE, TABLE_DDL),
     ("index", PAGE_INDEX, PAGE_INDEX_DDL),
+    ("index", RECEIPT_INDEX, f"CREATE INDEX IF NOT EXISTS {RECEIPT_INDEX} ON {TABLE} (received_at DESC)"),
+    ("index", ACTIVE_INDEX, f"CREATE INDEX IF NOT EXISTS {ACTIVE_INDEX} ON {TABLE} ({ACTIVE_RECEIPT})"),
+    (
+        "index",
+        WINNER_INDEX,
+        f"CREATE INDEX IF NOT EXISTS {WINNER_INDEX} ON events ({_scope()}, run_id, {_WINNER_ORDER})",
+    ),
     *(
         (
             "trigger",
@@ -80,6 +91,17 @@ _SCHEMA_OBJECTS = (
         for name, (event, sql) in _TRIGGERS.items()
     ),
 )
+
+
+# The Rust reader requires the same group. SQLite lists explicit indexes
+# separately, so a surviving table alone is insufficient to trust its rows.
+_READY_SQL = "SELECT COUNT(*) FROM sqlite_schema WHERE " + " OR ".join(
+    f"(type = '{kind}' AND name = '{name}')" for kind, name, _ in _SCHEMA_OBJECTS
+)
+
+
+def ready(conn: sqlite3.Connection) -> bool:
+    return bool(conn.execute(_READY_SQL).fetchone()[0] == len(_SCHEMA_OBJECTS))
 
 
 def missing_schema(existing: set[tuple[str, str]]) -> list[str]:

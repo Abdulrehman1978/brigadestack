@@ -86,7 +86,17 @@ fn python_lockstep_and_both_sqlite_builds() {
             if value["origin"] == "c" {
                 conn.execute_batch(&format!("BEGIN; DROP INDEX {index}"))
                     .unwrap();
-                assert!(schema::check(&conn).is_err(), "accepted missing {index}");
+                if table == "fleet_latest_status" {
+                    schema::check(&conn).unwrap();
+                    assert!(
+                        !schema::status_projection_ready(&brigade_hub::claims::ReadConnection(
+                            &conn
+                        ))
+                        .unwrap()
+                    );
+                } else {
+                    assert!(schema::check(&conn).is_err(), "accepted missing {index}");
+                }
                 conn.execute_batch("ROLLBACK").unwrap();
             }
         }

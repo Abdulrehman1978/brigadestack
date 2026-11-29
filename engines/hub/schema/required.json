@@ -222,6 +222,28 @@
         ],
         "foreign_keys": [],
         "indexes": {
+          "fleet_latest_status_active": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_active ON fleet_latest_status (CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END)",
+            "unique": 0
+          },
           "fleet_latest_status_page": {
             "columns": [
               [
@@ -263,6 +285,28 @@
             "origin": "c",
             "partial": 0,
             "sql": "CREATE INDEX fleet_latest_status_page ON fleet_latest_status (node_id, run_id, CASE WHEN scope_key = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest)",
+            "unique": 0
+          },
+          "fleet_latest_status_received": {
+            "columns": [
+              [
+                0,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_received ON fleet_latest_status (received_at DESC)",
             "unique": 0
           },
           "sqlite_autoindex_fleet_latest_status_1": {
@@ -1640,9 +1684,9 @@
       }
     },
     "triggers": {
-      "fleet_latest_status_delete": "CREATE TRIGGER fleet_latest_status_delete AFTER DELETE ON events BEGIN DELETE FROM fleet_latest_status WHERE scope_key = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND (node_id, run_id, sequence, digest) = (OLD.node_id, OLD.run_id, OLD.sequence, OLD.digest); INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) SELECT (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END), node_id, run_id, sequence, digest, received_at FROM (SELECT node_id, run_id, sequence, digest, received_at FROM events WHERE OLD.harness IS NOT 'grokbot' AND harness IS NOT 'grokbot' AND node_id = OLD.node_id AND run_id = OLD.run_id UNION ALL SELECT node_id, run_id, sequence, digest, received_at FROM events WHERE OLD.harness = 'grokbot' AND harness = 'grokbot' AND run_id = OLD.run_id) WHERE changes() > 0 ORDER BY sequence DESC, received_at DESC, digest DESC LIMIT 1; END",
+      "fleet_latest_status_delete": "CREATE TRIGGER fleet_latest_status_delete AFTER DELETE ON events BEGIN DELETE FROM fleet_latest_status WHERE scope_key = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND (node_id, run_id, sequence, digest) = (OLD.node_id, OLD.run_id, OLD.sequence, OLD.digest); INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) SELECT (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END), node_id, run_id, sequence, digest, received_at FROM events WHERE changes() > 0 AND (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END) = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND run_id = OLD.run_id ORDER BY sequence DESC, received_at DESC, digest DESC LIMIT 1; END",
       "fleet_latest_status_insert": "CREATE TRIGGER fleet_latest_status_insert AFTER INSERT ON events BEGIN INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) VALUES (CASE WHEN NEW.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || NEW.node_id END, NEW.node_id, NEW.run_id, NEW.sequence, NEW.digest, NEW.received_at) ON CONFLICT(scope_key, run_id) DO UPDATE SET node_id=excluded.node_id, sequence=excluded.sequence, digest=excluded.digest, received_at=excluded.received_at WHERE (excluded.sequence, excluded.received_at IS NOT NULL, coalesce(excluded.received_at, ''), excluded.digest) > (fleet_latest_status.sequence, fleet_latest_status.received_at IS NOT NULL, coalesce(fleet_latest_status.received_at, ''), fleet_latest_status.digest); END",
-      "fleet_latest_status_update": "CREATE TRIGGER fleet_latest_status_update AFTER UPDATE OF node_id, run_id, sequence, digest, received_at, harness ON events BEGIN DELETE FROM fleet_latest_status WHERE scope_key = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND (node_id, run_id, sequence, digest) = (OLD.node_id, OLD.run_id, OLD.sequence, OLD.digest); INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) SELECT (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END), node_id, run_id, sequence, digest, received_at FROM (SELECT node_id, run_id, sequence, digest, received_at FROM events WHERE OLD.harness IS NOT 'grokbot' AND harness IS NOT 'grokbot' AND node_id = OLD.node_id AND run_id = OLD.run_id UNION ALL SELECT node_id, run_id, sequence, digest, received_at FROM events WHERE OLD.harness = 'grokbot' AND harness = 'grokbot' AND run_id = OLD.run_id) WHERE changes() > 0 ORDER BY sequence DESC, received_at DESC, digest DESC LIMIT 1;INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) VALUES (CASE WHEN NEW.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || NEW.node_id END, NEW.node_id, NEW.run_id, NEW.sequence, NEW.digest, NEW.received_at) ON CONFLICT(scope_key, run_id) DO UPDATE SET node_id=excluded.node_id, sequence=excluded.sequence, digest=excluded.digest, received_at=excluded.received_at WHERE (excluded.sequence, excluded.received_at IS NOT NULL, coalesce(excluded.received_at, ''), excluded.digest) > (fleet_latest_status.sequence, fleet_latest_status.received_at IS NOT NULL, coalesce(fleet_latest_status.received_at, ''), fleet_latest_status.digest); END",
+      "fleet_latest_status_update": "CREATE TRIGGER fleet_latest_status_update AFTER UPDATE OF node_id, run_id, sequence, digest, received_at, harness ON events BEGIN DELETE FROM fleet_latest_status WHERE scope_key = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND (node_id, run_id, sequence, digest) = (OLD.node_id, OLD.run_id, OLD.sequence, OLD.digest); INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) SELECT (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END), node_id, run_id, sequence, digest, received_at FROM events WHERE changes() > 0 AND (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END) = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND run_id = OLD.run_id ORDER BY sequence DESC, received_at DESC, digest DESC LIMIT 1;INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) VALUES (CASE WHEN NEW.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || NEW.node_id END, NEW.node_id, NEW.run_id, NEW.sequence, NEW.digest, NEW.received_at) ON CONFLICT(scope_key, run_id) DO UPDATE SET node_id=excluded.node_id, sequence=excluded.sequence, digest=excluded.digest, received_at=excluded.received_at WHERE (excluded.sequence, excluded.received_at IS NOT NULL, coalesce(excluded.received_at, ''), excluded.digest) > (fleet_latest_status.sequence, fleet_latest_status.received_at IS NOT NULL, coalesce(fleet_latest_status.received_at, ''), fleet_latest_status.digest); END",
       "fleet_policy_guard_model_consumer_defaults_delete": "CREATE TRIGGER fleet_policy_guard_model_consumer_defaults_delete BEFORE DELETE ON model_consumer_defaults WHEN EXISTS (SELECT 1 FROM fleet_policy_migration WHERE singleton=1 AND activated=1) BEGIN SELECT RAISE(ABORT, 'authority_owned: fleet policy owns model roster and run preference writes after migration'); END",
       "fleet_policy_guard_model_consumer_defaults_insert": "CREATE TRIGGER fleet_policy_guard_model_consumer_defaults_insert BEFORE INSERT ON model_consumer_defaults WHEN EXISTS (SELECT 1 FROM fleet_policy_migration WHERE singleton=1 AND activated=1) BEGIN SELECT RAISE(ABORT, 'authority_owned: fleet policy owns model roster and run preference writes after migration'); END",
       "fleet_policy_guard_model_consumer_defaults_update": "CREATE TRIGGER fleet_policy_guard_model_consumer_defaults_update BEFORE UPDATE ON model_consumer_defaults WHEN EXISTS (SELECT 1 FROM fleet_policy_migration WHERE singleton=1 AND activated=1) BEGIN SELECT RAISE(ABORT, 'authority_owned: fleet policy owns model roster and run preference writes after migration'); END",
@@ -4186,6 +4230,56 @@
           "origin": "c",
           "partial": 0,
           "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
+          "unique": 0
+        },
+        "events_status_winner": {
+          "columns": [
+            [
+              0,
+              null,
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              1,
+              "run_id",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              2,
+              "sequence",
+              1,
+              "BINARY",
+              1
+            ],
+            [
+              3,
+              "received_at",
+              1,
+              "BINARY",
+              1
+            ],
+            [
+              4,
+              "digest",
+              1,
+              "BINARY",
+              1
+            ],
+            [
+              5,
+              null,
+              0,
+              "BINARY",
+              0
+            ]
+          ],
+          "origin": "c",
+          "partial": 0,
+          "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
           "unique": 0
         },
         "sqlite_autoindex_events_1": {
@@ -16603,6 +16697,56 @@
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
             "unique": 0
           },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
           "sqlite_autoindex_events_1": {
             "columns": [
               [
@@ -16883,6 +17027,56 @@
             "origin": "c",
             "partial": 0,
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
+            "unique": 0
+          },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
             "unique": 0
           },
           "sqlite_autoindex_events_1": {
@@ -17167,6 +17361,56 @@
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
             "unique": 0
           },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
           "sqlite_autoindex_events_1": {
             "columns": [
               [
@@ -17447,6 +17691,56 @@
             "origin": "c",
             "partial": 0,
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
+            "unique": 0
+          },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
             "unique": 0
           },
           "sqlite_autoindex_events_1": {
@@ -17731,6 +18025,56 @@
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
             "unique": 0
           },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
           "sqlite_autoindex_events_1": {
             "columns": [
               [
@@ -18013,6 +18357,56 @@
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
             "unique": 0
           },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
           "sqlite_autoindex_events_1": {
             "columns": [
               [
@@ -18058,6 +18452,288 @@
           }
         },
         "sql": "CREATE TABLE events (node_id TEXT, run_id TEXT, sequence INTEGER, digest TEXT, repo TEXT, seat TEXT, harness TEXT, state TEXT, ts TEXT, received_at TEXT, exit_status INTEGER, capability_fingerprint TEXT, repo_identity TEXT, context TEXT, PRIMARY KEY (node_id, run_id, sequence, digest))"
+      },
+      {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "node_id",
+          "run_id",
+          "sequence",
+          "digest",
+          "repo",
+          "seat",
+          "harness",
+          "state",
+          "ts",
+          "exit_status",
+          "capability_fingerprint",
+          "repo_identity",
+          "context",
+          "received_at"
+        ],
+        "columns": [
+          [
+            "capability_fingerprint",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "context",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "digest",
+            "TEXT",
+            1,
+            null,
+            4,
+            0
+          ],
+          [
+            "exit_status",
+            "INTEGER",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "harness",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "received_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "repo",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "repo_identity",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "run_id",
+            "TEXT",
+            1,
+            null,
+            2,
+            0
+          ],
+          [
+            "seat",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "sequence",
+            "INTEGER",
+            1,
+            null,
+            3,
+            0
+          ],
+          [
+            "state",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "ts",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "events_grokbot_run_seq": {
+            "columns": [
+              [
+                0,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
+            "unique": 0
+          },
+          "events_received_at": {
+            "columns": [
+              [
+                0,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_received_at ON events (received_at)",
+            "unique": 0
+          },
+          "events_run_seq": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
+            "unique": 0
+          },
+          "sqlite_autoindex_events_1": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE events (node_id TEXT NOT NULL, run_id TEXT NOT NULL, sequence INTEGER NOT NULL, digest TEXT NOT NULL, repo TEXT, seat TEXT, harness TEXT, state TEXT NOT NULL, ts TEXT NOT NULL, exit_status INTEGER, capability_fingerprint TEXT, repo_identity TEXT, context TEXT, received_at TEXT NOT NULL, PRIMARY KEY (node_id, run_id, sequence, digest))"
       }
     ],
     "fleet_audit_log": [
@@ -19336,6 +20012,28 @@
         ],
         "foreign_keys": [],
         "indexes": {
+          "fleet_latest_status_active": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_active ON fleet_latest_status (CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END)",
+            "unique": 0
+          },
           "fleet_latest_status_page": {
             "columns": [
               [
@@ -19377,6 +20075,28 @@
             "origin": "c",
             "partial": 0,
             "sql": "CREATE INDEX fleet_latest_status_page ON fleet_latest_status (node_id, run_id, CASE WHEN scope_key = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest)",
+            "unique": 0
+          },
+          "fleet_latest_status_received": {
+            "columns": [
+              [
+                0,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_received ON fleet_latest_status (received_at DESC)",
             "unique": 0
           },
           "sqlite_autoindex_fleet_latest_status_1": {

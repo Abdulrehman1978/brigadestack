@@ -357,17 +357,25 @@ def make_handler(
                 return None
             return False, node_id
 
-        def _cookie_authorized(self) -> bool:
+        def _cookie_authorized(self, *, deadline: float | None = None) -> bool:
             credential = enrollment.cookie_credential(self.headers.get_all("Cookie", []), DASHBOARD_COOKIE)
             if credential is None:
                 return False
             try:
-                conn = open_db(Path(db_path))
+                conn = open_db(Path(db_path)) if deadline is None else open_db(Path(db_path), busy_timeout_ms=0)
                 try:
+                    if deadline is not None:
+                        fleet_hub_api_http.install_read_budget(conn, deadline)
                     return enrollment.authorized(conn, credential)
                 finally:
                     conn.close()
-            except (FleetHubError, sqlite3.Error):
+            except (FleetHubError, sqlite3.Error) as exc:
+                if (
+                    deadline is not None
+                    and isinstance(exc, sqlite3.Error)
+                    and fleet_hub_api_http.sqlite_read_refused(exc)
+                ):
+                    raise
                 return False
 
         def _secure_transport(self) -> bool:
@@ -729,9 +737,19 @@ def make_handler(
                 self._send_html(404, "Not found.\n", content_type=plain)
                 return
             params = parse_qs(query, keep_blank_values=False)
-            dashboard_authorized = (
-                self._authorized() or self._cookie_authorized() or self._tailscale_identity_authorized()
-            )
+            deadline = fleet_hub_api_http.read_deadline()
+            try:
+                dashboard_authorized = (
+                    self._authorized()
+                    or self._cookie_authorized(deadline=deadline)
+                    or self._tailscale_identity_authorized()
+                )
+            except sqlite3.Error:
+                fleet_hub_api_http.send_read_timeout(self)
+                return
+            if fleet_hub_api_http.read_expired(deadline):
+                fleet_hub_api_http.send_read_timeout(self)
+                return
             if not dashboard_authorized:
                 self._send_html(
                     401,
@@ -740,16 +758,19 @@ def make_handler(
                 )
                 return
             try:
-                # Non-migrating connection (#1161): the schema exists because
-                # server startup created it; this open is read/write only.
-                conn = open_db(Path(db_path))
+                conn = open_db(Path(db_path), busy_timeout_ms=0)
             except FleetHubUnsupportedSchema:
                 self._send_json(503, {"error": FleetHubUnsupportedSchema.public_message})
                 return
             except (FleetHubError, sqlite3.Error) as exc:
-                self._send_html(500, f"hub database error: {exc}\n", content_type=plain)
+                if isinstance(exc, sqlite3.Error) and fleet_hub_api_http.sqlite_read_refused(exc):
+                    fleet_hub_api_http.send_read_timeout(self)
+                else:
+                    self._send_html(500, f"hub database error: {exc}\n", content_type=plain)
                 return
             try:
+                fleet_hub_api_http.install_read_budget(conn, deadline)
+                conn.execute("BEGIN")
                 include_all = _board_include_all(params)
                 current = datetime.now(timezone.utc)
                 offset = fleet_hub_status.clamp_board_offset(params.get("offset", ["0"])[0])
@@ -838,10 +859,16 @@ def make_handler(
                 self._send_json(503, {"error": str(exc), "reason": exc.reason})
                 return
             except sqlite3.Error as exc:
-                self._send_html(500, f"hub database error: {exc}\n", content_type=plain)
+                if fleet_hub_api_http.sqlite_read_refused(exc):
+                    fleet_hub_api_http.send_read_timeout(self)
+                else:
+                    self._send_html(500, f"hub database error: {exc}\n", content_type=plain)
                 return
             finally:
                 conn.close()
+            if fleet_hub_api_http.read_expired(deadline):
+                fleet_hub_api_http.send_read_timeout(self)
+                return
             next_page_offset = fleet_hub_status.next_board_offset(board.offset, board.limit)
             more_href = (
                 _board_more_href(path, params, next_offset=next_page_offset)
@@ -993,6 +1020,9 @@ def make_handler(
                 .replace('href="/"', 'href="/view/machines"')
                 .replace('action="/"', 'action="/view/machines"')
             )
+            if fleet_hub_api_http.read_expired(deadline):
+                fleet_hub_api_http.send_read_timeout(self)
+                return
             self._send_html(200, page, nonce=nonce)
 
         def _serve_deck(self, path: str, query: str) -> None:
