@@ -1,2 +1,0 @@
-- Trimmed root `AGENTS.md`, embedded evidence-log engine instructions, and packaged `repo`/`workspace` template instructions to remove obsolete hand-holding and retired tool references.
-- Removed unreferenced historical phase plans, completed superpowers plans, and retired GrokBot pack docs while preserving active connector docs (`docs/grokbot-dot.md`, `docs/duet-connector.md`) and consolidated `docs/designs/` into `docs/design/`.

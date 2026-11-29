@@ -1,2 +1,0 @@
-- Shard live Fleet inbox delivery cursors and limit each pruning pass to 256 cursor checks in one shard.
-- Migrate legacy Fleet inbox cursors under the flat-layout lock, preserve the active hub and credential's position, and keep the legacy copy until the shard is durable. Hooks report migration I/O failures and retry on a later invocation.

@@ -1,1 +1,0 @@
-- Fix Windows paired Claude trials that stall while waiting for the MCP server's tool response.

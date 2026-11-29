@@ -1,1 +1,0 @@
-- Show the current review and research routing in the Deck's approved models panel: free DeepSeek then HY4 Flash free on public repos, GPT 6 Luna on private repos, and Gemini 4 Hydrogen removed while it is paused.
