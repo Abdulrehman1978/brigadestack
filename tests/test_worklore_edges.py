@@ -133,7 +133,7 @@ def test_ready_mcp_matches_cli_set_and_truncation(monkeypatch, capsys):
     assert mcp_payload == cli_payload
     assert {item["work_id"] for item in mcp_payload["items"]} == {"wl-first", "wl-second"}
     assert mcp_payload["truncated"] is cli_payload["truncated"] is True
-    assert calls == [(2, None), (2, "fixture-token")]
+    assert calls == [(2, None), (2, None)]
 
 
 def test_attempt_start_checks_blocked_record_after_status_changes(tmp_path):

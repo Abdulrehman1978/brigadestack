@@ -458,7 +458,7 @@ class FleetMcp:
         if name == "fleet_ask_user":
             return self._ask_user.ask(authority=authority, **args)
         if name == "fleet_work_ready":
-            return worklore_client.ready_queue(limit=args.get("limit"), token=authority.token)
+            return worklore_client.ready_queue(limit=args.get("limit"))
         if name in {"fleet_who", "fleet_claims"}:
             action = "who" if name == "fleet_who" else "claims"
             payload = messages._online({"action": action, "limit": 200, **args}, authority=authority)

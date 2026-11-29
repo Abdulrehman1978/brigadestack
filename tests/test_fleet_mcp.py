@@ -10,10 +10,11 @@ import time
 
 import pytest
 
-from brigade import cli, fleet_client, fleet_client_messages, fleet_hub, fleet_hub_messages, mcp_server
+from brigade import cli, fleet_client, fleet_client_messages, fleet_hub, fleet_hub_messages, mcp_server, worklore_client
 from tests.test_fleet_messages import NODE_A, NODE_B, _request, _wait_for_active_waiters
 from tests.test_mcp_http import _start
 from tests.test_mcp_server import _StdioFeed
+from tests._home import set_home
 
 pytest_plugins = ["tests._fleet_message_fixtures"]
 
@@ -559,6 +560,48 @@ def test_cli_principal_token_file_binds_sender(stations, monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)["result"]
     assert not result["isError"]
     assert json.loads(result["content"][0]["text"])["message"]["sender"] == NODE_B
+
+
+def test_work_ready_uses_configured_node_token_with_principal_auth(hub, tmp_path, monkeypatch):
+    from brigade.fleet_mcp import FleetMcp
+
+    base, node_token, _other_node_token, db = hub
+    home = set_home(monkeypatch, tmp_path / "home")
+    monkeypatch.delenv("BRIGADE_HOME", raising=False)
+    monkeypatch.delenv("BRIGADE_FLEET_NODE_TOKEN", raising=False)
+    monkeypatch.delenv("BRIGADE_FLEET_TOKEN", raising=False)
+    monkeypatch.delenv("BRIGADE_WORKLORE_ENABLED", raising=False)
+    brigade_home = home / ".brigade"
+    brigade_home.mkdir(parents=True)
+    configured_node_token = brigade_home / "node.token"
+    configured_node_token.write_text(node_token)
+    configured_node_token.chmod(0o600)
+    (brigade_home / "fleet.toml").write_text(
+        f'[fleet]\nhub_url = "{base}"\nnode_token_file = "node.token"\n[fleet.worklore]\nenabled = true\n'
+    )
+
+    conn = fleet_hub.open_db(db)
+    try:
+        principal = fleet_hub_messages.add_principal(conn, {"name": "work-reader"})
+    finally:
+        conn.close()
+    principal_token = tmp_path / "principal.token"
+    principal_token.write_text(principal["token"])
+    principal_token.chmod(0o600)
+
+    real_hub_open = worklore_client._hub_open
+    work_authorizations = []
+
+    def record_work_authorization(request, *, timeout):
+        if request.full_url.endswith("/work/queue/ready"):
+            work_authorizations.append(request.get_header("Authorization"))
+        return real_hub_open(request, timeout=timeout)
+
+    monkeypatch.setattr(worklore_client, "_hub_open", record_work_authorization)
+    result = FleetMcp(token_file=str(principal_token))._call("fleet_work_ready", {}, [], None, None)
+
+    assert result["items"] == []
+    assert work_authorizations == [f"Bearer {node_token}"]
 
 
 @pytest.mark.parametrize("grants", [[], [NODE_A]])
