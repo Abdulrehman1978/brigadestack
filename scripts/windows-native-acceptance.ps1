@@ -801,12 +801,13 @@ function Install-BrigadeFromPyPI {
             $pipxExitCode = & {
                 # Windows PowerShell can promote native stderr to a terminating error.
                 $ErrorActionPreference = "Continue"
-                $pipEnv = Save-EnvSnapshot -Names @("PIP_CONFIG_FILE", "PIP_EXTRA_INDEX_URL", "PIP_INDEX_URL")
+                $pipEnv = Save-EnvSnapshot -Names @("PIP_CONFIG_FILE", "PIP_EXTRA_INDEX_URL", "PIP_INDEX_URL", "PIP_FIND_LINKS")
                 try {
                     $env:PIP_CONFIG_FILE = 'NUL'
                     Remove-Item -Path Env:PIP_EXTRA_INDEX_URL -ErrorAction SilentlyContinue
                     Remove-Item -Path Env:PIP_INDEX_URL -ErrorAction SilentlyContinue
-                    Invoke-Pipx -BootstrapPython $BootstrapPython install "brigadestack==$Version" "--pip-args=--no-cache-dir --index-url https://pypi.org/simple" *> $null
+                    Remove-Item -Path Env:PIP_FIND_LINKS -ErrorAction SilentlyContinue
+                    Invoke-Pipx -BootstrapPython $BootstrapPython install "brigadestack==$Version" "--pip-args=--isolated --no-cache-dir --index-url https://pypi.org/simple" *> $null
                     $LASTEXITCODE
                 }
                 finally {
