@@ -75,6 +75,10 @@ def test_outcome_decide_publish_binds_git_pull_request_and_actions_tokens():
     publish = _workflow_step_section(WORKFLOW, "publish", "Verify and publish ledger pull requests")
     assert f"GH_TOKEN: ${{{{ vars.LEDGER_APP_ID == '' && github.token || {app_output} }}}}" in publish
     assert "GH_ACTIONS_TOKEN: ${{ github.token }}" in publish
+    assert (
+        "LEDGER_WRITER_LOGIN: ${{ vars.LEDGER_APP_ID == '' && 'github-actions[bot]'"
+        " || format('{0}[bot]', steps.ledger-app-token.outputs.app-slug) }}"
+    ) in publish
     assert "if:" not in publish
 
 

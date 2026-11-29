@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -197,8 +198,12 @@ def test_publish_routes_actions_separately_from_pr_and_git(seeded, writer_script
     monkeypatch.setattr(writer_script.sys, "argv", ["ledger_decide.py", "publish", "--artifact", str(tmp_path)])
     calls = []
 
-    def command(*args, cwd, env=None, data=None):
+    def command(*args, cwd, env=None, data=None, timeout=120):
         calls.append((args, (os.environ if env is None else env)["GH_TOKEN"]))
+        if args[:3] == ("gh", "pr", "view"):
+            if args[-1] == "autoMergeRequest":
+                return b'{"autoMergeRequest":null}'
+            return json.dumps({"headRefOid": seeded.repo.resolve("HEAD"), "autoMergeRequest": None}).encode()
         return b'{"total_count":0,"number":6}'
 
     def default_api(endpoint):
@@ -232,8 +237,11 @@ def test_publish_routes_actions_separately_from_pr_and_git(seeded, writer_script
         ("git", "push"),
         ("gh", "api"),  # PR creation
         ("gh", "workflow"),
-        ("gh", "pr"),  # Auto-merge
+        ("gh", "pr"),  # PR head and auto-merge state
+        ("gh", "pr"),  # Enable auto-merge
+        ("gh", "pr"),  # Read the enabler
     ]
+    assert [args[2] for args, _ in calls if args[:2] == ("gh", "pr")] == ["view", "merge", "view"]
     for args, token in calls:
         uses_actions = args[:2] == ("gh", "workflow") or any("/actions/" in arg for arg in args)
         assert token == ("test-workflow-token" if uses_actions else "test-app-token")
@@ -264,23 +272,131 @@ def test_queued_automatic_pull_has_no_side_effects(seeded, writer_script, monkey
     assert "in the merge queue" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("existing", [False, True], ids=["create", "update"])
-def test_automatic_pull_pushes_dispatches_and_enables_auto_merge(seeded, writer_script, monkeypatch, existing):
+@pytest.mark.parametrize(
+    "existing,steps,error",
+    [
+        pytest.param(False, ["head", "enable", "verify"], None, id="create"),
+        pytest.param(True, ["head", "enable", "verify"], None, id="update"),
+        pytest.param(True, ["stale", "head", "enable", "verify"], None, id="stale-then-converged"),
+        pytest.param(True, ["stale"] * 10, "did not report the pushed head", id="never-converged"),
+        pytest.param(True, ["stale-enabled"] * 10, "did not report the pushed head", id="enabled-at-different-head"),
+        pytest.param(
+            True, ["stale-enabled", "head-enabled", "disable", "enable", "verify"], None, id="replace-older-request"
+        ),
+        pytest.param(True, ["head-enabled", "disable-error"], "cannot disable auto-merge", id="disable-fails"),
+        pytest.param(True, ["head", "reject", "stale", "head", "enable", "verify"], None, id="enable-retry"),
+        pytest.param(True, ["head", "incident-reject", "head", "enable", "verify"], None, id="incident-enable-retry"),
+        pytest.param(True, ["head", "reject"] * 10, "kept rejecting the pushed head", id="enable-retry-exhausted"),
+        pytest.param(True, ["head", "enable-error"], "merge permission denied", id="other-enable-error"),
+        pytest.param(True, ["head", "compound-error"], "merge permission denied", id="compound-mismatch-error"),
+        pytest.param(True, ["head", "extra-line-error"], "merge permission denied", id="extra-permission-line"),
+        pytest.param(True, ["head", "wrong-pr-error"], "Failed to add PR #3033", id="wrong-pr-number"),
+        pytest.param(True, ["head", "duplicate-warning-error"], "merge strategy", id="duplicate-queue-warning"),
+        pytest.param(True, ["head", "misplaced-warning-error"], "merge strategy", id="misplaced-queue-warning"),
+        pytest.param(True, ["head", "bare-error"], "expected head oid", id="unverified-bare-form"),
+        pytest.param(True, ["head", "embedded-error"], "unexpected server response", id="embedded-mismatch-error"),
+        pytest.param(True, ["head", "enable", "verify-other"], None, id="unexpected-enabler"),
+        pytest.param(True, ["head", "enable", "verify-app"], None, id="app-enabler"),
+        pytest.param(True, ["head", "enable", "verify-error"], None, id="enabler-read-fails"),
+    ],
+)
+def test_automatic_pull_pushes_dispatches_and_enables_auto_merge(
+    seeded, writer_script, monkeypatch, capsys, existing, steps, error
+):
     publisher = writer_script.Publisher(seeded.ev, seeded.c0)
     calls = []
-    pull = {"number": 6} if existing else None
+    delays = []
+    pending = iter(steps)
+    number = 3032
+    pr = (str(number), "--repo", seeded.ev.slug)
+    pull = {"number": number, "head": {"sha": MAIN}} if existing else None
+    monkeypatch.setattr(writer_script, "time", SimpleNamespace(monotonic=lambda: sum(delays), sleep=delays.append))
+    monkeypatch.delenv("LEDGER_WRITER_LOGIN", raising=False)
+    if "verify-app" in steps:
+        monkeypatch.setenv("LEDGER_WRITER_LOGIN", "example-ledger-writer[bot]")
     monkeypatch.setattr(publisher, "_decision", lambda _: ("update" if existing else "create", pull))
     monkeypatch.setattr(publisher, "_push", lambda *args: calls.append(("push", *args)))
-    monkeypatch.setattr(publisher, "_open", lambda *args: calls.append(("open", args[0])) or {"number": 6})
-    monkeypatch.setattr(publisher, "_gh", lambda *args: calls.append(args))
+    monkeypatch.setattr(publisher, "_open", lambda *args: calls.append(("open", args[0])) or {"number": number})
     monkeypatch.setattr(writer_script, "actions_command", lambda _, *args: calls.append(args))
-    publisher.auto(seeded.c0)
+
+    queue_warning = "! The merge strategy for main is set by the merge queue"
+    mismatch = "expected head oid does not match the current head oid (enablePullRequestAutoMerge)"
+    graphql_line = f"GraphQL: Failed to add PR #3032: {mismatch}"
+    merge_errors = {
+        "reject": graphql_line,
+        "incident-reject": f"{queue_warning}\n{graphql_line}",
+        "enable-error": "GraphQL: merge permission denied",
+        "compound-error": f"{graphql_line}, merge permission denied (enablePullRequestAutoMerge)",
+        "extra-line-error": f"{queue_warning}\n{graphql_line}\nGraphQL: merge permission denied",
+        "wrong-pr-error": f"GraphQL: Failed to add PR #3033: {mismatch}",
+        "duplicate-warning-error": f"{queue_warning}\n{queue_warning}\n{graphql_line}",
+        "misplaced-warning-error": f"{graphql_line}\n{queue_warning}",
+        "bare-error": f"GraphQL: {mismatch}",
+        "embedded-error": f"unexpected server response containing {graphql_line}",
+    }
+
+    def gh(*args, **kwargs):
+        step = next(pending, None)
+        calls.append(step)
+        if step in {"head", "head-enabled", "stale", "stale-enabled"}:
+            assert args == ("pr", "view", *pr, "--json", "headRefOid,autoMergeRequest")
+            assert kwargs["timeout"] == 10 - sum(delays)
+            head = MAIN if step.startswith("stale") else seeded.c0
+            request = {"enabledAt": NOW.isoformat()} if step.endswith("-enabled") else None
+            return json.dumps({"headRefOid": head, "autoMergeRequest": request}).encode()
+        if step in {"disable", "disable-error"}:
+            assert args == ("pr", "merge", *pr, "--disable-auto")
+            if step == "disable-error":
+                raise writer_script.PublicationError("disable permission denied")
+            return b""
+        if step == "enable" or step in merge_errors:
+            assert args == ("pr", "merge", *pr, "--auto", "--squash", "--match-head-commit", seeded.c0)
+            assert kwargs["timeout"] == 10 - sum(delays)
+            if step in merge_errors:
+                result = SimpleNamespace(returncode=1, stdout=b"", stderr=(merge_errors[step] + "\n").encode())
+                with monkeypatch.context() as patch:
+                    patch.setattr(writer_script.subprocess, "run", lambda *_args, **_kwargs: result)
+                    return writer_script.command("gh", *args, cwd=seeded.repo.path, **kwargs)
+            return b""
+        assert step in {"verify", "verify-other", "verify-app", "verify-error"} and args == (
+            "pr",
+            "view",
+            *pr,
+            "--json",
+            "autoMergeRequest",
+        )
+        if step == "verify-error":
+            raise writer_script.PublicationError("cannot read PR")
+        login = {
+            "verify": "github-actions[bot]",
+            "verify-other": "example-user",
+            "verify-app": "example-ledger-writer[bot]",
+        }[step]
+        return json.dumps({"autoMergeRequest": {"enabledBy": {"login": login}}}).encode()
+
+    monkeypatch.setattr(publisher, "_gh", gh)
+    if error:
+        failure = writer_script.PublicationError if steps[-1].endswith("-error") else writer_script.RetryPublication
+        with pytest.raises(failure, match=error) as caught:
+            publisher.auto(seeded.c0)
+        assert type(caught.value) is failure
+    else:
+        publisher.auto(seeded.c0)
     assert calls == [
         ("push", writer.AUTO_BRANCH, seeded.c0, pull),
         *([] if existing else [("open", writer.AUTO_BRANCH)]),
         ("workflow", "run", "ci.yml", "--repo", seeded.ev.slug, "--ref", writer.AUTO_BRANCH),
-        ("pr", "merge", "6", "--repo", seeded.ev.slug, "--auto", "--squash", "--match-head-commit", seeded.c0),
+        *steps,
     ]
+    assert len(delays) == sum(step.startswith("stale") or step in {"reject", "incident-reject"} for step in steps)
+    output = capsys.readouterr().out
+    if "verify-other" in steps:
+        assert f"WARNING auto-merge enabler mismatch for ledger pull request #{number}" in output
+        assert "expected github-actions[bot], observed example-user" in output
+    elif "verify-error" in steps:
+        assert f"WARNING could not verify the auto-merge enabler for ledger pull request #{number}" in output
+    else:
+        assert "WARNING" not in output
 
 
 def qualifying(world, skill_text=WORSE):

@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote, urlencode
@@ -23,6 +24,12 @@ from brigade.outcome_ledger_git import GitError, Repo, is_sha  # noqa: E402
 
 PLAN_FILE = "plan.json"
 CANDIDATE_TITLE = "chore(outcome): update the CI outcome ledger"
+AUTO_MERGE_WAIT = 10
+MERGE_QUEUE_STRATEGY_NOTICE = "! The merge strategy for main is set by the merge queue"
+AUTO_MERGE_HEAD_REJECTION = re.compile(
+    r"GraphQL: Failed to add PR #(\d+): expected head oid does not match the current head oid "
+    r"\(enablePullRequestAutoMerge\)"
+)
 BRANCH_CONFIG = (
     "-c",
     "user.name=brigadestack-ledger-writer[bot]",
@@ -35,6 +42,10 @@ BRANCH_CONFIG = (
 
 class PublicationError(Exception):
     """The scheduled proposal could not safely be published."""
+
+
+class AutoMergeHeadMismatch(PublicationError):
+    """GitHub rejected auto-merge solely because the pinned head did not match."""
 
 
 class RetryPublication(PublicationError):
@@ -90,18 +101,38 @@ def compute(ev: ledger.Evidence, main: str, artifact: Path, now: dt.datetime) ->
             path.write_bytes(data)
 
 
+def _is_auto_merge_head_rejection(stderr: str, number: str) -> bool:
+    lines = [line for raw in stderr.splitlines() if (line := raw.strip())]
+    if len(lines) == 2 and lines[0] == MERGE_QUEUE_STRATEGY_NOTICE:
+        lines = lines[1:]
+    match = AUTO_MERGE_HEAD_REJECTION.fullmatch(lines[0]) if len(lines) == 1 else None
+    return match is not None and match[1] == number
+
+
 def command(
     *args: str,
     cwd: Path,
     env: dict[str, str] | None = None,
     data: bytes | None = None,
+    timeout: float = 120,
 ) -> bytes:
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        args, cwd=cwd, env=env, input=data, capture_output=True, timeout=120, check=False
+        args, cwd=cwd, env=env, input=data, capture_output=True, timeout=timeout, check=False
     )
     if result.returncode:
-        error = result.stderr.decode("utf-8", "replace").strip()[-1200:]
-        raise PublicationError(f"{args[0]} {args[1]} failed ({result.returncode}): {error}")
+        error = result.stderr.decode("utf-8", "replace").strip()
+        message = f"{args[0]} {args[1]} failed ({result.returncode}): {error[-1200:]}"
+        # Classify the full output before truncating it for display.
+        if (
+            args[:3] == ("gh", "pr", "merge")
+            and "--auto" in args
+            and "--match-head-commit" in args
+            and result.returncode == 1
+            and not result.stdout.strip()
+            and _is_auto_merge_head_rejection(error, args[3])
+        ):
+            raise AutoMergeHeadMismatch(message)
+        raise PublicationError(message)
     return result.stdout
 
 
@@ -225,8 +256,8 @@ class Publisher:
         self.ev = ev
         self.main = main
 
-    def _gh(self, *args: str, data: bytes | None = None) -> bytes:
-        return command("gh", *args, cwd=self.ev.repo.path, data=data)
+    def _gh(self, *args: str, data: bytes | None = None, timeout: float = 120) -> bytes:
+        return command("gh", *args, cwd=self.ev.repo.path, data=data, timeout=timeout)
 
     def _ref(self, branch: str) -> str | None:
         endpoint = f"repos/{self.ev.slug}/git/ref/heads/{quote(branch, safe='/')}"
@@ -333,6 +364,69 @@ class Publisher:
         if runs["total_count"] == 0:
             self._dispatch(branch)
 
+    def _enable_auto_merge(self, number: int, commit: str) -> None:
+        args = (str(number), "--repo", self.ev.slug)
+        deadline = time.monotonic() + AUTO_MERGE_WAIT
+        deferred = f"pull request #{number} did not report the pushed head {commit}"
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                result = json.loads(
+                    self._gh("pr", "view", *args, "--json", "headRefOid,autoMergeRequest", timeout=remaining)
+                )
+            except subprocess.TimeoutExpired:
+                break
+            if (
+                not isinstance(result, dict)
+                or not is_sha(result.get("headRefOid"))
+                or "autoMergeRequest" not in result
+                or (result["autoMergeRequest"] is not None and not isinstance(result["autoMergeRequest"], dict))
+            ):
+                raise PublicationError(f"the head or auto-merge state for pull request #{number} is unreadable")
+            if result["headRefOid"] == commit:
+                deferred = f"auto-merge for pull request #{number} could not be enabled for the pushed head {commit}"
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    break
+                if result["autoMergeRequest"] is not None:
+                    # An existing request does not establish a pin for this push.
+                    try:
+                        self._gh("pr", "merge", *args, "--disable-auto", timeout=remaining)
+                    except (PublicationError, OSError, subprocess.SubprocessError) as exc:
+                        raise PublicationError(
+                            f"cannot disable auto-merge for ledger pull request #{number}: {exc}"
+                        ) from exc
+                    if (remaining := deadline - time.monotonic()) <= 0:
+                        break
+                try:
+                    self._gh(
+                        "pr", "merge", *args, "--auto", "--squash", "--match-head-commit", commit, timeout=remaining
+                    )
+                except AutoMergeHeadMismatch:
+                    deferred = f"auto-merge for pull request #{number} kept rejecting the pushed head {commit}"
+                else:
+                    self._check_auto_merge_enabler(number)
+                    return
+            delay = min(1, deadline - time.monotonic())
+            if delay > 0:
+                time.sleep(delay)
+        raise RetryPublication(f"{deferred} within {AUTO_MERGE_WAIT} seconds")
+
+    def _check_auto_merge_enabler(self, number: int) -> None:
+        args = (str(number), "--repo", self.ev.slug)
+        try:
+            result = json.loads(self._gh("pr", "view", *args, "--json", "autoMergeRequest", timeout=AUTO_MERGE_WAIT))
+        except (PublicationError, OSError, subprocess.SubprocessError, ValueError):
+            say(f"WARNING could not verify the auto-merge enabler for ledger pull request #{number}")
+            return
+        request = result.get("autoMergeRequest") if isinstance(result, dict) else None
+        actor = request.get("enabledBy") if isinstance(request, dict) else None
+        login = actor.get("login") if isinstance(actor, dict) else None
+        expected = os.environ.get("LEDGER_WRITER_LOGIN") or "github-actions[bot]"
+        if not isinstance(login, str) or login.casefold() != expected.casefold():
+            observed = login if isinstance(login, str) and login else "(unavailable)"
+            say(
+                f"WARNING auto-merge enabler mismatch for ledger pull request #{number}: expected {expected}, observed {observed}"
+            )
+
     def auto(self, commit: str) -> None:
         branch = planner.AUTO_BRANCH
         action, pull = self._decision(branch)
@@ -349,17 +443,7 @@ class Publisher:
         number = pull["number"]
         say(f"automatic ledger pull request #{number}")
         self._dispatch(branch)
-        self._gh(
-            "pr",
-            "merge",
-            str(number),
-            "--repo",
-            self.ev.slug,
-            "--auto",
-            "--squash",
-            "--match-head-commit",
-            commit,
-        )
+        self._enable_auto_merge(number, commit)
 
     def close_obsolete_auto(self) -> None:
         branch = planner.AUTO_BRANCH
