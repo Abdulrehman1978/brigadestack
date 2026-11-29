@@ -61,6 +61,20 @@ def _roots(config: Mapping[str, Any], key: str, defaults: Iterable[Path], target
     return tuple(_path(path, target) for path in paths)
 
 
+def instruction_byte_budget(target: Path, config: Mapping[str, Any] | None = None) -> tuple[int, str]:
+    """Return the per-file staleness budget and its configuration source."""
+    if config is None:
+        config = _read_config(target).get(_KEY, {})
+        if not isinstance(config, dict):
+            raise ValueError("expected an [instruction_staleness] table")
+    if "byte_budget" not in config:
+        return budgets.DEFAULT_LIMIT_BYTES, "brigade.budgets.DEFAULT_LIMIT_BYTES"
+    budget = _count(config["byte_budget"])
+    if budget < 1:
+        raise ValueError("byte_budget must be a positive 64-bit integer")
+    return budget, ".brigade/memory-care.toml [instruction_staleness].byte_budget"
+
+
 def retired_names(target: Path, config: Mapping[str, Any] | None = None) -> tuple[set[str], set[str], str]:
     """Return configured retired model and packaged retired tool names.
 
@@ -215,9 +229,7 @@ def _findings(target: Path) -> tuple[list[tuple[str, str, Finding]], dict[str, A
         for card in memory_cmd.config_from_mapping(care if root == target else _read_config(root)).card_roots
     )
     cards = _roots(config, "card_roots", default_cards, target)
-    budget = config.get("byte_budget", budgets.DEFAULT_LIMIT_BYTES)
-    if _count(budget) < 1:
-        raise ValueError("byte_budget must be a positive 64-bit integer")
+    budget, _ = instruction_byte_budget(target, config)
 
     models, tools, source = retired_names(target, config)
     names = (("retired-model", _pattern(models, family=True)), ("retired-tool", _pattern(tools, family=False)))

@@ -26,7 +26,7 @@ The effective project cap, fallback filenames and root markers each carry
 cap 32768 bytes, no fallbacks, and `.git` markers. Missing provenance, an
 unknown or unsupported version, unknown trust, or unknown read access produces
 `not_evaluated` before any document content read. Public errors contain opaque
-reason codes. Rejected path-bearing settings are never echoed.
+reason codes. Rejected path-bearing settings are excluded from output.
 
 Each raw fallback and root-marker list may contain at most 64 entries. Brigade
 checks both counts before encoding checks, trimming, invalid-entry filtering or
@@ -198,19 +198,32 @@ and [marker search](https://github.com/openai/codex/blob/a956835d020762cb2b57005
 
 ## Doctor integration
 
-When the Codex harness is selected, `brigade doctor` adds an
-`instruction-chain: codex` check. It discovers the top-level user-base
-`project_doc_max_bytes` at `$CODEX_HOME/config.toml` when `CODEX_HOME` is
-nonempty. Empty or unset uses `~/.codex/config.toml`. A custom home must exist
+Select the Codex harness explicitly or use a workspace configured for Codex.
+
+```sh
+brigade doctor --harness codex --target /approved/project --cwd /approved/project/sub
+```
+
+The `instruction-chain: codex` check appears in text and `--json` output.
+Relative `--cwd` paths use the invocation directory. `--target` bounds the
+root search, and cwd must be inside it. An explicit cwd also includes the
+Codex home as user scope, before project scope. Without `--cwd`, doctor
+inspects the target directory and shows the project chain only. Use `--full`
+to see successful implicit checks in text.
+
+Doctor looks for top-level settings at `$CODEX_HOME/config.toml` when
+`CODEX_HOME` is nonempty. Empty or unset uses `~/.codex/config.toml`. A custom home must exist
 and be a directory. Relative homes resolve against the doctor process's launch
 directory, even when the doctor target is another repository. Home and config
 symlinks are followed. A missing or invalid custom home reports `MANUAL`
 without falling back to the default home.
 
 Discovery uses the doctor's environment and launch directory, which may differ
-from a Codex session's environment. Only the top-level user-base cap is read.
-Profile, project, system, managed, and launch-time overrides remain unresolved.
-Doctor does not infer an active profile or observe an existing session.
+from a Codex session's environment. Doctor reads the top-level
+`project_doc_max_bytes`, `project_doc_fallback_filenames`, and
+`project_root_markers`. Omitted settings use the pinned defaults. Profile,
+project, system, managed, launch-time, trust, and permissions settings are
+unresolved. The installed Codex version and active session are unverified.
 
 Doctor opens configuration non-blocking and requires a regular file after
 opening. It reads at most 1,048,576 bytes (1,024 KiB), plus one byte to detect
@@ -239,43 +252,38 @@ continues to label an explicit value `caller-supplied`. Doctor adds no new
 structured fields to its result tuple or JSON envelope.
 
 Caps must be nonnegative integers. Booleans, negative values, strings, and
-other types report `MANUAL`. Zero reports `WARN`: project instruction loading
-is disabled under that cap, and instruction files were not inspected. Caps
-above the preview's 1,048,576-byte (1,024 KiB) instruction inspection ceiling
-report `MANUAL` without clamping or offering an unusable preview command.
-This Brigade resource ceiling is independent of the config-read bound and
-does not describe a Codex limit.
+other types report `MANUAL`. Zero disables project loading and reports
+`WARN`. An explicit `--cwd` can still show the user chain under a zero
+project cap. Caps above the preview's 1 MiB inspection ceiling report
+`MANUAL`. Brigade applies the same value as a per-file safety limit for
+the user-scope inspection. The user scope does not spend the project cap.
 
-Doctor feeds a positive cap within that ceiling into the existing preview,
-with the Codex 0.160.0 contract and stated assumptions: trust `trusted`, read
-access `full`, cwd equal to the doctor target, no fallback filenames, `.git`
-root markers, and no global scope. The detail retains `estimate, not observed`
-and `actual_session_observed: false`, even when the cap came from configuration.
-A configured cap does not establish the effective configuration or a live
-session's consumption. An illustrative summary, paraphrased from the detail:
+Doctor uses the Codex 0.160.0 preview with the discovered settings and assumes
+trusted configuration and full read access. The report labels the estimates
+with `actual_session_observed: false`. It lists user candidates first,
+followed by project files from root to cwd. Each row shows the raw UTF-8 file
+size, its scope's cumulative size, and its modeled contribution. The project
+total also shows the consumer cap and the modeled bytes consumed.
 
-> Configured user-base cap: 65,536 bytes (64 KiB). This fresh-disk chain estimate
-> leaves the active session unobserved and other configuration layers unresolved.
-
-Each selected file shows exact bytes, secondary KiB, contribution, and Brigade
-advisory budget. The check reports `OK` for a complete chain within a positive
-modeled cap, `WARN` for truncation or disabled loading, and `MANUAL` for
-unevaluated accounting. An `OK` applies only under the stated assumptions.
-Bodies are never included in the detail. Codex byte accounting and Brigade
-advisory budgets remain separate from OpenClaw characters, which retain their
-UTF-16 code-unit accounting and trimming rules.
+The per-file Brigade advisory budget comes from `brigade.budgets.DEFAULT_LIMIT_BYTES`
+or `[instruction_staleness].byte_budget` in the target's
+`.brigade/memory-care.toml`. An over-budget advisory annotation leaves the
+Codex cap and accounting unchanged. The check reports `OK` for a complete
+chain within a positive modeled cap, `WARN` for truncation or disabled
+project loading, and `MANUAL` when accounting or the advisory budget is
+uncertain. The detail contains metadata and excludes file bodies.
 
 When truncation is modeled, reduce startup instructions or increase
 `project_doc_max_bytes` if the full chain is necessary. Configuration changes
 require a new run or restarted session. The cap applies once across the selected
 chain for one cwd, with each file consuming that shared byte budget.
-Moving content into a nested
-instruction file helps only where that file is excluded from the selected
-chain. Doctor inspects the target chain, so nested chains below it need the
-preview command with an explicit `--cwd`.
+Moving content into a nested instruction file helps only where that file is
+outside the selected chain. Inspect a nested chain by passing its directory
+as `--cwd`.
 
-When the cap is known and within the resource ceiling, `WARN` and `MANUAL`
-results retain the explicit preview remedy with `--project-doc-max-bytes <N>`.
+For an implicit cwd with default filename settings and a known cap within
+the resource ceiling, doctor can show a preview command with
+`--project-doc-max-bytes <N>`.
 An unknown cap requires a known effective value before rerunning preview.
 Doctor offers no executable default-cap remedy for that case. The command enables extras
 first when needed and quotes targets without control characters or backticks.
@@ -284,6 +292,5 @@ the detail states that preview is unsupported and offers no rerun command.
 Doctor writes no configuration or instruction files, invokes no Codex process
 or model, installs no tools, and performs no repository trimming.
 
-This doctor integration covers slice 1 of issue #2088. Existing-session
-consumption and automatic effective-config observation remain outside this
-slice.
+Use `brigade context preview` to model a known effective configuration with
+explicit settings for all scopes.

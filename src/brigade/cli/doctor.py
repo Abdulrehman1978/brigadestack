@@ -13,9 +13,10 @@ def register(sub: argparse._SubParsersAction) -> None:
         help="Verify a target workspace (target-scoped checks only unless --operator).",
     )
     p_doctor.add_argument("--target", "-t", type=Path, default=Path("."))
+    p_doctor.add_argument("--cwd", type=Path, help="Inspect Codex user and project instructions from this directory.")
     p_doctor.add_argument(
         "--harness",
-        choices=["generic", "openclaw", "hermes"],
+        choices=["generic", "openclaw", "hermes", "codex"],
         default="generic",
     )
     p_doctor.add_argument(
@@ -40,6 +41,7 @@ def register(sub: argparse._SubParsersAction) -> None:
 def dispatch(args) -> int:
     from .. import doctor as doctor_mod
 
+    cwd_options = {"cwd": args.cwd} if args.cwd is not None else {}
     return doctor_mod.run(
         target=args.target,
         harness=args.harness,
@@ -47,4 +49,5 @@ def dispatch(args) -> int:
         full=args.full,
         operator=args.operator,
         agent=args.agent,
+        **cwd_options,
     )

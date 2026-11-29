@@ -1,4 +1,4 @@
-"""Doctor estimate of the Codex project instruction chain (#1564)."""
+"""Doctor estimate of the Codex instruction chain (#1564)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 from pathlib import Path
+from typing import Any
 
 from . import extras
 from .codex_user_config import read_user_base_cap
@@ -32,19 +33,64 @@ def _bytes(value: int) -> str:
     return f"{value:,} bytes ({whole:,}{fraction} KiB)"
 
 
-def check_codex_instruction_chain(target: Path) -> CheckResult:
-    """Estimate the chain under a discovered user-base cap and stated assumptions.
+def _present_home(home: Path | None) -> Path | None:
+    if home is None:
+        return None
+    try:
+        home.lstat()
+    except FileNotFoundError:
+        return None
+    return home
+
+
+def _file_details(rows: list[dict[str, Any]], advisory: int | None, *, include_scope: bool) -> list[str]:
+    parts = []
+    for row in rows:
+        label = json.dumps(row["path"], ensure_ascii=True).replace("`", "\\u0060")
+        scope = "user" if row["scope"] == "global" else "project"
+        size, cumulative = row["size_bytes"], row["cumulative_selected_bytes"]
+        description = f"{label} {_bytes(size)} {row['contribution']}"
+        if cumulative is not None:
+            description += f", cumulative {_bytes(cumulative)}"
+        if row["consumed_raw_bytes"] is not None:
+            description += f", consumed {_bytes(row['consumed_raw_bytes'])}"
+        if advisory is not None:
+            over = ", over advisory budget" if size > advisory else ""
+            description += f" (Brigade advisory budget {_bytes(advisory)}{over})"
+        parts.append(f"{scope} {description}" if include_scope else description)
+    return parts
+
+
+def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> CheckResult:
+    """Estimate the chain under discovered user-base settings and stated assumptions.
 
     Configuration provenance does not establish effective settings or observed
     session consumption. The preview itself remains caller-supplied only.
     """
     from . import context_preview
+    from .instruction_staleness import instruction_byte_budget
 
-    cap = read_user_base_cap()
+    cap = read_user_base_cap(include_filenames=True)
+    explicit_cwd = cwd is not None
+    try:
+        working = Path(os.path.abspath(cwd.expanduser())) if cwd is not None else target
+    except (OSError, RuntimeError, ValueError):
+        return (MANUAL, _CODEX_CHAIN_NAME, "not evaluated (cwd unavailable). Installed Codex version unverified.")
+    working_label = "target"
+    if explicit_cwd:
+        working_label = (
+            json.dumps(working.relative_to(target).as_posix()).replace("`", "\\u0060")
+            if working.is_relative_to(target)
+            else "explicit (outside target)"
+        )
+    fallback_source = "default-assumption" if cap.fallback_filenames is None else "user-base-config"
+    marker_source = "default-assumption" if cap.root_markers is None else "user-base-config"
+    user_scope = "Codex home" if explicit_cwd else "none"
     over_ceiling = cap.value is not None and cap.value > context_preview.RESOURCE_MAX_BYTES
     assumptions = (
         f"estimate, not observed (codex {_CODEX_CHAIN_VERSION} contract; assumed trust=trusted, "
-        "read_access=full, cwd=target, fallbacks=none, root markers=.git, no global scope); "
+        f"read_access=full, cwd={working_label}, fallback source {fallback_source}, "
+        f"root marker source {marker_source}, user scope={user_scope}); installed Codex version unverified; "
         "Fresh-disk chain estimate. Active session not observed. actual_session_observed: false; "
         "profile, project, system, managed, and launch-time overrides unresolved; "
         "config discovery uses the doctor's environment and launch directory, which may differ from a Codex session; "
@@ -77,7 +123,12 @@ def check_codex_instruction_chain(target: Path) -> CheckResult:
     explicitly_off = os.environ.get("BRIGADE_EXTRAS", "").strip().lower() in {"0", "false", "no", "off"}
     persistent = extras.marker_path().is_file() and not explicitly_off
     enable = "" if persistent else "run `brigade extras on` (or set BRIGADE_EXTRAS=1), then "
-    if target_text.isprintable() and "`" not in target_text:
+    if explicit_cwd or cap.fallback_filenames is not None or cap.root_markers is not None:
+        remedy = (
+            f"{enable}run brigade context preview with the same target and cwd, effective settings, "
+            "and an explicit Codex home and global safety limit to include user scope"
+        )
+    elif target_text.isprintable() and "`" not in target_text:
         quoted = shlex.quote(target_text)
         remedy = (
             f"{enable}replace assumptions with effective settings and run "
@@ -97,7 +148,7 @@ def check_codex_instruction_chain(target: Path) -> CheckResult:
         )
     if cap.value is None:
         return (MANUAL, _CODEX_CHAIN_NAME, f"not evaluated ({cap.reason}); {assumptions}; {remedy}")
-    if cap.value == 0:
+    if cap.value == 0 and not explicit_cwd:
         return (
             WARN,
             _CODEX_CHAIN_NAME,
@@ -105,15 +156,19 @@ def check_codex_instruction_chain(target: Path) -> CheckResult:
             f"{assumptions}; {remedy}",
         )
     try:
+        codex_home = _present_home(cap.home) if explicit_cwd else None
         result = context_preview.preview(
             target=target,
-            cwd=target,
+            cwd=working,
             codex_version=_CODEX_CHAIN_VERSION,
             trust="trusted",
             read_access="full",
             assume_codex_defaults=True,
             project_doc_max_bytes=cap.value,
-            codex_home=None,
+            fallback_filenames=cap.fallback_filenames,
+            root_markers=cap.root_markers,
+            codex_home=codex_home,
+            global_max_bytes=context_preview.RESOURCE_MAX_BYTES if codex_home is not None else None,
         )
     except Exception as exc:  # noqa: BLE001 - doctor must stay advisory
         return (MANUAL, _CODEX_CHAIN_NAME, f"not evaluated ({type(exc).__name__}); {assumptions}; {remedy}")
@@ -126,30 +181,53 @@ def check_codex_instruction_chain(target: Path) -> CheckResult:
             f"not evaluated (reasons: {reason_text}); {assumptions}; "
             "preview is unsupported on this platform (requires POSIX nofollow capabilities)",
         )
-    if result["status"] != "complete" or result["matches_codex"] is not True:
+    if result["status"] == "not_evaluated":
         return (MANUAL, _CODEX_CHAIN_NAME, f"not evaluated (reasons: {reason_text}); {assumptions}; {remedy}")
+
+    parts = [assumptions]
+    try:
+        advisory, advisory_source = instruction_byte_budget(target)
+        parts.append(f"Brigade per-file advisory budget {_bytes(advisory)} from {advisory_source}")
+    except (OSError, ValueError, RecursionError):
+        advisory = None
+        parts.append("Brigade advisory budget unknown (invalid or unreadable memory-care configuration)")
+
+    rows = result["files"]
     totals = result["totals"]["project"]
-    rows = [row for row in result["files"] if row["scope"] == "project"]
-    parts = [
-        f"{assumptions}; selected {_bytes(totals['selected_bytes'])} / cap {_bytes(cap.value)}, "
-        f"consumed {_bytes(totals['consumed_raw_bytes'])}"
-    ]
-    for row in rows:
-        advisory = row["brigade_advisory_budget_bytes"]
-        advisory_text = f" (Brigade advisory budget {_bytes(advisory)})" if advisory is not None else ""
-        label = json.dumps(row["path"], ensure_ascii=True)
-        parts.append(f"{label} {_bytes(row['size_bytes'])} {row['contribution']}{advisory_text}")
-    if not rows:
+    if explicit_cwd:
+        user = result["totals"]["global"]
+        parts.append(f"user inspection safety limit {_bytes(context_preview.RESOURCE_MAX_BYTES)} from Brigade")
+        parts.append(
+            f"user selected {_bytes(user['selected_bytes'])}, consumed {_bytes(user['consumed_raw_bytes'])}"
+            if user["selected_bytes"] is not None
+            else "user accounting not evaluated"
+        )
+        if not any(row["scope"] == "global" for row in rows) and user["selected_bytes"] == 0:
+            parts.append("no user instruction files selected")
+    prefix = "project " if explicit_cwd else ""
+    if totals["selected_bytes"] is not None:
+        parts.append(
+            f"{prefix}selected {_bytes(totals['selected_bytes'])} / cap {_bytes(cap.value)}, "
+            f"consumed {_bytes(totals['consumed_raw_bytes'])}"
+        )
+    else:
+        parts.append("project accounting not evaluated")
+    parts.extend(_file_details(rows, advisory, include_scope=explicit_cwd))
+    if cap.value == 0:
+        parts.append("project instruction loading disabled under this cap")
+    elif not any(row["scope"] == "project" for row in rows) and totals["selected_bytes"] == 0:
         parts.append("no project instruction files selected")
     if reasons:
         parts.append(f"notes: {', '.join(reasons)}")
     parts.append("consumer cap is separate from Brigade advisory budgets")
     truncated = any(row["contribution"] in {"truncated", "cap_exhausted"} for row in rows)
+    if result["status"] != "complete" or result["matches_codex"] is not True:
+        return (MANUAL, _CODEX_CHAIN_NAME, "; ".join([*parts, remedy]))
     if truncated:
         parts.append(
             "reduce startup instructions or increase project_doc_max_bytes if the full chain is necessary; "
             "configuration changes require a new run or restarted session"
         )
         parts.append(remedy)
-        return (WARN, _CODEX_CHAIN_NAME, "; ".join(parts))
-    return (OK, _CODEX_CHAIN_NAME, "; ".join(parts))
+    status = WARN if truncated or cap.value == 0 else MANUAL if advisory is None else OK
+    return (status, _CODEX_CHAIN_NAME, "; ".join(parts))
