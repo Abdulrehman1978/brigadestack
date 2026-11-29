@@ -189,8 +189,6 @@ from pathlib import Path
 from contextlib import closing,redirect_stderr
 from brigade import __version__,distribution,update_notify as n,update_cmd as u
 assert distribution.is_npm()
-# The pinned v0.32.1 wheel predates #2940's transport and opt-out User-Agent.
-legacy_refresh=__version__=='0.32.1'
 log=Path(${JSON.stringify(sentinel)})
 def denied(*a,**kw):
  log.write_text('forbidden'); raise AssertionError('unexpected update side effect')
@@ -200,10 +198,7 @@ def fetch(request,timeout):
  requests.append((request,timeout))
  response=io.BytesIO(b'{"latest":"98.0.0"}'); response.status=200
  return closing(response)
-if legacy_refresh:
- n.urllib.request.urlopen=fetch
-else:
- n._open_version_request=fetch
+n._open_version_request=fetch
 n.subprocess.Popen=lambda *a,**kw: spawns.append((a,kw))
 class TTY(io.StringIO):
  def isatty(self): return True
@@ -226,7 +221,7 @@ for extra in ({},{'DO_NOT_TRACK':'1'},{'BRIGADE_TELEMETRY':'0'}):
  request,timeout=requests[0]
  assert request.full_url=='https://check.brigade.tools/v1/version' and request.get_method()=='GET' and request.data is None and timeout==5
  if extra:
-  assert dict(request.header_items())=={'User-agent':'Python-urllib' if legacy_refresh else 'brigadestack-update-check'}
+  assert dict(request.header_items())=={'User-agent':'brigadestack-update-check'}
  else:
   assert request.get_header('User-agent')==f'brigadestack/{__version__} ({platform.system()})'
   assert request.get_header('X-brigade-channel')=='npm'

@@ -1,5 +1,5 @@
 {
-  "version": "0.32.1",
+  "version": "0.33.0",
   "uvVersion": "0.12.23",
   "pythonVersion": "3.12.15",
   "pythonBuild": "20261003",
@@ -44,18 +44,18 @@
       "binarySha256": "70742ae9bd9f64f984fd69126662cfda5c03558bcb40075b2263833e4075f744"
     }
   },
-  "payloadVersion": "0.32.1",
+  "payloadVersion": "0.33.0",
   "payloadWheel": {
     "distribution": "brigadestack",
-    "url": "https://files.pythonhosted.org/packages/9b/42/139547f8d1baf2d10d91b66822c4afd283b28174aa3f332b422ee49e6542/brigadestack-0.32.1-py3-none-any.whl",
-    "sha256": "8e59e0162d4ca63dc5d262fdceaadde1853b193ed3e31d1c2755c9f82fea5dd4",
-    "releaseTag": "v0.32.1",
-    "sourceCommit": "088da09cb0561c62e5121156b07dfdffe6807f9c",
+    "url": "https://files.pythonhosted.org/packages/f1/27/68c57a72c7d7c06d1f97c121407b80aa38f866705a2bcbed90508d15b288/brigadestack-0.33.0-py3-none-any.whl",
+    "sha256": "039f73db8e19d796845851c8b4b52a2e7882c075cd0b3e7d6d4b7299a1ba095f",
+    "releaseTag": "v0.33.0",
+    "sourceCommit": "6117a9ff1512af7bb99d4d99d4c340b5575a8ee7",
     "componentManifest": {
-      "url": "https://github.com/escoffier-labs/brigadestack/releases/download/v0.32.1/component-manifest-v1.json",
-      "sha256": "f9550013ac429bcb5696dce17ad91a222125825155e1b6496c3bf6e711dff671",
-      "checksumsUrl": "https://github.com/escoffier-labs/brigadestack/releases/download/v0.32.1/checksums.txt",
-      "checksumsSha256": "a071a3980e166e4ea9226b0bedcaaef4ead67a9603f933932b8d99f5fd27394d"
+      "url": "https://github.com/escoffier-labs/brigadestack/releases/download/v0.33.0/component-manifest-v1.json",
+      "sha256": "930a54a733391d6169e92e5a3d475b4e508ae6a6da2e01d3850be12a44bfa5de",
+      "checksumsUrl": "https://github.com/escoffier-labs/brigadestack/releases/download/v0.33.0/checksums.txt",
+      "checksumsSha256": "5e960f170d7a06cd7056b40ce4a266406567ca00ff2118527affc0d4e8d0b9f5"
     }
   }
 }
