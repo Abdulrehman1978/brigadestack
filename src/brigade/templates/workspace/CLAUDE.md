@@ -10,11 +10,10 @@
 
 The canonical memory owner on this workspace is **{{memory_owner_name}}**. Keep local session context in Claude Code, and write durable knowledge (absent from the repo, git history, or existing cards) to `.claude/memory-handoffs/` with `brigade handoff draft` after checking `brigade memory search`. Otherwise end with `Nothing durable: <reason>` and write no file.
 
-## Brigade work loop (Mandatory)
+## Brigade work loop
 
-Route real work through Brigade so its outcome ledger fills:
 - Start with `brigade work brief` (invoke `brigade-work`).
-- Run meaningful checks via `brigade work verify run --target . --command "<test>" --capture auto` (not raw). Use `brigade outcome capture` if capturing after the fact.
+- Check `brigade work mode show` for the workspace. In Strict, use `brigade work verify run --target . --command "<test>" --capture auto`. In Off and Observe, run checks directly or use the same command for an optional receipt.
 - For large scoping work, invoke `ultra-work-scout` first.
 
 ## Token Glace

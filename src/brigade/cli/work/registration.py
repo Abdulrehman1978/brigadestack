@@ -128,7 +128,7 @@ def register(sub: argparse._SubParsersAction) -> None:
             )
     p_work_mode = work_sub.add_parser(
         "mode",
-        help="Show or set the work-loop mode: strict (default), observe or off. Aliases: engineer/enforced=strict, yolo=off.",
+        help="Show or set the work-loop mode: strict, observe or off. Aliases: engineer/enforced=strict, yolo=off.",
     )
     mode_sub = p_work_mode.add_subparsers(dest="mode_command", metavar="<mode-command>")
     mode_sub.required = True

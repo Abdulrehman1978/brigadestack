@@ -51,17 +51,15 @@ Write a handoff only for knowledge the repo, git history, or a card lacks: a roo
 
 Write handoffs with `brigade handoff draft` (or to your harness's inbox {{handoff_inboxes}} as `<YYYY-MM-DD-HHMM>-<slug>.md` using `TEMPLATE.md` / `brigade handoff-template`). Do not edit canonical memory directly unless this is the memory owner.
 
-## Daily Work Loop (Mandatory)
+## Daily Work Loop
 
-This repo or workspace is Brigade-wired, so real work flows THROUGH Brigade and its outcome ledger and learning ratchet fill instead of sitting empty. Invoke the `brigade-work` skill and follow it:
+This repo or workspace is Brigade-wired, so agents can share pending work and durable knowledge. Follow the `brigade-work` skill:
 - **Start:** `brigade work brief --target .` (or `brigade daily status --target .`) to see pending work before deciding what to do.
-- **Verify through Brigade, not raw:** when a test or check result should count, run `brigade work verify run --target . --command "<your test>" --capture auto` instead of running it bare. This writes a receipt with the real exit code.
-- **Capture the outcome:** `--capture auto` records it. A typed id still works after the fact with `brigade outcome capture`. A failure is signal too.
+- **Checks:** Check `brigade work mode show` for the workspace. In Strict, use `brigade work verify run --target . --command "<test>" --capture auto`. In Off and Observe, run checks directly or use the same command for an optional receipt.
+- **When recording a receipt:** `--capture auto` records the outcome. Use `brigade outcome capture` with an artifact id to capture it later.
 - **Finish:** Memory Handoff only if durable (above).
 
-Running tests raw produces no signal. If `brigade outcome rank --target .` ever says "ranking: none", the loop is not being fed - this is the difference between Brigade installed and Brigade used.
-
-For large or ambiguous tasks, invoke the `ultra-work-scout` skill before editing. It scopes parallel Scout questions, keeps ownership with the main agent, and still routes final verification through Brigade.
+For large or ambiguous tasks, invoke the `ultra-work-scout` skill before editing. It scopes parallel Scout questions and keeps ownership with the main agent.
 
 ## Self-Improvement
 

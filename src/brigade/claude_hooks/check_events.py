@@ -102,7 +102,7 @@ def _on_event(
         else verification_mode.governing_modes(command, payload.get("cwd"), target)
     )
     for governed, mode in modes:
-        if mode == "observe" or (unclassified and mode == "off"):
+        if mode == "observe":
             # The pin and home policy apply to every destination, as they do for write tracking.
             if governed != target and rt.effective_hook_target({"cwd": str(governed)}, pin=pin) != governed:
                 continue

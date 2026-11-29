@@ -31,7 +31,7 @@ DEFAULT_RUN_LOCK_WAIT_SECONDS = 0.0
 # their opt-out lives in a per-user record outside the repo (see work_mode).
 WORK_MODES = ("strict", "observe", "off")
 ABSENT_WORK_MODE = "strict"
-NEW_INSTALL_WORK_MODE = "strict"
+NEW_INSTALL_WORK_MODE = "off"
 # Legacy names are accepted on reads and by mode set; writers emit canonical names.
 LEGACY_WORK_MODE_ALIASES = {"engineer": "strict", "enforced": "strict", "yolo": "off"}
 
@@ -50,7 +50,7 @@ class Config:
     # Absent on repo installs until the operator sets an explicit path.
     memory_recall_target: str | None = None
     run_record: str = "metadata-only"
-    work_mode: str = NEW_INSTALL_WORK_MODE
+    work_mode: str = ABSENT_WORK_MODE
 
 
 def validate_work_mode(value: Any) -> str:

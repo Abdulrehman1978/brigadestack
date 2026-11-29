@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import brigade
-from brigade import cli, config, localio, work_mode
+from brigade import cli, config, localio, receipts_cmd, work_mode
 from brigade.claude_hooks import classify, install_cmd, runtime
 from brigade.install import install_selection
 from brigade.repos_cmd import adoption
@@ -26,10 +26,12 @@ LEAK_LINE = 'api_key = "AKIAIOSFODNN7EXAMPLE0123456789"\n'
 ZERO40 = "0" * 40
 
 
-def _wired(tmp_path: Path, *, harnesses: tuple[str, ...] = ("claude",), name: str = "repo") -> Path:
+def _wired(
+    tmp_path: Path, *, harnesses: tuple[str, ...] = ("claude",), name: str = "repo", mode: str | None = None
+) -> Path:
     target = tmp_path / name
     selection = Selection(depth="repo", harnesses=list(harnesses), owner=harnesses[0], includes=[])
-    assert install_selection(target, selection) == 0
+    assert install_selection(target, selection, work_mode=mode) == 0
     return target
 
 
@@ -188,7 +190,7 @@ def test_yolo_workspace_session_is_blocked_for_enforced_child_repo(tmp_path: Pat
     _set_mode(workspace, "off", capsys)
     child = workspace / "child"
     selection = Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])
-    assert install_selection(child, selection) == 0
+    assert install_selection(child, selection, work_mode="strict") == 0
     capsys.readouterr()
     assert "Stop" in _settings_events(workspace)
     monkeypatch.setattr(runtime, "_run_brief", lambda _repo: "work brief: test")
@@ -248,7 +250,7 @@ def test_unenforced_session_with_a_handoff_gets_no_stop_note(tmp_path: Path, mon
 def test_strict_workspace_replaces_an_off_child_note(tmp_path: Path, monkeypatch, capsys) -> None:
     # Session repos are visited before the cwd, so the off child claims the note first
     # and the receipted strict workspace replaces it.
-    workspace = _wired(tmp_path, name="workspace")
+    workspace = _wired(tmp_path, name="workspace", mode="strict")
     child = workspace / "child"
     assert install_selection(child, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])) == 0
     _set_mode(child, "off", capsys)
@@ -271,7 +273,12 @@ def test_off_workspace_with_receipted_strict_child_keeps_the_strict_note(tmp_pat
     workspace = _wired(tmp_path, name="workspace")
     _set_mode(workspace, "off", capsys)
     child = workspace / "child"
-    assert install_selection(child, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])) == 0
+    assert (
+        install_selection(
+            child, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[]), work_mode="strict"
+        )
+        == 0
+    )
     capsys.readouterr()
     monkeypatch.setattr(runtime, "_run_brief", lambda _repo: "work brief: test")
     monkeypatch.setattr(runtime, "_run_recall", lambda *_args, **_kwargs: "")
@@ -343,7 +350,7 @@ def test_mode_set_rejects_unknown_mode_without_naming_the_alias(tmp_path: Path, 
 
 
 def test_yolo_brief_drops_verification_wording(tmp_path: Path, capsys) -> None:
-    target = _wired(tmp_path)
+    target = _wired(tmp_path, mode="strict")
     assert cli.main(["work", "brief", "--target", str(target)]) == 0
     assert "Verify captured through Brigade" in capsys.readouterr().out
     _set_mode(target, "off", capsys)
@@ -378,7 +385,7 @@ def _unreceipted_session(repo: Path, session_id: str = "yolo-session") -> None:
 @pytest.mark.parametrize("mode", ["observe", "off"])
 def test_adoption_reports_unenforced_modes_and_never_bypassed(tmp_path: Path, capsys, mode) -> None:
     workspace = tmp_path / "workspace"
-    repo = _wired(workspace / "repos", name="claude")
+    repo = _wired(workspace / "repos", name="claude", mode="strict")
     (workspace / ".brigade").mkdir(parents=True)
     (workspace / ".brigade" / "repos.toml").write_text(
         '[[repo]]\nid = "claude"\nlabel = "claude repo"\npath = "repos/claude"\nenabled = true\nexpect_brigade = true\n'
@@ -417,7 +424,7 @@ def test_doctor_and_status_show_mode_and_rails(tmp_path: Path, capsys) -> None:
 
 
 def test_rails_are_independent_of_mode_and_warn_once(tmp_path: Path, capsys) -> None:
-    target = _wired(tmp_path)
+    target = _wired(tmp_path, mode="strict")
     assert cli.main(["work", "rails", "check", "--target", str(target)]) == 0
     assert cli.main(["work", "rails", "off", "--target", str(target)]) == 0
     first = capsys.readouterr().err
@@ -617,16 +624,89 @@ def test_session_integrity_scan_runs_in_yolo_mode(tmp_path: Path, monkeypatch, c
     assert any("session directory integrity refused" in issue for issue in result["issues"])
 
 
-def test_init_yolo_prints_yolo_agent_workflow(tmp_path: Path, capsys) -> None:
+@pytest.mark.parametrize("depth", ["repo", "workspace"])
+def test_init_defaults_to_off_and_offers_optional_receipts(tmp_path: Path, capsys, depth) -> None:
     target = tmp_path / "fresh"
-    args = ["init", "--target", str(target), "--depth", "repo", "--harnesses", "claude"]
-    assert cli.main([*args, "--yolo"]) == 0
-    yolo_out = capsys.readouterr().out
-    assert "off work mode" in yolo_out
-    assert "THROUGH brigade" not in yolo_out and "outcome capture" not in yolo_out
+    options = ["--depth", depth, "--harnesses", "claude", "--no-care", "--full"]
+    assert cli.main(["init", "--target", str(target), *options]) == 0
+    out = capsys.readouterr().out
+    assert "work mode: off" in out
+    assert "optional" in out and "brigade work verify run" in out
+    assert json.loads(config.config_path(target).read_text())["work"] == {"mode": "off"}
+    assert set(install_cmd.MANAGED_EVENTS) <= set(_settings_events(target))
+    for name in ("AGENTS.md", "CLAUDE.md", "INSTALL_FOR_AGENTS.md", ".claude/skills/brigade-work/SKILL.md"):
+        instructions = (target / name).read_text(encoding="utf-8")
+        assert "brigade work mode show" in instructions
+        assert "run checks directly" in instructions
     other = tmp_path / "enforced"
-    assert cli.main(["init", "--target", str(other), "--depth", "repo", "--harnesses", "claude"]) == 0
+    assert cli.main(["init", "--target", str(other), *options, "--strict"]) == 0
     assert "verify THROUGH brigade" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("entry", [("init",), ("operator", "quickstart")])
+@pytest.mark.parametrize(
+    ("marker", "mode", "expected"),
+    [
+        (".brigade", None, "strict"),
+        (".solo-mise", None, "strict"),
+        (".brigade", "strict", "strict"),
+        (".brigade", "observe", "observe"),
+        (".brigade", "off", "off"),
+        (".brigade", "engineer", "strict"),
+        (".solo-mise", "enforced", "strict"),
+        (".solo-mise", "yolo", "off"),
+    ],
+)
+def test_setup_keeps_existing_work_mode(tmp_path, capsys, entry, marker, mode, expected):
+    target = tmp_path / "existing"
+    path = target / marker / "config.json"
+    path.parent.mkdir(parents=True)
+    data = {"version": 1, "depth": "repo", "owner": "codex", "harnesses": ["codex"], "verify_runs_keep": 17}
+    if mode is not None:
+        data["work"] = {"mode": mode}
+    path.write_text(json.dumps(data))
+    assert work_mode.resolve_mode(target) == expected
+    assert cli.main([*entry, "--target", str(target), "--depth", "repo", "--harnesses", "codex", "--no-care"]) == 0
+    updated = json.loads(config.config_path(target).read_text())
+    assert updated["work"] == {"mode": expected}
+    assert updated["verify_runs_keep"] == 17
+    assert f"work mode: {expected}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("entry", [("init",), ("operator", "quickstart")])
+@pytest.mark.parametrize("marker", [".brigade", ".solo-mise"])
+def test_setup_with_workspace_marker_but_no_config_stays_strict(tmp_path, entry, marker):
+    (tmp_path / marker).mkdir()
+    assert cli.main([*entry, "--target", str(tmp_path), "--depth", "repo", "--harnesses", "codex", "--no-care"]) == 0
+    assert json.loads(config.config_path(tmp_path).read_text())["work"] == {"mode": "strict"}
+
+
+def test_fresh_off_install_allows_signed_receipt_and_keeps_push_gate_independent(tmp_path, capsys, monkeypatch):
+    target = tmp_path / "repo"
+    target.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("BRIGADE_RECEIPT_SIGNING_KEY_FILE", raising=False)
+    subprocess.run(["git", "init", "-q"], cwd=target, check=True)
+    assert cli.main(["init", "--target", str(target), "--depth", "repo", "--harnesses", "codex", "--no-care"]) == 0
+    capsys.readouterr()
+    assert work_mode.resolve_mode(target) == "off"
+    assert work_mode.rails_enabled(target)
+    gate = ["work", "verify", "push-gate", "status", "--target", str(target), "--json"]
+    assert cli.main(gate) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["mode"] == "off" and not status["wired"] and not status["will_run"]
+    assert cli.main(["receipts", "keygen", "--target", str(target)]) == 0
+    capsys.readouterr()
+    command = json.dumps([sys.executable, "-c", "print('checked')"])
+    assert cli.main(["work", "verify", "run", "--target", str(target), "--argv-json", command, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "completed"
+    assert cli.main(["receipts", "verify", "--target", str(target), "--json"]) == 0
+    checks = json.loads(capsys.readouterr().out)["artifacts"]
+    assert any(item["check"] == "digest_signature" and item["status"] == receipts_cmd.SIGNED_OK for item in checks)
+    _set_mode(target, "strict", capsys)
+    assert cli.main(gate) == 0
+    assert json.loads(capsys.readouterr().out) == status
 
 
 def test_unsupported_config_version_cannot_turn_rails_off(tmp_path: Path) -> None:
@@ -984,19 +1064,18 @@ def test_init_mode_flags_write_canonical_mode(tmp_path, capsys, flag, stored):
         assert "Agent: observe work mode" in out and "brigade work mode set strict" in out
 
 
-def test_observe_brief_requires_explicit_recording(tmp_path, capsys):
+def test_observe_brief_distinguishes_observations_from_receipts(tmp_path, capsys):
     target = _wired(tmp_path)
     _set_mode(target, "observe", capsys)
     assert (
         "INFO",
         "work mode",
-        "observe: checks are not enforced. Recording requires `brigade work verify run`",
+        "observe: supported hooks record check observations. `brigade work verify run` creates a receipt",
     ) in work_mode.doctor_checks(target)
     assert cli.main(["work", "brief", "--target", str(target)]) == 0
-    assert (
-        "work_mode: observe (checks are not enforced. Recording requires `brigade work verify run`"
-        in capsys.readouterr().out
-    )
+    out = capsys.readouterr().out
+    assert "work_mode: observe (checks can run directly. `brigade work verify run` creates a receipt)" in out
+    assert "observed_checks: `brigade work checks` shows supported hook observations" in out
 
 
 @pytest.mark.parametrize("mode", ["strict", "engineer", "enforced"])

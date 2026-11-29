@@ -101,6 +101,8 @@ Quickstart runs these local-only steps:
 
 It does not start daemons, install hooks, publish, push, tag, or mutate remotes.
 
+After applying, quickstart reports the work mode. Fresh workspaces start in `off`, with optional receipts through `brigade work verify run`. To enable verification enforcement, run `brigade work mode set strict --target ./my-repo`.
+
 ## What To Commit
 
 If the target is a git repo, commit repo-shareable source files only. Keep generated and local state ignored.
