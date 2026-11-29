@@ -21,6 +21,7 @@ def _wired(tmp_path: Path) -> Path:
         install_selection(
             target,
             Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[]),
+            work_mode="strict",
         )
         == 0
     )

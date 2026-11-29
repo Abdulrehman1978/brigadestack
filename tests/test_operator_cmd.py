@@ -1284,6 +1284,8 @@ def test_operator_quickstart_minimal_default_footprint(tmp_path, capsys):
     assert cli.main(["operator", "quickstart", "--target", str(tmp_path), "--harnesses", "codex", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "ok"
+    assert payload["work_mode"] == "off"
+    assert json.loads((tmp_path / ".brigade/config.json").read_text())["work"] == {"mode": "off"}
     portable = next(step for step in payload["steps"] if step["id"] == "portable-bootstrap")
     assert portable["status"] == "skipped"
     assert (tmp_path / "AGENTS.md").is_file()

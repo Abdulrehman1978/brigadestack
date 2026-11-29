@@ -29,7 +29,7 @@ from brigade.selection import Selection
 def _wired_claude(tmp_path: Path) -> Path:
     target = tmp_path / "repo"
     selection = Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])
-    assert install_selection(target, selection) == 0
+    assert install_selection(target, selection, work_mode="strict") == 0
     return target
 
 
@@ -1920,7 +1920,7 @@ def test_stop_does_not_block_read_only_or_repeated_stop(tmp_path: Path, monkeypa
 def test_stop_quotes_target_in_replacement_guidance(tmp_path: Path, monkeypatch):
     target = tmp_path / "repo with spaces"
     selection = Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])
-    assert install_selection(target, selection) == 0
+    assert install_selection(target, selection, work_mode="strict") == 0
     monkeypatch.setattr(runtime, "_run_brief", lambda repo: "brief")
     runtime.handle_payload("SessionStart", _payload(target, "SessionStart", session_id="write"))
     runtime.handle_payload(
@@ -2491,7 +2491,7 @@ def test_posttool_failure_keeps_routed_failure_in_the_loop(tmp_path: Path):
 def _configured_git_repo(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     selection = Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])
-    assert install_selection(path, selection) == 0
+    assert install_selection(path, selection, work_mode="strict") == 0
     subprocess.run(["git", "init", "-q"], cwd=path, check=True, capture_output=True, text=True)
     subprocess.run(
         ["git", "config", "user.email", "test@example.invalid"],
@@ -4181,15 +4181,23 @@ def test_incomplete_attribution_keeps_write_evidence(target):
 
 @pytest.mark.parametrize("mode", ["observe", "off"])
 def test_claude_unclassified_capture(target, monkeypatch, mode):
-    from brigade import observed_checks
+    from brigade import lesson_activity, observed_checks
 
+    monkeypatch.setattr(observed_checks, "_capture_clock", lambda: 0.0)
     monkeypatch.setattr(runtime.work_mode, "resolve_mode", lambda _target: mode)
+    lessons = []
+    monkeypatch.setattr(lesson_activity, "on_event", lambda _target, event, _payload: lessons.append(event))
     command = "echo " + "x" * 70_000
     event = "PostToolUse"
     result = runtime.handle_payload(event, _payload(target, event, tool_name="Bash", tool_input={"command": command}))
     assert result is None
-    (record,) = observed_checks.read_checks(target)[0]
-    assert (record.tool, record.status, record.exit_code) == ("unclassified", "unknown", None)
+    assert lessons == [event]
+    records = observed_checks.read_checks(target)[0]
+    if mode == "off":
+        assert records == []
+    else:
+        (record,) = records
+        assert (record.tool, record.status, record.exit_code) == ("unclassified", "unknown", None)
 
 
 @pytest.mark.parametrize(

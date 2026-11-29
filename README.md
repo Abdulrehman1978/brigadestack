@@ -112,22 +112,26 @@ The code graph is a local index of your repository's symbols and the calls betwe
 
 ## Modes
 
-New workspaces start in `strict` mode. Checks run through `brigadestack work verify run`, and Claude Code's Stop hook can require a receipt after edits. `observe` allows checks to run directly and records observations from supported hooks. `off` drops the check rules and keeps memory and briefs. Safety rails (secret scanning and pre-push checks) are a separate setting, on by default in every mode.
+The published v0.33.0 release starts new workspaces in `strict` mode. Builds from `main` start fresh workspaces in `off` mode.
+
+In `off`, memory and briefs are available immediately, and you can run checks directly or use `brigadestack work verify run` for a receipt. `observe` also records check observations from supported hooks. In `strict`, checks run through `brigadestack work verify run`, and Claude Code's Stop hook can require a receipt after edits. Setup preserves the mode of an existing workspace, with `strict` as the fallback for a missing mode. Safety rails (secret scanning and pre-push checks) are a separate setting, on by default in every mode.
 
 Version 0.31.0 used `engineer` and `yolo` and had no `observe` mode. Brigade still accepts `engineer` as an alias for `strict` and `yolo` as an alias for `off`.
 
+The example uses a fresh workspace set up with a build from `main`.
+
 ```console
 $ brigade work mode show
-work mode: strict; safety rails: on (~/api)
+work mode: off; safety rails: on (~/api)
 $ brigade work mode set observe
 work mode: observe; safety rails: on (~/api)
-$ brigade work mode set off
-work mode: off; safety rails: on (~/api)
+$ brigade work mode set strict
+work mode: strict; safety rails: on (~/api)
 ```
 
 ## Quick start
 
-Wire a repository, write a first handoff, and run a first check. Add `--dry-run` to the first command to preview it.
+Wire a repository and draft a first handoff. Add `--dry-run` to the first command to preview it.
 
 ```bash
 brigadestack operator quickstart --target . --harnesses codex,claude
@@ -135,10 +139,9 @@ brigadestack handoff draft --type setup --title "Test command" \
   --summary "Run pytest -q from the repo root before every push." \
   --action no-card --target-document TOOLS.md \
   --content "Run pytest -q from the repo root."
-brigadestack work verify run --command "git diff --check"
 ```
 
-The first command writes `.brigade/`, a handoff inbox for each tool you name, and the MCP config. The second drafts a handoff, and lint refuses what the ingester would reject. The third records the command, exit code and logs. Keep `.brigade/` state out of commits unless you mean to share it. See the [first 10 minutes](https://github.com/escoffier-labs/brigadestack/blob/main/docs/first-10-minutes.md).
+Quickstart writes `.brigade/`, a handoff inbox for each tool you name, and the MCP config. It reports the workspace's work mode. If you want a first receipt, run `brigadestack work verify run --command "git diff --check"`. Keep `.brigade/` state out of commits unless you mean to share it. See the [first 10 minutes](docs/first-10-minutes.md).
 
 ## Works with
 

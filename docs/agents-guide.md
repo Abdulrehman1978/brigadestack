@@ -126,7 +126,7 @@ From then on, every repo the agent opens gets the work brief injected at session
 
 ## After install: the agent work loop
 
-Once doctor is healthy, **you** (the coding agent) should prefer:
+Once doctor is healthy, the workspace is ready. Quickstart shows the selected work mode. Fresh workspaces start in `off`, so a first receipt is optional. Use `brigade work mode set observe` to collect check observations from supported hooks or `brigade work mode set strict` to require verification through Brigade. When the work calls for a receipt, impact analysis, or prior evidence, use:
 
 ```bash
 brigade work verify run --manifest <path> --capture <id>

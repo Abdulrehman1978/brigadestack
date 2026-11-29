@@ -18,7 +18,16 @@ from pathlib import Path
 from typing import List, Tuple
 
 from . import shipped_history
-from .config import Config, load_config, write_config
+from .config import (
+    ABSENT_WORK_MODE,
+    Config,
+    LEGACY_WORKSPACE_DIRNAMES,
+    NEW_INSTALL_WORK_MODE,
+    WORKSPACE_DIRNAME,
+    load_config,
+    validate_work_mode,
+    write_config,
+)
 from .skill_wiring import BLOCKED, SYMLINKED, SkillWirer
 from .selection import Selection, SurfaceInstallRefusal, SurfaceRecord, WRITER_INBOXES
 from .templates import (
@@ -514,17 +523,18 @@ def _write_surface_evidence(target: Path, selection: Selection, *, projection_on
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def _merged_config(target: Path, selection: Selection, *, work_mode: str | None = None) -> Config:
+def _merged_config(target: Path, selection: Selection, *, new_workspace: bool, work_mode: str | None) -> Config:
     try:
         existing = load_config(target)
     except (ValueError, AttributeError, TypeError) as exc:
         # An unreadable config is replaced, as a first install would.
         print(f"warning: replacing unreadable .brigade/config.json ({exc})", file=sys.stderr)
         existing = None
-    merged = Config(version=1, selection=selection) if existing is None else existing
-    merged = dataclasses.replace(merged, version=1, selection=selection)
-    # None preserves the recorded mode; explicit flags select canonical values.
-    return merged if work_mode is None else dataclasses.replace(merged, work_mode=work_mode)
+    if existing is None:
+        default_mode = NEW_INSTALL_WORK_MODE if new_workspace else ABSENT_WORK_MODE
+        existing = Config(version=1, selection=selection, work_mode=default_mode)
+    mode = existing.work_mode if work_mode is None else validate_work_mode(work_mode)
+    return dataclasses.replace(existing, version=1, selection=selection, work_mode=mode)
 
 
 def install_selection(
@@ -571,7 +581,8 @@ def install_selection(
         return 0
 
     new_workspace = not any(
-        (target / name).exists() or (target / name).is_symlink() for name in (".brigade", ".solo-mise")
+        (target / name).exists() or (target / name).is_symlink()
+        for name in (WORKSPACE_DIRNAME, *LEGACY_WORKSPACE_DIRNAMES)
     )
     target.mkdir(parents=True, exist_ok=True)
 
@@ -612,7 +623,9 @@ def install_selection(
 
     # Persist config.json. Keep settings an operator already recorded (verify
     # retention, run-lock wait, recall target, ...); only the selection changes.
-    write_config(target, _merged_config(target, selection, work_mode=work_mode))
+    cfg = _merged_config(target, selection, new_workspace=new_workspace, work_mode=work_mode)
+    write_config(target, cfg)
+    mode = cfg.work_mode
     if new_workspace and not projection_only:
         from .memory_reflect_policy import initialize
 
@@ -714,6 +727,7 @@ def install_selection(
         f"brigade: installed depth={selection.depth} harnesses={','.join(selection.harnesses) or '(none)'} -> {target}"
     )
     print(f"brigade: memory owner -> {context['memory_owner_name']}")
+    print(f"brigade: work mode: {mode}")
     if kept_files:
         print(
             f"brigade: kept {len(kept_files)} existing file(s); re-run init only if you intend "
@@ -728,17 +742,16 @@ def install_selection(
             f"brigade: wired built-in skills ({', '.join(skills)}) into {', '.join(harnesses)} "
             "so your agent USES Brigade, not just installs it."
         )
-        from .work_mode import resolve_mode
-
-        mode = resolve_mode(target)
         if mode in {"off", "observe"}:
             print(f"Agent: {mode} work mode - verification is not enforced here -")
             print("  1. `brigade work brief --target .`                                  (see pending work)")
-            print("  2. run checks directly; `brigade work verify run` still records a receipt when you want one")
+            print(
+                "  2. when the work calls for a check, run it directly or use `brigade work verify run` for an optional receipt"
+            )
             print(
                 "  3. write a Memory Handoff only if the session learned something durable, else end with `Nothing durable: <reason>`."
             )
-            print("  `brigade work mode set strict` restores the verification loop.")
+            print("  `brigade work mode set strict` enables verification enforcement.")
         else:
             print("Agent: each work session, follow the `brigade-work` skill -")
             print("  1. `brigade work brief --target .`                                  (see pending work)")

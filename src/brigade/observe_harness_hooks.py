@@ -83,7 +83,7 @@ def _capture(harness: str, payload: dict[str, Any], target: Path | None, pin: Pa
         )
         for governed, mode in modes:
             observed_checks.check_capture_deadline()
-            if (mode != "observe" and not (unclassified and mode == "off")) or not _allowed(governed, harness, pin):
+            if mode != "observe" or not _allowed(governed, harness, pin):
                 continue
             observed_checks.append_check(
                 governed,

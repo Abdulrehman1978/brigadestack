@@ -1,6 +1,6 @@
 # First 10 Minutes With BrigadeStack
 
-Start with one Git repository you control. This walkthrough uses the published 0.31.0 bridge and records a check you can inspect afterward. It needs no model credentials, services, or schedulers.
+Start with one Git repository you control. This walkthrough uses the published 0.31.0 bridge and includes an optional check with a receipt you can inspect afterward. It needs no model credentials, services, or schedulers.
 
 ## 1. Install and check the command
 
@@ -80,9 +80,9 @@ blocking_issues: 0
 
 Read the full output on your machine. Optional wiring may still produce advisories. The brief can list missing optional configuration for surfaces you have not enabled. You do not need to configure every surface to record a first check. If a doctor reports a blocking issue, use its suggested diagnostic and resolve it before relying on that surface.
 
-## 6. Run a check and inspect its receipt
+## 6. Optional first check and receipt
 
-Start with a Git check that works in the scratch repository:
+If you want to see what a receipt contains, run this check in the scratch repository:
 
 ```bash
 brigadestack work verify run --target . --command "git diff --check" --capture brigade-work
