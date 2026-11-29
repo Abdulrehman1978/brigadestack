@@ -683,6 +683,18 @@ def test_portable_export_fixture_materializes_local_identity_expectations(tmp_pa
     assert actual == expected
 
 
+def test_v1_handoff_preserves_empty_contribution_for_truncated_whitespace(repo):
+    (repo / "AGENTS.md").write_bytes(b"   instructions")
+
+    handoff = export(repo, project_doc_max_bytes=3)
+
+    assert handoff["schema_version"] == 1
+    (source,) = handoff["sources"]
+    assert source["contribution"] == "empty"
+    assert "truncated_prefix_bytes" not in source
+    assert source["consumed_raw_bytes"] == source["rendered_utf8_bytes"] == 0
+
+
 def test_digest_binds_nested_values_and_excludes_only_top_level_digest():
     api = producer()
     value = {"digest": "ignored", "nested": {"digest": "bound"}, "order": [2, 1]}

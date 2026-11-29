@@ -3825,7 +3825,9 @@ def test_doctor_codex_zero_cap_does_not_inspect_instructions(tmp_path: Path, cod
 
 
 @_requires_nonblocking_config
-def test_doctor_codex_over_ceiling_cap_has_no_unusable_remedy(tmp_path: Path, codex_user_config: Path, monkeypatch):
+def test_doctor_codex_over_ceiling_cap_suggests_lowering_or_removing_setting(
+    tmp_path: Path, codex_user_config: Path, monkeypatch
+):
     pytest.importorskip("tomllib")
     from brigade import doctor_agent
 
@@ -3839,6 +3841,8 @@ def test_doctor_codex_over_ceiling_cap_has_no_unusable_remedy(tmp_path: Path, co
     assert status == doctor_mod.MANUAL
     assert "1,048,577 bytes" in detail
     assert "Brigade resource ceiling" in detail
+    assert "lower project_doc_max_bytes to 1,048,576 bytes or less" in detail
+    assert "remove the setting to use the default" in detail
     assert "Codex limit" not in detail
     assert doctor_agent.extract_commands(detail) == []
 

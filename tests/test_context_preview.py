@@ -1025,3 +1025,17 @@ def test_directory_identity_allows_unrelated_additions_during_reads(tree, monkey
     result = inspect(repo, cwd)
     assert result["status"] == "complete"
     assert result["totals"]["project"]["consumed_raw_bytes"] == 7
+
+
+def test_whitespace_prefix_truncates_without_debiting_later_files(tree):
+    repo, cwd = tree
+    (repo / "AGENTS.md").write_bytes(b"   instructions")
+    (cwd / "AGENTS.md").write_bytes(b"abc")
+    result = inspect(repo, cwd, project_doc_max_bytes=3)
+
+    root, leaf = result["files"]
+    assert root["contribution"] == "truncated"
+    assert root["truncated_prefix_bytes"] == 3
+    assert root["consumed_raw_bytes"] == root["rendered_utf8_bytes"] == 0
+    assert leaf["contribution"] == "loaded"
+    assert result["totals"]["project"]["consumed_raw_bytes"] == 3
