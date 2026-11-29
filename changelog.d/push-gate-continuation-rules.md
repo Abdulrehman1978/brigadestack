@@ -1,0 +1,2 @@
+- Block-only install stops and prints line numbers when the gate command is mentioned anywhere outside the marked block, including in a comment. Install and status join hook lines only after an odd number of trailing backslashes and report the first physical line of each match.
+- The push gate rejects a receipt from an older or diverged plan base.

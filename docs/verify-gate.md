@@ -158,10 +158,9 @@ receipt provides no evidence about the pushed tree. This needs the receipt's
 run directory name and start time to agree, like any other receipt. An
 earlier passing receipt can still count.
 
-After a merge from the default branch, a passing receipt for the exact
-merged tree whose plan base is older than the push base does not count. The
-gate rejects it and prints the verification command to run again after the
-merge.
+After a merge from the default branch, the gate rejects a passing receipt for
+the exact merged tree if its plan base is older or diverged. The gate prints
+the verification command to run again after the merge.
 
 A newer matching failure
 takes precedence over an older pass regardless of the policy declaration
@@ -324,12 +323,10 @@ configuration. It saves a timestamped backup beside the hook and prints a
 Bash command to restore it. If the hook has no block, pass
 `--confirm-insert` to insert it immediately after its single
 `STDIN_REFS="$(cat)"` line. An upgrade requires exactly one gate invocation
-inside the markers. Install and dry run refuse to change the hook if a
-line outside the block contains the `push-gate` token. A shell line
-continuation joins its physical lines for this check, and the report names
-the line where the joined line starts. Comment lines are skipped and do not
-continue onto the next line. Both report the line numbers. Move or remove
-the calls before running the command again.
+inside the markers. Block-only install and dry run stop when the gate
+command is mentioned anywhere outside the marked block, including in a
+comment, and print the line numbers. An odd number of trailing backslashes
+continues a line, and the report gives the first physical line of each match.
 Status reports the block version, identifies a customised hook as
 unverified, and lists any lines with the token outside the block.
 

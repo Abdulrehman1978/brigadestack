@@ -319,25 +319,32 @@ def _outside_gate_lines(raw: bytes, markers: list[re.Match[bytes]]) -> list[int]
         line = physical[index]
         offset += len(line) + 1
         index += 1
-        if start <= line_start < end or line.lstrip().startswith(b"#"):
-            # A comment line does not continue in the shell, so never join after it.
+        if start <= line_start < end:
             continue
-        logical = line
-        while logical.endswith((b"\\", b"\\\r")) and index < len(physical):
-            logical = logical.removesuffix(b"\r").removesuffix(b"\\")
+        parts = []
+        while index < len(physical):
+            content = line.removesuffix(b"\r")
+            trailing = len(content) - len(content.rstrip(b"\\"))
+            if trailing % 2 == 0:
+                break
+            if start <= offset < end:
+                break
+            parts.append(content[:-1])
             line = physical[index]
             offset += len(line) + 1
             index += 1
-            logical += line
-        if _GATE_TOKEN.search(logical):
+        parts.append(line)
+        if _GATE_TOKEN.search(b"".join(parts)):
             lines.append(number)
     return lines
 
 
 def _outside_gate_message(lines: list[int]) -> str:
-    if len(lines) == 1:
-        return f"Brigade gate invocation on line {lines[0]} is outside the marked block."
-    return f"Brigade gate invocations on lines {', '.join(map(str, lines))} are outside the marked block."
+    location = f"line {lines[0]}" if len(lines) == 1 else f"lines {', '.join(map(str, lines))}"
+    return (
+        f"Brigade gate command is mentioned on {location} outside the marked block. "
+        "Each mention must be moved inside the markers, removed, or reworded before the block can be replaced."
+    )
 
 
 def _block_replacement(raw: bytes, *, insert: bool, preview: bool) -> tuple[bytes, str]:
@@ -345,11 +352,7 @@ def _block_replacement(raw: bytes, *, insert: bool, preview: bool) -> tuple[byte
         raise ValueError("The effective pre-push hook must start with a Bash interpreter line.")
     markers = list(_BLOCK_MARKER.finditer(raw))
     if lines := _outside_gate_lines(raw, markers):
-        pronoun = "it" if len(lines) == 1 else "them"
-        raise ValueError(
-            f"{_outside_gate_message(lines)} Move {pronoun} inside the markers or remove {pronoun}. "
-            "Then run the command again."
-        )
+        raise ValueError(f"{_outside_gate_message(lines)} Then run the command again.")
     calls = [
         match
         for match in _GATE_INVOCATION.finditer(raw)
