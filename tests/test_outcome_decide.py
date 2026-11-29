@@ -201,6 +201,8 @@ def test_publish_routes_actions_separately_from_pr_and_git(seeded, writer_script
     def command(*args, cwd, env=None, data=None, timeout=120):
         calls.append((args, (os.environ if env is None else env)["GH_TOKEN"]))
         if args[:3] == ("gh", "pr", "view"):
+            if args[-1] == "autoMergeRequest":
+                return b'{"autoMergeRequest":null}'
             return json.dumps({"headRefOid": seeded.repo.resolve("HEAD"), "autoMergeRequest": None}).encode()
         return b'{"total_count":0,"number":6}'
 
@@ -237,8 +239,9 @@ def test_publish_routes_actions_separately_from_pr_and_git(seeded, writer_script
         ("gh", "workflow"),
         ("gh", "pr"),  # PR head and auto-merge state
         ("gh", "pr"),  # Enable auto-merge
+        ("gh", "pr"),  # Read the enabler
     ]
-    assert [args[2] for args, _ in calls if args[:2] == ("gh", "pr")] == ["view", "merge"]
+    assert [args[2] for args, _ in calls if args[:2] == ("gh", "pr")] == ["view", "merge", "view"]
     for args, token in calls:
         uses_actions = args[:2] == ("gh", "workflow") or any("/actions/" in arg for arg in args)
         assert token == ("test-workflow-token" if uses_actions else "test-app-token")
@@ -270,57 +273,106 @@ def test_queued_automatic_pull_has_no_side_effects(seeded, writer_script, monkey
 
 
 @pytest.mark.parametrize(
-    "existing,stale_reads,enabled",
+    "existing,steps,error",
     [
-        pytest.param(False, 0, False, id="create"),
-        pytest.param(True, 0, False, id="update"),
-        pytest.param(True, 1, False, id="stale-then-converged"),
-        pytest.param(True, None, False, id="never-converged"),
-        pytest.param(True, 0, True, id="already-enabled"),
-        pytest.param(True, None, True, id="enabled-at-different-head"),
+        pytest.param(False, ["head", "enable", "verify"], None, id="create"),
+        pytest.param(True, ["head", "enable", "verify"], None, id="update"),
+        pytest.param(True, ["stale", "head", "enable", "verify"], None, id="stale-then-converged"),
+        pytest.param(True, ["stale"] * 10, "did not report the pushed head", id="never-converged"),
+        pytest.param(True, ["stale-enabled"] * 10, "did not report the pushed head", id="enabled-at-different-head"),
+        pytest.param(
+            True, ["stale-enabled", "head-enabled", "disable", "enable", "verify"], None, id="replace-older-request"
+        ),
+        pytest.param(True, ["head-enabled", "disable-error"], "cannot disable auto-merge", id="disable-fails"),
+        pytest.param(True, ["head", "reject", "stale", "head", "enable", "verify"], None, id="enable-retry"),
+        pytest.param(True, ["head", "reject"] * 10, "kept rejecting the pushed head", id="enable-retry-exhausted"),
+        pytest.param(True, ["head", "enable-error"], "merge permission denied", id="other-enable-error"),
+        pytest.param(True, ["head", "enable", "verify-other"], None, id="unexpected-enabler"),
+        pytest.param(True, ["head", "enable", "verify-app"], None, id="app-enabler"),
+        pytest.param(True, ["head", "enable", "verify-error"], None, id="enabler-read-fails"),
     ],
 )
 def test_automatic_pull_pushes_dispatches_and_enables_auto_merge(
-    seeded, writer_script, monkeypatch, existing, stale_reads, enabled
+    seeded, writer_script, monkeypatch, capsys, existing, steps, error
 ):
     publisher = writer_script.Publisher(seeded.ev, seeded.c0)
     calls = []
     delays = []
-    view = ("pr", "view", "6", "--repo", seeded.ev.slug, "--json", "headRefOid,autoMergeRequest")
-    merge = ("pr", "merge", "6", "--repo", seeded.ev.slug, "--auto", "--squash", "--match-head-commit", seeded.c0)
-    pull = {"number": 6} if existing else None
+    pending = iter(steps)
+    pr = ("6", "--repo", seeded.ev.slug)
+    pull = {"number": 6, "head": {"sha": MAIN}} if existing else None
     monkeypatch.setattr(writer_script, "time", SimpleNamespace(monotonic=lambda: sum(delays), sleep=delays.append))
+    monkeypatch.delenv("LEDGER_WRITER_LOGIN", raising=False)
+    if "verify-app" in steps:
+        monkeypatch.setenv("LEDGER_WRITER_LOGIN", "example-ledger-writer[bot]")
     monkeypatch.setattr(publisher, "_decision", lambda _: ("update" if existing else "create", pull))
     monkeypatch.setattr(publisher, "_push", lambda *args: calls.append(("push", *args)))
     monkeypatch.setattr(publisher, "_open", lambda *args: calls.append(("open", args[0])) or {"number": 6})
+    monkeypatch.setattr(writer_script, "actions_command", lambda _, *args: calls.append(args))
 
     def gh(*args, **kwargs):
-        calls.append(args)
-        if args == view:
-            assert kwargs["timeout"] > 0
-            stale = stale_reads is None or calls.count(view) <= stale_reads
-            head = MAIN if stale else seeded.c0
-            request = {"enabledAt": NOW.isoformat()} if enabled else None
+        step = next(pending, None)
+        calls.append(step)
+        if step in {"head", "head-enabled", "stale", "stale-enabled"}:
+            assert args == ("pr", "view", *pr, "--json", "headRefOid,autoMergeRequest")
+            assert kwargs["timeout"] == 10 - sum(delays)
+            head = MAIN if step.startswith("stale") else seeded.c0
+            request = {"enabledAt": NOW.isoformat()} if step.endswith("-enabled") else None
             return json.dumps({"headRefOid": head, "autoMergeRequest": request}).encode()
-        assert args == merge and stale_reads is not None and not enabled
-        return b""
+        if step in {"disable", "disable-error"}:
+            assert args == ("pr", "merge", *pr, "--disable-auto")
+            if step == "disable-error":
+                raise writer_script.PublicationError("disable permission denied")
+            return b""
+        if step in {"enable", "reject", "enable-error"}:
+            assert args == ("pr", "merge", *pr, "--auto", "--squash", "--match-head-commit", seeded.c0)
+            assert kwargs["timeout"] == 10 - sum(delays)
+            if step == "reject":
+                raise writer_script.PublicationError(
+                    "gh pr failed (1): expected head oid does not match the current head oid (enablePullRequestAutoMerge)"
+                )
+            if step == "enable-error":
+                raise writer_script.PublicationError("merge permission denied")
+            return b""
+        assert step in {"verify", "verify-other", "verify-app", "verify-error"} and args == (
+            "pr",
+            "view",
+            *pr,
+            "--json",
+            "autoMergeRequest",
+        )
+        if step == "verify-error":
+            raise writer_script.PublicationError("cannot read PR")
+        login = {
+            "verify": "github-actions[bot]",
+            "verify-other": "example-user",
+            "verify-app": "example-ledger-writer[bot]",
+        }[step]
+        return json.dumps({"autoMergeRequest": {"enabledBy": {"login": login}}}).encode()
 
     monkeypatch.setattr(publisher, "_gh", gh)
-    monkeypatch.setattr(writer_script, "actions_command", lambda _, *args: calls.append(args))
-    if stale_reads is None:
-        with pytest.raises(writer_script.RetryPublication, match="did not report the pushed head"):
+    if error:
+        failure = writer_script.PublicationError if steps[-1].endswith("-error") else writer_script.RetryPublication
+        with pytest.raises(failure, match=error) as caught:
             publisher.auto(seeded.c0)
-        assert len(delays) > 1
+        assert type(caught.value) is failure
     else:
         publisher.auto(seeded.c0)
-        assert len(delays) == stale_reads
     assert calls == [
         ("push", writer.AUTO_BRANCH, seeded.c0, pull),
         *([] if existing else [("open", writer.AUTO_BRANCH)]),
         ("workflow", "run", "ci.yml", "--repo", seeded.ev.slug, "--ref", writer.AUTO_BRANCH),
-        *([view] * (len(delays) if stale_reads is None else stale_reads + 1)),
-        *([merge] if stale_reads is not None and not enabled else []),
+        *steps,
     ]
+    assert len(delays) == sum(step.startswith("stale") or step == "reject" for step in steps)
+    output = capsys.readouterr().out
+    if "verify-other" in steps:
+        assert "WARNING auto-merge enabler mismatch for ledger pull request #6" in output
+        assert "expected github-actions[bot], observed example-user" in output
+    elif "verify-error" in steps:
+        assert "WARNING could not verify the auto-merge enabler for ledger pull request #6" in output
+    else:
+        assert "WARNING" not in output
 
 
 def qualifying(world, skill_text=WORSE):
