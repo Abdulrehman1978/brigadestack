@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -9,12 +10,13 @@ import shlex
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
 from brigade import localio, verify_manifest_git
 from brigade.cli import main
-from brigade.work_cmd import verify_gate, verify_push, verify_required, verify_runtime
+from brigade.work_cmd import push_gate_hook, verify_gate, verify_push, verify_required, verify_runtime
 
 from tests.test_pre_push_hook import HELPER_TIMEOUT_SECONDS, _hook_shell
 from tests.test_verify_gate import DECLARATION, PREFIX, SELECTOR, _declaration, _git
@@ -341,15 +343,16 @@ def test_writer_intake_refusal_is_ignored_for_the_pushed_tree(push_repo, capsys)
 
 
 @pytest.mark.parametrize(
-    ("stray_name", "started_at", "expected"),
+    ("directory_name", "started_at", "reason"),
     [
-        (None, None, "ok"),
-        ("backup-old", None, "indeterminate"),
-        (None, "2026-01-01T12:00:03+00:00", "indeterminate"),
+        (None, None, None),
+        ("backup-old", None, "start timestamp"),
+        (None, "2026-01-01T12:00:03+00:00", "start timestamp"),
+        ("20990101-120002-work-verify-ffff00", "2099-01-01T12:00:02Z", "start timestamp in the future"),
     ],
-    ids=["well-formed", "invalid-directory-name", "mismatched-start-time"],
+    ids=["well-formed", "invalid-directory-name", "mismatched-start-time", "future-start-time"],
 )
-def test_refused_receipt_is_ignored_only_when_well_formed(push_repo, capsys, stray_name, started_at, expected):
+def test_refused_receipt_is_ignored_only_when_well_formed(push_repo, capsys, directory_name, started_at, reason):
     _policy(push_repo)
     tree = _tree(push_repo)
     _receipt(push_repo, tree)
@@ -357,12 +360,14 @@ def test_refused_receipt_is_ignored_only_when_well_formed(push_repo, capsys, str
     receipt = json.loads(path.read_text(encoding="utf-8"))
     receipt.update(status="rejected", commands=[{"status": "rejected", "exit_code": 2, "test_outcomes": None}])
     path.write_text(json.dumps(receipt), encoding="utf-8")
-    if stray_name is not None:
-        path.parent.rename(path.parent.with_name(stray_name))
+    if directory_name is not None:
+        path.parent.rename(path.parent.with_name(directory_name))
     code, result = _single(push_repo, capsys)
-    assert (code, result["status"]) == ((0, "ok") if expected == "ok" else (3, "indeterminate"))
-    if expected != "ok":
-        assert "start timestamp" in result["reason"]
+    if reason is None:
+        assert (code, result["status"]) == (0, "ok")
+    else:
+        assert (code, result["status"]) == (3, "indeterminate")
+        assert reason in result["reason"]
 
 
 @pytest.mark.parametrize("status", ["failed", "rejected"])
@@ -663,6 +668,20 @@ def test_merge_of_default_branch_rejects_a_receipt_from_another_plan_base(push_r
     assert message in result["reason"] and "Run it again after the merge" in result["reason"]
     assert "brigade work verify run" in result["remedy"]
     assert json.dumps([*PREFIX, SELECTOR]) in result["remedy"]
+
+
+@pytest.mark.parametrize("module", [verify_push, push_gate_hook], ids=["verify_push", "push_gate_hook"])
+def test_push_gate_modules_do_not_import_the_planner(module):
+    source = Path(module.__file__)
+    for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        names = [alias.name for alias in node.names]
+        if isinstance(node, ast.ImportFrom) and node.module:
+            names.append(node.module)
+        assert not {"verify_required", "plan_snapshot"}.intersection(
+            part for name in names for part in name.split(".")
+        ), f"{source.name}:{node.lineno} imports the test planner"
 
 
 @pytest.mark.parametrize("case", ["merge", "pass", "missing"])

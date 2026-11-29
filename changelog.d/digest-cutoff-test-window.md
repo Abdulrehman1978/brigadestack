@@ -1,0 +1,1 @@
+- The workflow approval digest cutoff test widens its date window so it keeps passing after the guard start date leaves the default seven-day range.
