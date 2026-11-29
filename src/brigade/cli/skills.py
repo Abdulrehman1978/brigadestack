@@ -241,6 +241,7 @@ def register(sub: argparse._SubParsersAction) -> None:
         "--behavioral-contract-json", default=None, help="Versioned behavioral contract JSON object."
     )
     p_skills_inbox_add.add_argument("--summary", default=None, help="Short review summary.")
+    p_skills_inbox_add.add_argument("--cleanup-request", help="Full ID of the acknowledged cleanup request.")
     p_skills_inbox_add.add_argument("--force", action="store_true", help="Overwrite an existing generated proposal id.")
     p_skills_inbox_add.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
     p_skills_inbox_list = skills_inbox_sub.add_parser("list", help="List pending and reviewed skill proposals.")
@@ -256,7 +257,9 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_skills_inbox_diff.add_argument("proposal_id", help="Proposal id or unique prefix.")
     p_skills_inbox_diff.add_argument("--target", "-t", type=Path, default=Path("."), help="Workspace inbox to inspect.")
     p_skills_inbox_diff.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
-    p_skills_inbox_accept = skills_inbox_sub.add_parser("accept", help="Accept one skill proposal into the registry.")
+    p_skills_inbox_accept = skills_inbox_sub.add_parser(
+        "accept", help="Accept a skill proposal into the registry or acknowledge a cleanup request."
+    )
     p_skills_inbox_accept.add_argument("proposal_id", help="Proposal id or unique prefix.")
     p_skills_inbox_accept.add_argument(
         "--target", "-t", type=Path, default=Path("."), help="Workspace registry to update."
@@ -430,6 +433,7 @@ def dispatch(args) -> int:
                 skill_id=args.skill_id,
                 summary=args.summary,
                 behavioral_contract=contract,
+                cleanup_request=args.cleanup_request,
                 force=args.force,
                 json_output=args.json,
             )

@@ -2309,6 +2309,15 @@
     }
   },
   {
+    "path": "src/brigade/templates/memory-care/retired-tools.json",
+    "kind": "frozen",
+    "reason": "Names of retired tools are explicit input data for the weekly staleness scan.",
+    "literals": {
+      "graphtrail": 1,
+      "miseledger": 1
+    }
+  },
+  {
     "path": "src/brigade/templates/skills/forward-plan/CHANGELOG.md",
     "kind": "history",
     "reason": "Captured benchmark, release history or historical design records.",
@@ -2698,6 +2707,15 @@
     "reason": "Compatibility or persisted-identity fixture and regression coverage.",
     "literals": {
       "graphtrail": 3
+    }
+  },
+  {
+    "path": "tests/test_instruction_staleness.py",
+    "kind": "fixture",
+    "reason": "Seed a retired tool reference and exercise its identifier boundary and canonical report value.",
+    "literals": {
+      "GraphTrail": 2,
+      "graphtrail": 1
     }
   },
   {

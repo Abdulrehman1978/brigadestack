@@ -76,6 +76,14 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_ratchet.add_argument("--json", action="store_true", help="Emit machine-readable JSON instead of text.")
     p_ratchet.set_defaults(func=_dispatch_ratchet)
 
+    p_staleness = outcome_sub.add_parser(
+        "instruction-staleness", help="Scan instruction files for stale names and size."
+    )
+    p_staleness.add_argument("--target", "-t", type=Path, default=Path("."))
+    p_staleness.add_argument("--report", action="store_true", help="Record findings and file inbox cleanup requests.")
+    p_staleness.add_argument("--json", action="store_true", help="Emit machine-readable JSON instead of text.")
+    p_staleness.set_defaults(func=_dispatch_instruction_staleness)
+
     p_rank = outcome_sub.add_parser("rank", help="Rank learned skills by verified outcome, most-proven first.")
     p_rank.add_argument("--target", "-t", type=Path, default=Path("."))
     p_rank.add_argument("--json", action="store_true", help="Emit machine-readable JSON instead of text.")
@@ -261,6 +269,23 @@ def _print_skill_drift(report: dict) -> None:
             print(f"  refreshable: {row['skill_id']} [{row['harness']}] {row['path']}: run `{row['command']}`")
 
 
+def _dispatch_instruction_staleness(args) -> int:
+    from .. import instruction_staleness
+
+    return instruction_staleness.display(args.target, report=args.report, json_output=args.json)
+
+
+def _print_ratchet_checks(report: dict) -> None:
+    from .. import instruction_staleness
+
+    _print_skill_drift(report)
+    stale = instruction_staleness.report_payload(report.get("instruction_staleness"))
+    if stale is not None:
+        print("instruction_staleness: " + instruction_staleness.summary(stale))
+        for line in instruction_staleness.finding_lines(stale):
+            print(f"  - {line}")
+
+
 def _dispatch_ratchet(args) -> int:
     from datetime import datetime, timezone
 
@@ -274,7 +299,7 @@ def _dispatch_ratchet(args) -> int:
     if not outcome_ratchet_report.has_ratchet(report):
         # Nothing stored, or only the drift check has run: the ratchet itself has not.
         print("report: none (run `brigade outcome reconcile --report`)")
-        _print_skill_drift(report)
+        _print_ratchet_checks(report)
         return 0
     summary_raw = report.get("summary")
     summary = summary_raw if isinstance(summary_raw, dict) else {}
@@ -293,7 +318,7 @@ def _dispatch_ratchet(args) -> int:
     proposals = outcome_ratchet_report.proposal_counts(summary)
     if proposals is not None:
         print("outcome_proposals: " + " ".join(f"{key}={value}" for key, value in proposals.items()))
-    _print_skill_drift(report)
+    _print_ratchet_checks(report)
     print(f"pending_physical_actions: {summary.get('pending_physical_actions') or 0}")
     if summary.get("stale_physical_actions"):
         print(f"stale_physical_actions: {summary['stale_physical_actions']} (status older than the pending window)")

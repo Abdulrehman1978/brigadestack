@@ -55,6 +55,10 @@
       {
         "sha256": "f7ca3f9660c085016bb14238d3da55169438646ae204122c3a82db0b5b00892d",
         "tag": null
+      },
+      {
+        "sha256": "3c29067984b1ab6e7b3b6486b4216374423e950de70c09c9cf2e192bbec012f8",
+        "tag": null
       }
     ],
     "runbook:.brigade/runbooks/codex-cloud-sync.json": [
