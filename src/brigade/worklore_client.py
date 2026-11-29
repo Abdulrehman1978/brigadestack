@@ -44,6 +44,7 @@ __all__ = [
     "WorkloreClientError",
     "add_link",
     "add_edge",
+    "add_edges",
     "burn_queue",
     "complete_item",
     "create_campaign",
@@ -540,6 +541,16 @@ def add_edge(source: str, target: str, edge_type: str) -> dict[str, Any]:
         "/work/edges",
         token=_token(admin=False),
         body={"source": source, "target": target, "type": edge_type},
+    )
+
+
+def add_edges(edges: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    """Add dependency edges as one transaction, rejecting the full batch on a cycle."""
+    return _request(
+        "POST",
+        "/work/edges",
+        token=_token(admin=False),
+        body={"edges": [dict(edge) for edge in edges]},
     )
 
 

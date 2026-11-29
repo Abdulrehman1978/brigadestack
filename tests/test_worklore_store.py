@@ -1487,6 +1487,25 @@ def test_adapter_cannot_adopt_an_operator_managed_link(tmp_path):
     assert store.get_item(conn, item["work_id"])["title"] == "Operator owned"
 
 
+def test_operator_managed_import_endpoint_is_ineligible_on_idempotent_replay(tmp_path):
+    conn = _conn(tmp_path)
+    item = store.create_item(conn, {"title": "Operator owned", "kind": "repo"}, actor_id="admin")
+    store.add_link(
+        conn,
+        item["work_id"],
+        {"link_type": "github", "external_key": "escoffier-labs/brigade#404"},
+        actor_id="admin",
+    )
+    observation = _github_observation(404)
+
+    first = _import(conn, [observation], key="ineligible-replay")
+    replay = _import(conn, [observation], key="ineligible-replay")
+
+    expected = [{"work_id": item["work_id"], "external_key": observation["external_key"], "eligible": False}]
+    assert first["items"] == expected
+    assert replay["items"] == expected
+
+
 def test_imported_identity_owner_node_mismatch_is_refused(tmp_path):
     conn = _conn(tmp_path)
     _import(conn, [_github_observation(5)], key="own-1")

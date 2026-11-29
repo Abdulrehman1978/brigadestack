@@ -326,6 +326,7 @@ _SCHEMA_STATEMENTS = (
         updated INTEGER NOT NULL,
         unchanged INTEGER NOT NULL DEFAULT 0,
         refused INTEGER NOT NULL DEFAULT 0,
+        eligible_external_keys TEXT NOT NULL DEFAULT '[]',
         received_at TEXT NOT NULL,
         owner_node TEXT,
         PRIMARY KEY (adapter_id, idempotency_key)
@@ -1214,17 +1215,6 @@ def _one_way_stale_transition(
     )
 
 
-def _items_for_observations(
-    conn: sqlite3.Connection, observations: Sequence[Mapping[str, Any]]
-) -> list[dict[str, str]]:
-    items: list[dict[str, str]] = []
-    for observation in observations:
-        link = _find_link(conn, str(observation["link_type"]), str(observation["external_key"]))
-        if link is not None:
-            items.append({"work_id": str(link["work_id"]), "external_key": str(link["external_key"])})
-    return items
-
-
 def _touch_cursor(
     conn: sqlite3.Connection,
     *,
@@ -1546,6 +1536,8 @@ def _apply_worklore_schema(conn: sqlite3.Connection) -> None:
         conn.execute(f"ALTER TABLE work_links ADD COLUMN {_LINK_SOURCE_VERSION_COLUMN} TEXT")
     if "refused" not in columns:
         conn.execute("ALTER TABLE work_import_keys ADD COLUMN refused INTEGER NOT NULL DEFAULT 0")
+    if "eligible_external_keys" not in columns:
+        conn.execute("ALTER TABLE work_import_keys ADD COLUMN eligible_external_keys TEXT NOT NULL DEFAULT '[]'")
     for statement in _INDEX_STATEMENTS:
         conn.execute(statement)
     if reconciled < WORKLORE_RECONCILE_VERSION:
