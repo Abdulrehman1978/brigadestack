@@ -624,15 +624,20 @@ def test_session_integrity_scan_runs_in_yolo_mode(tmp_path: Path, monkeypatch, c
     assert any("session directory integrity refused" in issue for issue in result["issues"])
 
 
-def test_init_defaults_to_off_and_offers_optional_receipts(tmp_path: Path, capsys) -> None:
+@pytest.mark.parametrize("depth", ["repo", "workspace"])
+def test_init_defaults_to_off_and_offers_optional_receipts(tmp_path: Path, capsys, depth) -> None:
     target = tmp_path / "fresh"
-    options = ["--depth", "repo", "--harnesses", "claude", "--no-care"]
+    options = ["--depth", depth, "--harnesses", "claude", "--no-care", "--full"]
     assert cli.main(["init", "--target", str(target), *options]) == 0
     out = capsys.readouterr().out
     assert "work mode: off" in out
     assert "optional" in out and "brigade work verify run" in out
     assert json.loads(config.config_path(target).read_text())["work"] == {"mode": "off"}
     assert set(install_cmd.MANAGED_EVENTS) <= set(_settings_events(target))
+    for name in ("AGENTS.md", "CLAUDE.md", "INSTALL_FOR_AGENTS.md", ".claude/skills/brigade-work/SKILL.md"):
+        instructions = (target / name).read_text(encoding="utf-8")
+        assert "brigade work mode show" in instructions
+        assert "run checks directly" in instructions
     other = tmp_path / "enforced"
     assert cli.main(["init", "--target", str(other), *options, "--strict"]) == 0
     assert "verify THROUGH brigade" in capsys.readouterr().out

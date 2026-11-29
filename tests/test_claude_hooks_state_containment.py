@@ -262,7 +262,7 @@ def test_read_trusts_held_file_after_atomic_replace(state_tree, monkeypatch) -> 
 
 
 def test_transient_read_swap_never_rebuilds_write_observed(tmp_path, monkeypatch) -> None:
-    target = _wired_claude(tmp_path)
+    target = _wired_claude(tmp_path, mode="strict")
     runtime.handle_payload(
         "PostToolUse",
         {"cwd": str(target), "session_id": "s", "tool_name": "Write", "tool_input": {"file_path": "code.py"}},

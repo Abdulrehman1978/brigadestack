@@ -622,6 +622,23 @@ def test_enforce_names_bad_ref_and_blocks_whole_push(push_repo, monkeypatch, cap
     ]
 
 
+@pytest.mark.parametrize("mode", ["off", "strict"])
+def test_enforce_requires_a_receipt_in_each_work_mode(push_repo, monkeypatch, capsys, mode):
+    tip = _policy(push_repo)
+    assert main(["init", "--depth", "repo", "--harnesses", "none", "--no-care", "--target", str(push_repo)]) == 0
+    assert main(["work", "mode", "set", mode, "--target", str(push_repo)]) == 0
+    capsys.readouterr()
+    code, _ = _evaluate_hook(push_repo, tip, "enforce", monkeypatch, capsys)
+    assert code == 3
+    _receipt(push_repo, _tree(push_repo))
+    code, _ = _evaluate_hook(push_repo, tip, "enforce", monkeypatch, capsys)
+    assert code == 0
+    assert [(row["result"], row["blocked"]) for row in _log_rows(push_repo)] == [
+        ("missing_receipt", True),
+        ("ok", False),
+    ]
+
+
 @pytest.mark.parametrize(
     "verdict", ["ok", "not_applicable", "base_predates_policy", "missing_receipt", "rejected", "indeterminate"]
 )
