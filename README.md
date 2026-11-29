@@ -38,8 +38,6 @@ Install only one npm package globally. `brigadestack` and `@escoffier-labs/briga
 
 With a released stable CLI and a stable or absent update pin, run `brigade setup` after a package-manager upgrade to match the managed engines to the CLI. With v0.30.0 engines and CLI 0.31.0 or 0.32.0, captured verification can report `miseledger indexing: import failed (receipts pending)`. See [Repair managed engines](docs/update-channels.md#repair-managed-engines) for beta and unreleased source builds.
 
-Sections marked <sup>*</sup> describe the 0.32.0 beta. It is published as daily pre-release builds of `brigadestack`, which install the `brigade` command: `pipx install --pip-args='--pre' brigadestack`. Stable is 0.31.0.
-
 ## Shared memory, shared tools
 
 Claude Code, Codex and Cursor each keep their own notes and MCP config, so what one agent learns on Monday is gone when another starts on Tuesday.
@@ -88,9 +86,7 @@ memory search: retry backoff (1 match(es))
 
 ### One list of MCP servers and skills
 
-MCP servers and skills follow the same rule as memory. List a server once in `.brigade/mcp.json`, and `brigadestack mcp sync` writes it into each set-up tool's config, through adapters for Claude Code, Codex, Cursor, OpenCode and Grok. Antigravity needs `--user-scope`, and VS Code is included when the repository has a `.vscode` folder. It previews until `--write` and keeps Codex and OpenCode native auth<sup>*</sup>. `brigadestack skills sync --target all` previews the same way for skills.
-
-<sup>*</sup> In the 0.32.0 beta, sync also keeps Claude Code's own auth helper and refuses to remove or re-point an entry that has one.
+MCP servers and skills follow the same rule as memory. List a server once in `.brigade/mcp.json`, and `brigadestack mcp sync` writes it into each set-up tool's config, through adapters for Claude Code, Codex, Cursor, OpenCode and Grok. Antigravity needs `--user-scope`, and VS Code is included when the repository has a `.vscode` folder. Sync previews until `--write` and keeps Codex and OpenCode native auth. It preserves Claude Code's auth helper and refuses to prune an entry that uses it or point that entry at a different server. `brigadestack skills sync --target all` previews the same way for skills.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-shared-tools.svg" alt="The MCP catalog .brigade/mcp.json and the skill registry are each kept once, then written to the config and skills folder of Claude Code, Codex, Cursor and OpenCode." width="720">
@@ -116,9 +112,13 @@ The code graph is a local index of your repository's symbols and the calls betwe
 
 ## Modes
 
-Fresh workspaces start in `off` mode. Memory and briefs are available immediately, and you can run checks directly or use `brigadestack work verify run` for a receipt. `observe` also records check observations from supported hooks. In `strict`, checks run through `brigadestack work verify run`, and Claude Code's Stop hook asks for a receipt after code changes. Setup preserves the mode of an existing workspace, with `strict` as the fallback for a missing mode. Safety rails (secret scanning and pre-push checks) are a separate setting, on by default in every mode.
+The published v0.33.0 release starts new workspaces in `strict` mode. Builds from `main` start fresh workspaces in `off` mode.
 
-The 0.32.0 beta introduced `observe` and the names `strict` and `off`. Version 0.31.0 used `engineer` and `yolo`, which current builds still accept as aliases.
+In `off`, memory and briefs are available immediately, and you can run checks directly or use `brigadestack work verify run` for a receipt. `observe` also records check observations from supported hooks. In `strict`, checks run through `brigadestack work verify run`, and Claude Code's Stop hook can require a receipt after edits. Setup preserves the mode of an existing workspace, with `strict` as the fallback for a missing mode. Safety rails (secret scanning and pre-push checks) are a separate setting, on by default in every mode.
+
+Version 0.31.0 used `engineer` and `yolo` and had no `observe` mode. Brigade still accepts `engineer` as an alias for `strict` and `yolo` as an alias for `off`.
+
+The example uses a fresh workspace set up with a build from `main`.
 
 ```console
 $ brigade work mode show
