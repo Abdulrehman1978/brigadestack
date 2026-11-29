@@ -61,7 +61,22 @@ def _roots(config: Mapping[str, Any], key: str, defaults: Iterable[Path], target
     return tuple(_path(path, target) for path in paths)
 
 
-def _model_names(config: Mapping[str, Any], target: Path) -> tuple[set[str], str]:
+def retired_names(target: Path, config: Mapping[str, Any] | None = None) -> tuple[set[str], set[str], str]:
+    """Return configured retired model and packaged retired tool names.
+
+    The roster lookup remains read-only.  ``config`` is accepted so the scanner
+    can reuse the configuration it has already parsed; other callers get the
+    target's effective instruction-staleness table.
+    """
+    if config is None:
+        care = _read_config(target)
+        candidate = care.get(_KEY, {})
+        if not isinstance(candidate, dict):
+            raise ValueError("expected an [instruction_staleness] table")
+        config = candidate
+    tools = json.loads((template_root() / "memory-care/retired-tools.json").read_bytes())
+    if not isinstance(tools, list) or not all(isinstance(name, str) and name for name in tools):
+        raise ValueError("invalid packaged retired tool names")
     if "roster_file" in config:
         path = _path(config["roster_file"], target)
         read = read_regular_file(path, max_bytes=_READ_LIMIT, require_stable=True, no_follow=True)
@@ -77,23 +92,23 @@ def _model_names(config: Mapping[str, Any], target: Path) -> tuple[set[str], str
         try:
             result = fetch_versioned_roster(cache_write=False, inspect_only=True, lock_timeout=1.0)
         except FleetSpoolLockTimeout:
-            return set(), "unavailable"
+            return set(), set(tools), "unavailable"
         payload = result.payload if result.ok else None
         source = "cache" if result.reason == "lkg" else "hub"
     rows = payload.get("retired_models") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
-        return set(), "unavailable"
+        return set(), set(tools), "unavailable"
     names = set()
     for row in rows:
         provider = row.get("provider") if isinstance(row, dict) else None
         family = row.get("family") if isinstance(row, dict) else None
         if not isinstance(provider, str) or not isinstance(family, str):
-            return set(), "unavailable"
+            return set(), set(tools), "unavailable"
         name = fleet_model_roster.normalize_model(provider, family)
         if not _NAME.fullmatch(name):
-            return set(), "unavailable"
+            return set(), set(tools), "unavailable"
         names.add(name.lower())
-    return names, source
+    return names, set(tools), source
 
 
 def _pattern(names: Iterable[str], *, family: bool) -> re.Pattern[str]:
@@ -121,7 +136,12 @@ def _walk(root: Path) -> Iterator[Path]:
                     yield path
 
 
-def _instruction_files(workspaces: tuple[Path, ...], home: Path) -> tuple[set[Path], tuple[Path, ...]]:
+def instruction_files(workspaces: tuple[Path, ...], home: Path) -> tuple[set[Path], tuple[Path, ...]]:
+    """Discover bounded instruction chains for the configured workspaces.
+
+    The session-root import intentionally stays lazy: the session package loads
+    this scanner while importing, and making it eager creates an import cycle.
+    """
     # The session package loads the report and scanner while importing.
     from .fleet_session_root import session_repository_root
 
@@ -199,10 +219,9 @@ def _findings(target: Path) -> tuple[list[tuple[str, str, Finding]], dict[str, A
     if _count(budget) < 1:
         raise ValueError("byte_budget must be a positive 64-bit integer")
 
-    models, source = _model_names(config, target)
-    tools = json.loads((template_root() / "memory-care/retired-tools.json").read_bytes())
+    models, tools, source = retired_names(target, config)
     names = (("retired-model", _pattern(models, family=True)), ("retired-tool", _pattern(tools, family=False)))
-    always_loaded, inherited_roots = _instruction_files(workspaces, home)
+    always_loaded, inherited_roots = instruction_files(workspaces, home)
     roots = (*workspaces, *inherited_roots, *rules, *skills, *cards)
     files = always_loaded | {path for root in (*rules, *skills, *cards) for path in _walk(root)}
     findings = []

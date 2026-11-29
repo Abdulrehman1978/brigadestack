@@ -161,6 +161,26 @@ def test_nested_target_scans_inherited_instructions_within_repository(tmp_path, 
     }
 
 
+def test_public_instruction_discovery_and_retired_names_reuse_scanner_contract(tmp_path, monkeypatch):
+    target, home = _seed(tmp_path, monkeypatch)
+    (target / ".git").mkdir()
+    nested = target / "project" / "nested"
+    nested.mkdir(parents=True)
+    root_instruction = _write(target, "AGENTS.md", "root")
+    override = _write(target, "project/AGENTS.override.md", "override")
+
+    files, roots = instruction_staleness.instruction_files((nested,), home)
+    models, tools, source = instruction_staleness.retired_names(target)
+
+    assert {root_instruction, override} <= files
+    assert roots == (target,)
+    assert models == {"example-v1"}
+    assert tools == set(
+        json.loads((instruction_staleness.template_root() / "memory-care/retired-tools.json").read_bytes())
+    )
+    assert source == "file"
+
+
 def test_card_roots_inherit_memory_care_and_support_scan_override(tmp_path, monkeypatch):
     target, _home = _seed(tmp_path, monkeypatch)
     config = target / ".brigade/memory-care.toml"
