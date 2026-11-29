@@ -219,3 +219,26 @@ def test_doctor_warns_on_truncated_whitespace_prefix(tmp_path, monkeypatch, caps
     assert "truncated" in row["detail"]
     assert "retained whitespace prefix 3 bytes" in row["detail"]
     assert "consumed 0 bytes" in row["detail"]
+
+
+def test_doctor_full_hint_keeps_codex_scope(tmp_path, monkeypatch, capsys):
+    import shlex
+
+    set_home(monkeypatch, tmp_path / "home")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    repo = tmp_path / "checkout with spaces"
+    leaf = repo / "leaf with spaces"
+    leaf.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    (leaf / "AGENTS.md").write_bytes(b"leaf")
+    monkeypatch.chdir(repo)
+
+    cli.main(["doctor", "--harness", "codex", "--target", str(repo), "--cwd", leaf.name])
+    output = capsys.readouterr().out
+    footer = next(line for line in output.splitlines() if "to show all checks" in line)
+    _, command, _ = footer.split("`")
+    argv = shlex.split(command)
+    assert argv == ["brigade", "doctor", "--full", "--harness", "codex", "--target", str(repo), f"--cwd={leaf.name}"]
+
+    cli.main(argv[1:])
+    assert 'project "leaf with spaces/AGENTS.md" 4 bytes' in capsys.readouterr().out

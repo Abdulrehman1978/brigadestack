@@ -1059,7 +1059,7 @@ def run(
         print("  harnesses: (unspecified; no Brigade config and no explicit --harness)")
     if not operator:
         print("  scope: target workspace only (pass --operator for host-global checks)")
-    return _report(checks, full=full, target=ctx.target, operator=operator, show_codex_chain=cwd is not None)
+    return _report(checks, full=full, target=ctx.target, operator=operator, cwd=cwd, harness=harness)
 
 
 def _replace_recovery_check_with_full(
@@ -1891,7 +1891,8 @@ def _report(
     full: bool = True,
     target: Path | None = None,
     operator: bool = False,
-    show_codex_chain: bool = False,
+    cwd: Path | None = None,
+    harness: str = "generic",
 ) -> int:
     scoped_checks = [_normalize_scoped_check(check) for check in checks]
     width = max((len(check[1]) for check in scoped_checks), default=20)
@@ -1904,7 +1905,7 @@ def _report(
     visible_checks = [
         check
         for check in scoped_checks
-        if full or check[0] in ACTIONABLE_STATUSES or (show_codex_chain and check[1] == "instruction-chain: codex")
+        if full or check[0] in ACTIONABLE_STATUSES or (cwd is not None and check[1] == "instruction-chain: codex")
     ]
     target_checks = [check for check in visible_checks if _check_scope(check) == SCOPE_TARGET]
     operator_checks = [check for check in visible_checks if _check_scope(check) == SCOPE_OPERATOR]
@@ -1941,8 +1942,18 @@ def _report(
 
     if hidden_detail:
         print()
-        kind = "checks" if show_codex_chain else "actionable checks"
-        print(f"showing {len(visible_checks)} {kind}; run `brigade doctor --full` to show all checks")
+        kind = "checks" if cwd is not None else "actionable checks"
+        argv = ["brigade", "doctor", "--full"]
+        if cwd is not None:
+            argv.extend(["--harness", harness, "--target", str(target or Path(".")), f"--cwd={cwd}"])
+            if operator:
+                argv.append("--operator")
+        hint = (
+            f"run `{shlex.join(argv)}`"
+            if all(arg.isprintable() and "`" not in arg for arg in argv)
+            else "rerun with --full"
+        )
+        print(f"showing {len(visible_checks)} {kind}; {hint} to show all checks")
 
     print()
     print(f"summary: {len(scoped_checks)} checks, {counts[FAIL]} failed, {counts[MANUAL]} manual")

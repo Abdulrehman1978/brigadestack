@@ -119,7 +119,8 @@ def check_codex_instruction_chain(target: Path, *, cwd: Path | None = None) -> C
             _CODEX_CHAIN_NAME,
             f"not evaluated (project_resource_limit_not_evaluated); {assumptions}; "
             f"above the Brigade resource ceiling of {_bytes(context_preview.RESOURCE_MAX_BYTES)} "
-            "for instruction inspection",
+            f"for instruction inspection. In {cap.config_label}, lower project_doc_max_bytes to "
+            f"{context_preview.RESOURCE_MAX_BYTES:,} bytes or less, or remove the setting to use the default",
         )
     flags = f"--codex-version {_CODEX_CHAIN_VERSION} --trust trusted --read-access full --assume-codex-defaults"
     if cap.value is not None:
