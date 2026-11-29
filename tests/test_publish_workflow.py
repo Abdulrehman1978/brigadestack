@@ -271,6 +271,14 @@ def test_publish_acceptance_covers_native_arm64_and_rosetta_without_self_hosted_
     assert (
         'install "brigadestack==$Version" "--pip-args=--no-cache-dir --index-url https://pypi.org/simple" *> $null'
     ) in pypi_function
+    assert ('Save-EnvSnapshot -Names @("PIP_CONFIG_FILE", "PIP_EXTRA_INDEX_URL", "PIP_INDEX_URL")') in pypi_function
+    install_scope = pypi_function.split("$pipxExitCode = & {", 1)[1]
+    install_try, install_finally = install_scope.split("finally {", 1)
+    assert "$env:PIP_CONFIG_FILE = 'NUL'" in install_try
+    for name in ("PIP_EXTRA_INDEX_URL", "PIP_INDEX_URL"):
+        assert f"Remove-Item -Path Env:{name}" in install_try
+    assert "$LASTEXITCODE" in install_try
+    assert "Restore-EnvSnapshot -Snapshot $pipEnv" in install_finally
     assert 'Write-Host "pipx install failed 20 times"' in pypi_function
     assert "PIPX_LOG_DIR" not in pypi_function
     assert "pip_errors.log" not in pypi_function
