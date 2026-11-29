@@ -1884,3 +1884,25 @@ class TestBoardBounds:
         )
         assert 'data-node="filtered-target-200"' in second
         assert 'class="fleet-more"' not in second
+
+
+def test_all_history_board_claims_share_the_read_deadline(hub, monkeypatch):
+    from types import SimpleNamespace
+
+    from brigade import fleet_claim_display, fleet_hub_api_http
+
+    clock = SimpleNamespace(value=0.0)
+    original = fleet_claim_display.list_display_claims
+    monkeypatch.setattr(fleet_hub_api_http, "time", SimpleNamespace(monotonic=lambda: clock.value))
+    monkeypatch.setattr(fleet_hub_api_http, "READ_PROGRESS_OPCODES", 1)
+
+    def expire_at_claim_read(conn, *, include_all):
+        assert include_all
+        clock.value = 3.0
+        return original(conn, include_all=include_all)
+
+    monkeypatch.setattr(fleet_claim_display, "list_display_claims", expire_at_claim_read)
+    status, headers, body = _request(hub, "GET", "/view/repos?all=1", headers=_bearer())
+    assert status == 503
+    assert headers["content-type"] == "application/json"
+    assert json.loads(body) == {"error": "hub busy", "reason": "reader-timeout"}

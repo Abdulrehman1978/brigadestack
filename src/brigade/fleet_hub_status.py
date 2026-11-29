@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from . import fleet_command_deck
+from . import fleet_command_deck, fleet_hub_status_projection
 from .fleet_event_freshness import observation_state
 
 ACTIVE_EVENT_TTL_SECONDS = 30 * 60
@@ -93,12 +93,11 @@ def _latest_sql(
     node_ids: list[str] | None = None,
     resolve_last_known_seat: bool = False,
     resolve_started_at: bool = False,
+    projected: bool = False,
 ) -> str:
     inner = _LATEST_PARTITION
     predicates = []
-    if received_after:
-        predicates.append("(e.harness = 'grokbot' OR e.received_at >= ?)")
-    if node_ids:
+    if node_ids and not projected:
         placeholders = ",".join("?" for _ in node_ids)
         predicates.append(f"(e.harness = 'grokbot' OR e.node_id IN ({placeholders}))")
     if predicates:
@@ -122,25 +121,28 @@ def _latest_sql(
             "AND (e2.harness IS NULL OR e2.harness != 'grokbot') "
             "ORDER BY e2.sequence ASC, e2.received_at ASC, e2.digest ASC LIMIT 1) END AS started_at"
         )
-    outer = (
-        f"SELECT {columns} FROM ({inner}) AS ranked "
-        "JOIN events AS latest USING (node_id, run_id, sequence, digest) WHERE rn = 1"
-    )
-    if received_after:
-        outer += " AND received_at >= ?"
+    if projected:
+        inner = "SELECT node_id, run_id, sequence, digest FROM fleet_latest_status"
+        if received_after:
+            inner += f" INDEXED BY {fleet_hub_status_projection.RECEIPT_INDEX} WHERE received_at >= ?"
+    outer = f"SELECT {columns} FROM ({inner}) AS ranked JOIN events AS latest USING (node_id, run_id, sequence, digest)"
+    filters = [] if projected else ["rn = 1"]
+    if received_after and not projected:
+        filters.append("received_at >= ?")
     if node_ids:
-        outer += f" AND node_id IN ({','.join('?' for _ in node_ids)})"
-    return outer
+        filters.append(f"node_id IN ({','.join('?' for _ in node_ids)})")
+    return outer + (" WHERE " + " AND ".join(filters) if filters else "")
 
 
-def board_latest_sql(*, windowed: bool) -> str:
+def board_latest_sql(*, windowed: bool, projected: bool = False) -> str:
     """Latest-state-per-run page used by the HTML boards.
 
-    Default boards window the inner scan by ``received_at`` so cost follows
-    the horizon, not the journal. ``all=1`` skips the window and still
-    applies LIMIT/OFFSET. Tests pin this shape; do not drop either bound.
+    Default boards apply the ``received_at`` horizon after ranking so a late
+    older event cannot replace a newer winner. ``all=1`` skips the window and
+    still applies LIMIT/OFFSET. Tests pin this shape; do not drop either bound.
     """
-    return f"{_latest_sql(received_after=windowed)} ORDER BY received_at DESC, node_id, run_id LIMIT ? OFFSET ?"
+    sql = _latest_sql(received_after=windowed, projected=projected)
+    return f"{sql} ORDER BY received_at DESC, node_id, run_id LIMIT ? OFFSET ?"
 
 
 def clamp_board_offset(raw: object) -> int:
@@ -197,31 +199,48 @@ def latest_status(
     ``original_state``. Event history itself is not rewritten.
     """
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    history_sql = f"{_latest_sql()} ORDER BY node_id, run_id"
-    if include_all:
-        source_sql = history_sql
+    page_key = fleet_hub_status_projection.PAGE_KEY
+    # A date-only lower bound retains any qualifying timestamp with a UTC
+    # offset. The exact active-age check still runs on the selected winners.
+    active_after = current - timedelta(seconds=active_ttl_seconds)
+    bound = (active_after - timedelta(days=1)).date().isoformat()
+    has_projection = fleet_hub_status_projection.ready(conn)
+    if has_projection:
+        source = "fleet_latest_status AS latest"
+        if not include_all:
+            receipt_index = (
+                fleet_hub_status_projection.RECEIPT_INDEX if limit is None else fleet_hub_status_projection.ACTIVE_INDEX
+            )
+            source += f" INDEXED BY {receipt_index}"
+        source_sql = (
+            f"SELECT {_LATEST_COLUMNS.replace('received_at', 'latest.received_at')}, scope_key "
+            f"FROM {source} JOIN events USING (node_id, run_id, sequence, digest)"
+        )
         source_params: tuple[Any, ...] = ()
+        if not include_all:
+            if limit is None:
+                source_sql += " WHERE latest.received_at >= ?"
+                source_params = (bound,)
+            else:
+                expression = fleet_hub_status_projection.ACTIVE_RECEIPT.replace("received_at", "latest.received_at")
+                source_sql += f" WHERE ({expression}) >= julianday(?)"
+                source_params = (active_after.isoformat(),)
     else:
-        # A date-only bound with one day of slack covers stored UTC offsets.
-        # Seek the winner across each candidate's full history before checking age.
-        bound = (current - timedelta(days=1, seconds=active_ttl_seconds)).date().isoformat()
-        try:
+        # Direct callers may open pre-projection databases without schema repair.
+        page_key = "node_id, run_id, CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest"
+        source_sql = _latest_sql()
+        source_params = ()
+        if (
+            not include_all
+            and conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='events_received_at'").fetchone()
+        ):
             source_sql = _ACTIVE_LATEST
             source_params = (bound, bound)
-        except sqlite3.OperationalError as exc:
-            if str(exc) != "no such index: events_received_at":
-                raise
-            # The fallback serves reads without repairing the database schema.
-            source_sql = history_sql
-            source_params = ()
 
     if limit is None:
-        try:
-            rows = conn.execute(source_sql, source_params).fetchall()
-        except sqlite3.OperationalError as exc:
-            if include_all or str(exc) != "no such index: events_received_at":
-                raise
-            rows = conn.execute(history_sql).fetchall()
+        rows = conn.execute(
+            f"SELECT {_LATEST_COLUMNS} FROM ({source_sql}) ORDER BY {page_key}", source_params
+        ).fetchall()
     else:
         if isinstance(limit, bool) or limit < 1:
             raise ValueError("status page limit must be a positive integer")
@@ -232,10 +251,7 @@ def latest_status(
             predicates = []
             params = list(source_params)
             if internal_after is not None:
-                predicates.append(
-                    "(node_id, run_id, CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest) "
-                    "> (?, ?, ?, ?)"
-                )
+                predicates.append(f"({page_key}) > (?, ?, ?, ?)")
                 params.extend(internal_after)
             if not include_all:
                 terminal_states = sorted(fleet_command_deck.TERMINAL_STATES)
@@ -244,24 +260,12 @@ def latest_status(
                 for suffix in fleet_command_deck.TERMINAL_STATE_SUFFIXES:
                     predicates.append("substr(state, -?) != ?")
                     params.extend((len(suffix), suffix))
-                active_after = current - timedelta(seconds=active_ttl_seconds)
-                predicates.append("julianday(received_at) >= julianday(?)")
-                params.append(active_after.isoformat())
+                if not has_projection:
+                    predicates.append("julianday(received_at) >= julianday(?)")
+                    params.append(active_after.isoformat())
             where = " WHERE " + " AND ".join(predicates) if predicates else ""
-            page_sql = (
-                f"SELECT * FROM ({source_sql}) AS latest_page"
-                + where
-                + " ORDER BY node_id, run_id, CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest"
-                + " LIMIT ?"
-            )
-            try:
-                rows = conn.execute(page_sql, (*params, batch_size)).fetchall()
-            except sqlite3.OperationalError as exc:
-                if include_all or str(exc) != "no such index: events_received_at":
-                    raise
-                source_sql = history_sql
-                source_params = ()
-                continue
+            page_sql = f"SELECT {_LATEST_COLUMNS} FROM ({source_sql}) AS latest_page{where} ORDER BY {page_key} LIMIT ?"
+            rows = conn.execute(page_sql, (*params, batch_size)).fetchall()
             if not rows:
                 break
             for row in rows:
@@ -331,14 +335,14 @@ def board_status(
     page_limit = clamp_board_limit(limit)
     page_offset = clamp_board_offset(offset)
     windowed = not include_all
-    sql = board_latest_sql(windowed=windowed)
+    sql = board_latest_sql(windowed=windowed, projected=fleet_hub_status_projection.ready(conn))
     params: list[Any] = []
     if windowed:
         cutoff = datetime.fromtimestamp(
             current.timestamp() - max(1, int(history_window_seconds)),
             tz=timezone.utc,
         ).isoformat()
-        params.extend((cutoff, cutoff))
+        params.append(cutoff)
     params.extend((page_limit + 1, page_offset))
     rows = conn.execute(sql, params).fetchall()
     more = len(rows) > page_limit
@@ -372,19 +376,21 @@ def board_status_for_nodes(
         return [], set()
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     windowed = not include_all
+    projected = fleet_hub_status_projection.ready(conn)
     sql = _latest_sql(
         received_after=windowed,
         node_ids=node_ids,
         resolve_last_known_seat=resolve_last_known_seat,
         resolve_started_at=True,
+        projected=projected,
     )
     params: list[Any] = []
     if windowed:
         cutoff = datetime.fromtimestamp(
             current.timestamp() - max(1, int(history_window_seconds)), tz=timezone.utc
         ).isoformat()
-        params.append(cutoff)
-    params.extend(node_ids)
+    if not projected:
+        params.extend(node_ids)
     if windowed:
         params.append(cutoff)
     params.extend(node_ids)
@@ -447,14 +453,19 @@ def board_machine_page(
     windowed = not include_all
     page_offset = clamp_board_offset(offset)
     page_limit = clamp_board_limit(limit)
-    sql = _latest_sql(received_after=windowed, resolve_last_known_seat=resolve_last_known_seat, resolve_started_at=True)
+    sql = _latest_sql(
+        received_after=windowed,
+        resolve_last_known_seat=resolve_last_known_seat,
+        resolve_started_at=True,
+        projected=fleet_hub_status_projection.ready(conn),
+    )
     params: list[str] = []
     if windowed:
         cutoff = datetime.fromtimestamp(
             current.timestamp() - max(1, int(history_window_seconds)),
             tz=timezone.utc,
         ).isoformat()
-        params.extend((cutoff, cutoff))
+        params.append(cutoff)
     node_priorities: dict[str, tuple[Any, ...]] = {}
     for row in conn.execute(sql, params):
         entry = _status_entry(

@@ -2,7 +2,7 @@
  "parity_version": 1,
  "profiles": {
   "defaults": {
-   "digest": "e09e929cde6c10143e9e760294760e8effc8ea3ec8cb5ff62e77360ac32d8f40",
+   "digest": "1dbe0984badf2226d369d850670f0c3bb5526b6d504766db9a89e0e0bd49fd54",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -496,6 +496,34 @@
       "state"
      ],
      "rows": []
+    },
+    "fleet_latest_status": {
+     "columns": [
+      "digest",
+      "node_id",
+      "received_at",
+      "run_id",
+      "scope_key",
+      "sequence"
+     ],
+     "rows": [
+      [
+       "t:parity-run-live-1",
+       "t:parity-a",
+       "t:<T+5|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-live",
+       "t:node:parity-a",
+       "i:1"
+      ],
+      [
+       "t:parity-run-done-2",
+       "t:parity-a",
+       "t:<T+6|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-done",
+       "t:node:parity-a",
+       "i:2"
+      ]
+     ]
     },
     "fleet_machine_telemetry": {
      "columns": [
@@ -1820,7 +1848,7 @@
    }
   },
   "migrated-v22": {
-   "digest": "a533f62d91c2b8ef6ad06610c5d1e6b54bf309ffc3b4d51d08cb995c04c5e258",
+   "digest": "d8cfc05e44c33684bd59d474c74e3e409db1fdc957083a4d2f886442e19dd097",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -2314,6 +2342,34 @@
       "state"
      ],
      "rows": []
+    },
+    "fleet_latest_status": {
+     "columns": [
+      "digest",
+      "node_id",
+      "received_at",
+      "run_id",
+      "scope_key",
+      "sequence"
+     ],
+     "rows": [
+      [
+       "t:parity-run-live-1",
+       "t:parity-a",
+       "t:<T+5|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-live",
+       "t:node:parity-a",
+       "i:1"
+      ],
+      [
+       "t:parity-run-done-2",
+       "t:parity-a",
+       "t:<T+6|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-done",
+       "t:node:parity-a",
+       "i:2"
+      ]
+     ]
     },
     "fleet_machine_telemetry": {
      "columns": [
@@ -3638,7 +3694,7 @@
    }
   },
   "migrated-v34": {
-   "digest": "a533f62d91c2b8ef6ad06610c5d1e6b54bf309ffc3b4d51d08cb995c04c5e258",
+   "digest": "d8cfc05e44c33684bd59d474c74e3e409db1fdc957083a4d2f886442e19dd097",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -4132,6 +4188,34 @@
       "state"
      ],
      "rows": []
+    },
+    "fleet_latest_status": {
+     "columns": [
+      "digest",
+      "node_id",
+      "received_at",
+      "run_id",
+      "scope_key",
+      "sequence"
+     ],
+     "rows": [
+      [
+       "t:parity-run-live-1",
+       "t:parity-a",
+       "t:<T+5|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-live",
+       "t:node:parity-a",
+       "i:1"
+      ],
+      [
+       "t:parity-run-done-2",
+       "t:parity-a",
+       "t:<T+6|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-done",
+       "t:node:parity-a",
+       "i:2"
+      ]
+     ]
     },
     "fleet_machine_telemetry": {
      "columns": [
@@ -5456,7 +5540,7 @@
    }
   },
   "outbox": {
-   "digest": "a6bd2d626021e1143a69c231e25aa6c9ef5c9773ba87af6869c69554ddb6e897",
+   "digest": "f254d14957eca3ba23bebe9446df5a283cf39ddc5e9175d202e269eca0001d1e",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -6005,6 +6089,34 @@
       "state"
      ],
      "rows": []
+    },
+    "fleet_latest_status": {
+     "columns": [
+      "digest",
+      "node_id",
+      "received_at",
+      "run_id",
+      "scope_key",
+      "sequence"
+     ],
+     "rows": [
+      [
+       "t:parity-run-live-1",
+       "t:parity-a",
+       "t:<T+6|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-live",
+       "t:node:parity-a",
+       "i:1"
+      ],
+      [
+       "t:parity-run-done-2",
+       "t:parity-a",
+       "t:<T+6.25|YYYY-MM-DDTHH:MM:SS.ffffff+00:00>",
+       "t:parity-run-done",
+       "t:node:parity-a",
+       "i:2"
+      ]
+     ]
     },
     "fleet_machine_telemetry": {
      "columns": [

@@ -23,18 +23,22 @@ def missing_additive_schema(
     columns: tuple[tuple[str, str, str], ...],
     indexes: tuple[tuple[str, str], ...],
 ) -> list[str]:
-    from . import fleet_hub_paging
+    from . import fleet_hub_paging, fleet_hub_status_projection
 
     # A current-version hub may predate an additive table. Create tables first,
     # then the ALTERs that need their table, then indexes that need their columns.
-    existing = {(kind, name) for kind, name in conn.execute("SELECT type, name FROM sqlite_master")}
-    schema_objects = (*fleet_hub_events.SCHEMA_OBJECTS, *fleet_ci_schema.LOCAL_GATE_SCHEMA_OBJECTS)
+    existing = {(kind, name): sql for kind, name, sql in conn.execute("SELECT type, name, sql FROM sqlite_schema")}
+    schema_objects = (
+        *fleet_hub_events.SCHEMA_OBJECTS,
+        *fleet_ci_schema.LOCAL_GATE_SCHEMA_OBJECTS,
+    )
     absent = [(kind, name, ddl) for kind, name, ddl in schema_objects if (kind, name) not in existing]
     missing = [ddl for kind, _, ddl in absent if kind == "table"]
     created = {name for kind, name, _ in absent if kind == "table"}
     missing.extend(missing_column_ddl(conn, columns, created=created))
     missing.extend(fleet_hub_messages.missing_reply_backfills(conn))
     missing.extend(ddl for kind, _, ddl in absent if kind == "index")
+    missing.extend(fleet_hub_status_projection.missing_schema(existing))
     # Index repair shares the current-version self-heal transaction and its
     # read-only fast path. Claim fencing tables retain their strict validation.
     missing.extend(

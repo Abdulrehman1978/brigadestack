@@ -20,9 +20,18 @@ fn python_lockstep_and_both_sqlite_builds() {
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
+    assert_projection_trigger_plans(&Connection::open(dir.join("fresh.db")).unwrap());
     let lazy = Connection::open(dir.join("lazy.db")).unwrap();
     let required: serde_json::Value = serde_json::from_str(schema::REQUIRED).unwrap();
     let legacy = Connection::open(dir.join("ci-before-local-gates.db")).unwrap();
+    for event in ["insert", "update", "delete"] {
+        legacy
+            .execute_batch(&format!("DROP TRIGGER fleet_latest_status_{event}"))
+            .unwrap();
+    }
+    legacy
+        .execute_batch("DROP TABLE fleet_latest_status")
+        .unwrap();
     for table in required["optional"]["tables"].as_object().unwrap().keys() {
         legacy.execute_batch("BEGIN").unwrap();
         let mut statements = lazy.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('table','index') AND sql IS NOT NULL ORDER BY type DESC").unwrap();
@@ -78,7 +87,17 @@ fn python_lockstep_and_both_sqlite_builds() {
             if value["origin"] == "c" {
                 conn.execute_batch(&format!("BEGIN; DROP INDEX {index}"))
                     .unwrap();
-                assert!(schema::check(&conn).is_err(), "accepted missing {index}");
+                if table == "fleet_latest_status" {
+                    schema::check(&conn).unwrap();
+                    assert!(
+                        !schema::status_projection_ready(&brigade_hub::claims::ReadConnection(
+                            &conn
+                        ))
+                        .unwrap()
+                    );
+                } else {
+                    assert!(schema::check(&conn).is_err(), "accepted missing {index}");
+                }
                 conn.execute_batch("ROLLBACK").unwrap();
             }
         }
@@ -93,6 +112,51 @@ fn python_lockstep_and_both_sqlite_builds() {
     assert!(schema::check(&conn).is_err());
     drop(conn);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn assert_projection_trigger_plans(conn: &Connection) {
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRIGGER_EQP,
+        true,
+    )
+    .unwrap();
+    for (label, sql, winner_searches) in [
+        (
+            "insert",
+            "INSERT OR IGNORE INTO events(node_id, run_id, sequence, digest, state, ts, received_at)
+             VALUES ('sample', 'run', 1, 'digest', 'run.created', '2026-01-01', '2026-01-01')",
+            0,
+        ),
+        (
+            "update",
+            "UPDATE events SET received_at='2026-01-02'
+             WHERE (node_id,run_id,sequence,digest)=('sample','run',1,'digest')",
+            1,
+        ),
+        (
+            "delete",
+            "DELETE FROM events WHERE (node_id,run_id,sequence,digest)=('sample','run',1,'digest')",
+            1,
+        ),
+    ] {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<_> = stmt
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        println!("{label}: {}", plan.join(" | "));
+        assert!(
+            plan.iter().all(|step| step.starts_with("-- TRIGGER") || step.starts_with("SEARCH ")),
+            "{label} planned a scan or sort: {plan:?}",
+        );
+        assert!(plan.iter().any(|step| step.contains("scope_key=? AND run_id=?")));
+        assert_eq!(
+            plan.iter().filter(|step| step.contains("SEARCH events USING INDEX events_status_winner")).count(),
+            winner_searches,
+            "{label}: {plan:?}",
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

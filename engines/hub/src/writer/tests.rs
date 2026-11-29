@@ -38,15 +38,26 @@ fn batch(path: &Path, commands: Vec<Sql>) -> Vec<Answer> {
     batch_with_stats(path, commands, Arc::default())
 }
 fn batch_with_stats(path: &Path, commands: Vec<Sql>, stats: Arc<WriterStats>) -> Vec<Answer> {
+    batch_classed(path, commands.into_iter().map(|sql| (sql, false)), stats)
+}
+
+fn batch_classed(
+    path: &Path,
+    commands: impl IntoIterator<Item = (Sql, bool)>,
+    stats: Arc<WriterStats>,
+) -> Vec<Answer> {
     let arbiter = Arc::new(Arbiter::default());
     let (sender, receiver) = mpsc::channel(100);
     let mut replies = Vec::new();
-    for command in commands {
+    for (command, durable) in commands {
+        if durable {
+            arbiter.durable(1);
+        }
         let (reply, receiver) = oneshot::channel();
         sender
             .try_send(Envelope {
                 command: Box::new(command),
-                budget: budget(false),
+                budget: budget(durable),
                 reply: Some(reply),
                 _permits: vec![],
                 arbiter: arbiter.clone(),
@@ -102,6 +113,29 @@ fn transaction_abort_replays_prior_command_once() {
     assert!(results[0].is_ok() && results[1].is_err() && results[2].is_ok());
     assert_eq!(values(&path), 2);
 }
+#[test]
+fn a_durable_batch_commits_before_ordinary_work_can_abort_it() {
+    let path = fixture();
+    let results = batch_classed(
+        &path,
+        [
+            (Sql("INSERT INTO rows(value) VALUES('claim')"), true),
+            (
+                Sql("INSERT OR ROLLBACK INTO rows(value) VALUES('claim')"),
+                false,
+            ),
+            (
+                Sql("INSERT OR ROLLBACK INTO rows(value) VALUES('claim')"),
+                false,
+            ),
+        ],
+        Arc::default(),
+    );
+    assert_eq!(results[0], Ok(Json::Bool(true)));
+    assert!(results[1..].iter().all(Result::is_err));
+    assert_eq!(values(&path), 1);
+}
+
 #[test]
 fn actual_sqlite_full_never_acknowledges_lost_rows() {
     struct Full;
