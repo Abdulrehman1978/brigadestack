@@ -49,22 +49,22 @@
         "tag": "v0.32.0"
       },
       {
+        "sha256": "3c29067984b1ab6e7b3b6486b4216374423e950de70c09c9cf2e192bbec012f8",
+        "tag": "v0.33.0"
+      },
+      {
         "sha256": "1ba29b5de264aebfb9937e7f123d0ace227da6108eeb99d88908599fcff0a295",
         "tag": null
       },
       {
         "sha256": "f7ca3f9660c085016bb14238d3da55169438646ae204122c3a82db0b5b00892d",
         "tag": null
-      },
-      {
-        "sha256": "3c29067984b1ab6e7b3b6486b4216374423e950de70c09c9cf2e192bbec012f8",
-        "tag": null
       }
     ],
     "runbook:.brigade/runbooks/codex-cloud-sync.json": [
       {
         "sha256": "9253f0eb1b2e2ae9f25e5022bc34f66b94a3eaa312d8be74dec79f57b6b1491f",
-        "tag": null
+        "tag": "v0.33.0"
       }
     ],
     "runbook:.brigade/runbooks/run-patrol.json": [
@@ -99,6 +99,10 @@
         "tag": "v0.32.0"
       },
       {
+        "sha256": "b4d397555e84ac43a44639264d3b1942f06042491fb7dd49fc687abce47ed9fd",
+        "tag": "v0.33.0"
+      },
+      {
         "sha256": "8714a7470bcb1f7ef8a85f0879559fdeb30e45855666c4784334a7c92579bbf0",
         "tag": null
       },
@@ -108,10 +112,6 @@
       },
       {
         "sha256": "c16d74d1b8c5d0cf9faef3857c44f611046f548541dea5ba2abd4eadf580c10c",
-        "tag": null
-      },
-      {
-        "sha256": "b4d397555e84ac43a44639264d3b1942f06042491fb7dd49fc687abce47ed9fd",
         "tag": null
       }
     ],
