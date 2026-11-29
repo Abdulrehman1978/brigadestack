@@ -25,8 +25,10 @@ from brigade.outcome_ledger_git import GitError, Repo, is_sha  # noqa: E402
 PLAN_FILE = "plan.json"
 CANDIDATE_TITLE = "chore(outcome): update the CI outcome ledger"
 AUTO_MERGE_WAIT = 10
-AUTO_MERGE_HEAD_REJECTION = (
-    "GraphQL: expected head oid does not match the current head oid (enablePullRequestAutoMerge)"
+MERGE_QUEUE_STRATEGY_NOTICE = "! The merge strategy for main is set by the merge queue"
+AUTO_MERGE_HEAD_REJECTION = re.compile(
+    r"GraphQL: Failed to add PR #(\d+): expected head oid does not match the current head oid "
+    r"\(enablePullRequestAutoMerge\)"
 )
 BRANCH_CONFIG = (
     "-c",
@@ -99,6 +101,14 @@ def compute(ev: ledger.Evidence, main: str, artifact: Path, now: dt.datetime) ->
             path.write_bytes(data)
 
 
+def _is_auto_merge_head_rejection(stderr: str, number: str) -> bool:
+    lines = [line for raw in stderr.splitlines() if (line := raw.strip())]
+    if len(lines) == 2 and lines[0] == MERGE_QUEUE_STRATEGY_NOTICE:
+        lines = lines[1:]
+    match = AUTO_MERGE_HEAD_REJECTION.fullmatch(lines[0]) if len(lines) == 1 else None
+    return match is not None and match[1] == number
+
+
 def command(
     *args: str,
     cwd: Path,
@@ -119,7 +129,7 @@ def command(
             and "--match-head-commit" in args
             and result.returncode == 1
             and not result.stdout.strip()
-            and error == AUTO_MERGE_HEAD_REJECTION
+            and _is_auto_merge_head_rejection(error, args[3])
         ):
             raise AutoMergeHeadMismatch(message)
         raise PublicationError(message)
