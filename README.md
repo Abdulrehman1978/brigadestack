@@ -27,6 +27,10 @@
 
 BrigadeStack helps coding agents pick up each other's work and keep that memory useful over time. Review a handoff, file what should stick as a Markdown card, and the next agent can find it by searching the repository's memory.
 
+![Where agents run and what they share through BrigadeStack. Claude Code, Codex, Cursor, OpenCode, OpenClaw, Hermes, ChatGPT dots, Claude Duet, and any MCP agent appear alongside the T3 Code and Orca orchestrators. Shared resources include memory, tasks and claims, check records, MCP servers, and skills.](docs/assets/readme-where-agents-run.png)
+
+The resources available depend on the integration. See [More agent tools](https://brigadestack.com/docs/getting-started/connect-your-tools) and [Orchestrators and hosted agents](https://brigadestack.com/docs/getting-started/connect-your-tools#orchestrators-and-hosted-agents).
+
 Install with pipx (Python 3.11 or newer) or npm (Node.js 22 or newer). The command is `brigadestack`. `brigadestack` on PyPI is the Python package. The `brigade-cli` PyPI package (the same code under the old name) and the `@escoffier-labs/brigade` npm compatibility package install the same CLI as `brigade`, so existing users keep their command and `pipx upgrade brigade-cli` keeps working.
 
 ```bash
@@ -37,6 +41,8 @@ npm install -g brigadestack
 Install only one npm package globally. `brigadestack` and `@escoffier-labs/brigade` both link `brigade`, so npm stops with `EEXIST` on the second one. If `@escoffier-labs/brigade` is installed and you want the new name, run `npm uninstall --global @escoffier-labs/brigade` first, then `npm install --global brigadestack`. Keeping `@escoffier-labs/brigade` and running `npm update --global @escoffier-labs/brigade` also works.
 
 ## Quick start with a shared handoff
+
+![Claude Code drafts the payments retry policy. A reviewer files the approved card, and Codex finds it with a memory search for payments retry.](docs/assets/readme-handoff-flow.svg)
 
 Start in a scratch Git repository and set up the agent tools you use. Add `--dry-run` to preview the setup. This walkthrough skips installing the care schedule.
 
