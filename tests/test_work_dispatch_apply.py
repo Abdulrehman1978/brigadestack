@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from brigade import cli, localio, runguard, work_cmd
+from brigade.work_cmd.dispatch import dispatch
 from tests._posix import requires_process_groups
 from tests.test_work_dispatch import _tasks, dispatch_target, requires_dispatch_apply  # noqa: F401
 from tests.work_cmd_test_helpers import _init_git_repo
@@ -91,6 +92,60 @@ def _intents(target):
         json.loads(path.read_text())
         for path in sorted((target / ".brigade/dispatch").glob("dispatch-*/intents/*.json"))
     ]
+
+
+@requires_dispatch_apply
+def test_exact_apply_launches_only_selected_task_without_touching_unrelated_session(apply_target, capsys):
+    tasks = _tasks(apply_target, [["other.txt"], ["base.txt"]])
+    work_cmd._write_task_ledger(apply_target, {"version": 2, "tasks": tasks, "edges": []})
+    unrelated = apply_target / ".brigade" / "dispatch" / "dispatch-unrelated"
+    (unrelated / "intents").mkdir(parents=True)
+    localio.write_json(
+        unrelated / "session.json",
+        {"created_at": "2026-01-01T00:00:00+00:00", "dispatch_id": "dispatch-unrelated"},
+    )
+    localio.write_json(
+        unrelated / "intents" / "prior.json",
+        {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "intent_id": "prior",
+            "task_id": "task-0",
+            "state": "unknown",
+        },
+    )
+    before = {path.relative_to(unrelated): path.read_bytes() for path in unrelated.rglob("*") if path.is_file()}
+
+    assert (
+        dispatch(
+            target=apply_target,
+            worker="coder",
+            json_output=True,
+            only_tasks=["task-1"],
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert [row["task_id"] for row in _intents(apply_target) if row["intent_id"] != "prior"] == ["task-1"]
+    assert {path.relative_to(unrelated): path.read_bytes() for path in unrelated.rglob("*") if path.is_file()} == before
+
+
+@requires_dispatch_apply
+def test_exact_apply_refuses_unknown_prior_for_selected_task_without_new_intent(apply_target, capsys):
+    prior = apply_target / ".brigade" / "dispatch" / "dispatch-prior" / "intents" / "prior.json"
+    prior.parent.mkdir(parents=True)
+    localio.write_json(
+        prior,
+        {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "intent_id": "prior",
+            "task_id": "task-0",
+            "state": "unknown",
+        },
+    )
+
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"]) == 2
+    assert "unresolved prior dispatch" in capsys.readouterr().err
+    assert _intents(apply_target) == [localio.read_json_dict(prior)]
 
 
 @requires_dispatch_apply
@@ -351,6 +406,57 @@ class DispatchCrash(BaseException):
     pass
 
 
+def _save_interrupted_plan(target, monkeypatch, **options):
+    from brigade.work_cmd.dispatch_apply import Apply
+
+    def crash_before_first_intent(*args, **kwargs):
+        raise DispatchCrash()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Apply, "session", crash_before_first_intent)
+        with pytest.raises(DispatchCrash):
+            dispatch(target=target, worker="coder", **options)
+    assert _intents(target) == []
+
+
+@requires_dispatch_apply
+def test_ordinary_apply_plans_after_recovery_claims_footprint(apply_target, capsys, monkeypatch):
+    _tasks(apply_target, [["base.txt"], ["base.txt"]])
+    _save_interrupted_plan(apply_target, monkeypatch, only_tasks=["task-0"])
+
+    plan = _apply(apply_target, capsys)["plan"]
+
+    assert plan["selected"] == []
+    assert {"task_id": "task-1", "reason": "occupied"} in plan["skipped"]
+    (intent,) = _intents(apply_target)
+    assert intent["task_id"] == "task-0"
+    assert (Path(intent["run_dir"]) / "launch-count").read_text() == "launch\n"
+
+
+@requires_dispatch_apply
+@pytest.mark.parametrize("only_tasks", [None, ["task-0"]])
+def test_exact_apply_refuses_saved_plan_before_first_intent(apply_target, capsys, monkeypatch, only_tasks):
+    _save_interrupted_plan(apply_target, monkeypatch, only_tasks=only_tasks)
+    root = apply_target / ".brigade" / "dispatch"
+    before = set(root.glob("dispatch-*/session.json"))
+
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"]) == 2
+
+    assert "unresolved prior dispatch: task-0" in capsys.readouterr().err
+    assert set(root.glob("dispatch-*/session.json")) == before
+    assert _intents(apply_target) == []
+
+
+@requires_dispatch_apply
+def test_exact_apply_preserves_zero_batch_size(apply_target, capsys):
+    assert dispatch(target=apply_target, worker="coder", only_tasks=["task-0"], batch_size=0, json_output=True) == 0
+
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert plan["batch_size"] == plan["dispatch_count"] == 0
+    assert plan["selected"] == []
+    assert _intents(apply_target) == []
+
+
 @pytest.mark.parametrize(
     "point",
     [
@@ -490,11 +596,39 @@ def test_ctrl_c_terminates_children_and_releases_claim(apply_target, capsys, mon
 
 
 @requires_dispatch_apply
-def test_deadline_cancels_child(apply_target, capsys, monkeypatch):
+def test_real_child_is_stopped_when_work_dispatch_deadline_passes(apply_target, capsys, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from brigade.work_cmd import dispatch, dispatch_apply as apply
+
+    started = datetime.now(timezone.utc)
+    running_seen = False
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return started
+
+    def monotonic():
+        nonlocal running_seen
+        for intent in _intents(apply_target):
+            if intent.get("run_dir"):
+                meta = localio.read_json_dict(Path(intent["run_dir"]) / "run.json")
+                running_seen |= bool(meta and meta.get("status") == "running")
+        return 2.0 if running_seen else 0.0
+
+    monkeypatch.setattr(dispatch, "datetime", Clock)
+    monkeypatch.setattr(apply, "datetime", Clock)
+    monkeypatch.setattr(apply, "time", SimpleNamespace(monotonic=monotonic, sleep=time.sleep))
     monkeypatch.setenv("FAKE_DISPATCH_SLEEP", "60")
-    _apply(apply_target, capsys, "--deadline", "0.3", expected=1)
+    _apply(apply_target, capsys, "--deadline", "1.0", expected=1)
     (intent,) = _intents(apply_target)
+    assert running_seen
+    assert (Path(intent["run_dir"]) / "launch-count").read_text() == "launch\n"
     assert intent["terminal"]["run_status"] == "timeout"
+    assert intent["terminal"]["failure_kind"] == "budget-exhausted"
+    assert isinstance(intent["pid"], int) and intent["pid"] > 0
     assert not runguard._pid_is_active(intent["pid"])
 
 

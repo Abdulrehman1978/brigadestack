@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from . import localio, outcome
+from . import instruction_staleness, localio, outcome
 from .outcome_skill_exec import PendingAction, PendingPhysical, sort_pending
 
 REPORT_VERSION = 1
@@ -114,6 +114,7 @@ def _write_report(
     # The drift check runs as its own runbook step and stores its result here. A later
     # reconcile run rewrites the file, so keep the last drift result rather than drop it.
     # It is built into the report before the size fit, so the cap covers both.
+    previous = load_report(target)
     report = build_report(
         items,
         apply=apply,
@@ -121,8 +122,11 @@ def _write_report(
         target=target,
         pending=pending,
         proposal_counts=proposal_counts,
-        skill_drift=drift_payload(load_report(target).get("skill_drift")),
+        skill_drift=drift_payload(previous.get("skill_drift")),
     )
+    stale = instruction_staleness.report_payload(previous.get("instruction_staleness"))
+    if stale is not None:
+        report = _fit({**report, "instruction_staleness": stale})
     return _store(path, report)
 
 
@@ -148,26 +152,34 @@ def merge_skill_drift(target: Path, drift: Mapping[str, Any]) -> Path | None:
     version) is never replaced, because the bytes were not read. The result is skipped with a
     warning on a symlinked or unwritable path, exactly like ``write_report``.
     """
+    return _merge_check(target, "skill_drift", drift_payload(drift))
+
+
+def merge_instruction_staleness(target: Path, result: Mapping[str, Any]) -> Path | None:
+    return _merge_check(target, "instruction_staleness", instruction_staleness.report_payload(result))
+
+
+def _merge_check(target: Path, key: str, bounded: Mapping[str, Any] | None) -> Path | None:
+    if bounded is None:
+        return None
+    label = key.replace("_", " ")
     try:
         path = report_path(target)
         if _has_symlinked_component(path, path.parents[len(REPORT_RELATIVE_PATH.parts) - 1]):
-            print(f"warning: skill drift not recorded: symlinked report path refused: {path}", file=sys.stderr)
-            return None
-        bounded = drift_payload(drift)
-        if bounded is None:
+            print(f"warning: {label} not recorded: symlinked report path refused: {path}", file=sys.stderr)
             return None
         report = load_report(target)
         if not report:
             if os.path.lexists(path):
                 print(
-                    f"warning: skill drift not recorded: the existing ratchet report could not be read: {path}",
+                    f"warning: {label} not recorded: the existing ratchet report could not be read: {path}",
                     file=sys.stderr,
                 )
                 return None
             report = {"version": REPORT_VERSION}
-        return _store(path, _fit({**report, "skill_drift": bounded}))
+        return _store(path, _fit({**report, key: bounded}))
     except OSError as exc:
-        print(f"warning: skill drift not recorded: {exc}", file=sys.stderr)
+        print(f"warning: {label} not recorded: {exc}", file=sys.stderr)
         return None
 
 
@@ -434,11 +446,16 @@ def brief_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     before the size cap can drop regression rows, so a capped report still names
     holds instead of reading ``(none)`` beside a nonzero hold count.
     """
+    stale = instruction_staleness.report_payload(report.get("instruction_staleness"))
+    extras = {"instruction_staleness": stale} if stale is not None else {}
     if not has_ratchet(report):
         # No reconcile summary: either nothing is stored or only the drift check has run.
         # The ratchet is absent either way, and a stored drift result is still shown.
         drift = drift_payload(report.get("skill_drift"))
-        return {"present": False} if drift is None else {"present": False, "skill_drift": drift}
+        result = {"present": False, **extras}
+        if drift is not None:
+            result["skill_drift"] = drift
+        return result
     raw_summary = report.get("summary")
     summary = raw_summary if isinstance(raw_summary, dict) else {}
     raw_regressions = report.get("regressions")
@@ -472,6 +489,7 @@ def brief_payload(report: Mapping[str, Any]) -> dict[str, Any]:
         "ineligibility_rate": report.get("ineligibility_rate"),
         "leading_reason": report.get("leading_ineligibility_reason"),
         "skill_drift": drift_payload(report.get("skill_drift")),
+        **extras,
     }
 
 
@@ -585,4 +603,7 @@ def _fit(report: dict[str, Any]) -> dict[str, Any]:
                 "refreshable_omitted": max(drift["refreshable_omitted"], len(drift["refreshable"])),
             },
         }
+    stale = instruction_staleness.report_payload(report.get("instruction_staleness"))
+    if stale is not None and stale["findings"] and not _fits(report):
+        report = {**report, "instruction_staleness": {**stale, "findings": []}}
     return report

@@ -11,7 +11,7 @@ The Brigade plugin starts in memory-first mode. This skill wires the current rep
 2. Use `claude` as the harness name in Claude Code and `codex` in Codex.
 3. Show the user this command and explain it before running it:
 
-   `brigade init --target . --depth repo --harnesses <harness> --owner <harness> --git-exclude`
+   `brigade init --target . --depth repo --harnesses <harness> --owner <harness> --strict --git-exclude`
 
    It writes `.brigade/`, the `brigade-work` skill, AGENTS guidance, and a handoff inbox into the repository. In Claude Code it also installs the work-loop hooks (verification capture and the strict Stop receipt gate) into `.claude/settings.json`. Direct checks can run in any mode. Use `brigade work verify run` to create a receipt for the strict Stop gate. Codex gets the skills and AGENTS guidance but no hooks. `--git-exclude` keeps Brigade's own files out of git through local excludes. Tell the user that `.claude/settings.json` may already be tracked in their repo, in which case the hook entries show up as a change there.
 

@@ -35,7 +35,7 @@
       "MISELEDGER": 1,
       "MiseLedger": 21,
       "graphtrail": 12,
-      "miseledger": 19
+      "miseledger": 20
     }
   },
   {
@@ -44,33 +44,6 @@
     "reason": "Exact historical indexing output from CLI 0.31.0 and 0.32.0.",
     "literals": {
       "miseledger": 1
-    }
-  },
-  {
-    "path": "benchmarks/model-ratings-2026-07/README.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 1,
-      "MiseLedger": 4
-    }
-  },
-  {
-    "path": "benchmarks/model-ratings-2026-07/opencode-go-results.json",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "graphtrail": 1,
-      "miseledger": 3
-    }
-  },
-  {
-    "path": "benchmarks/model-ratings-2026-07/opencode-go-schema.json",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "graphtrail": 2,
-      "miseledger": 2
     }
   },
   {
@@ -106,16 +79,7 @@
     }
   },
   {
-    "path": "docs/audit/2026-06-16-improvements-and-features-board.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 1,
-      "MiseLedger": 1
-    }
-  },
-  {
-    "path": "docs/designs/evidence-eligibility-sanitizer.md",
+    "path": "docs/design/evidence-eligibility-sanitizer.md",
     "kind": "history",
     "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
     "literals": {
@@ -162,34 +126,6 @@
     }
   },
   {
-    "path": "docs/phase-568-slice-4-shadow-comparison-plan.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 1,
-      "MiseLedger": 3,
-      "miseledger": 1
-    }
-  },
-  {
-    "path": "docs/phase-568-slice-5-recovery-checkpoints-plan.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "MiseLedger": 2
-    }
-  },
-  {
-    "path": "docs/phase-568-slice-6-journal-authority-plan.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 1,
-      "MiseLedger": 2,
-      "miseledger": 1
-    }
-  },
-  {
     "path": "docs/phase-engine-rename.md",
     "kind": "history",
     "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
@@ -201,80 +137,6 @@
     }
   },
   {
-    "path": "docs/phase-explicit-station-status.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "MiseLedger": 3,
-      "miseledger": 2
-    }
-  },
-  {
-    "path": "docs/phase-graphtrail-integration-hardening.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 7,
-      "graphtrail": 4
-    }
-  },
-  {
-    "path": "docs/phase-managed-station-snapshot.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 2,
-      "MiseLedger": 2
-    }
-  },
-  {
-    "path": "docs/phase-sidecar-station-manifests.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 6,
-      "MiseLedger": 4,
-      "graphtrail": 10
-    }
-  },
-  {
-    "path": "docs/phase-skills-friction-projections.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "MiseLedger": 2
-    }
-  },
-  {
-    "path": "docs/phase-upstream-pattern-integration.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 14,
-      "MiseLedger": 9,
-      "miseledger": 2
-    }
-  },
-  {
-    "path": "docs/proposals/2026-07-26-graphtrail-miseledger-consolidation-rfc.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 38,
-      "MiseLedger": 35,
-      "graphtrail": 21,
-      "miseledger": 17
-    }
-  },
-  {
-    "path": "docs/proposals/2026-07-26-seat-health-probe-and-worker-failure-taxonomy.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "MiseLedger": 5
-    }
-  },
-  {
     "path": "docs/proposals/provenance-envelope.md",
     "kind": "history",
     "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
@@ -282,22 +144,6 @@
       "GraphTrail": 2,
       "MiseLedger": 13,
       "miseledger": 25
-    }
-  },
-  {
-    "path": "docs/proposals/route-recomposition.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GraphTrail": 2
-    }
-  },
-  {
-    "path": "docs/receipt-schema-audit.md",
-    "kind": "history",
-    "reason": "Captured receipt schema audit, preserved as recorded.",
-    "literals": {
-      "GraphTrail": 1
     }
   },
   {
@@ -423,7 +269,6 @@
     "kind": "frozen",
     "reason": "Persisted identifiers, archived URLs or source and asset paths in documentation.",
     "literals": {
-      "graphtrail": 11,
       "miseledger": 2
     }
   },
@@ -914,8 +759,7 @@
     "kind": "frozen",
     "reason": "Persisted identifiers, archived URLs or source and asset paths in documentation.",
     "literals": {
-      "MiseLedger": 1,
-      "miseledger": 6
+      "miseledger": 1
     }
   },
   {
@@ -933,8 +777,7 @@
     "kind": "frozen",
     "reason": "Persisted identifiers, archived URLs or source and asset paths in documentation.",
     "literals": {
-      "MiseLedger": 1,
-      "miseledger": 1
+      "MiseLedger": 1
     }
   },
   {
@@ -1042,14 +885,6 @@
     "literals": {
       "MISELEDGER": 3,
       "miseledger": 7
-    }
-  },
-  {
-    "path": "engines/evidence-ledger/docs/ROADMAP.md",
-    "kind": "frozen",
-    "reason": "Persisted identifiers, archived URLs or source and asset paths in documentation.",
-    "literals": {
-      "miseledger": 2
     }
   },
   {
@@ -2213,8 +2048,8 @@
     "kind": "frozen",
     "reason": "Persisted schema, receipt or import identity and internal reader names.",
     "literals": {
-      "GraphTrail": 2,
-      "graphtrail": 39
+      "GraphTrail": 1,
+      "graphtrail": 27
     }
   },
   {
@@ -2416,8 +2251,8 @@
     "kind": "frozen",
     "reason": "Persisted schema, receipt or import identity, internal reader names and import diagnostics.",
     "literals": {
-      "MISELEDGER": 18,
-      "miseledger": 90
+      "miseledger": 79,
+      "MISELEDGER": 18
     }
   },
   {
@@ -2456,15 +2291,6 @@
     }
   },
   {
-    "path": "src/brigade/runs_diff.py",
-    "kind": "frozen",
-    "reason": "Persisted schema, receipt or import identity and internal reader names.",
-    "literals": {
-      "GRAPHTRAIL": 10,
-      "graphtrail": 29
-    }
-  },
-  {
     "path": "src/brigade/search_cmd.py",
     "kind": "frozen",
     "reason": "Persisted schema, receipt or import identity and internal reader names.",
@@ -2480,6 +2306,15 @@
     "literals": {
       "graphtrail": 36,
       "miseledger": 24
+    }
+  },
+  {
+    "path": "src/brigade/templates/memory-care/retired-tools.json",
+    "kind": "frozen",
+    "reason": "Names of retired tools are explicit input data for the weekly staleness scan.",
+    "literals": {
+      "graphtrail": 1,
+      "miseledger": 1
     }
   },
   {
@@ -2528,8 +2363,8 @@
     "kind": "frozen",
     "reason": "Persisted schema, receipt or import identity and internal reader names.",
     "literals": {
-      "GraphTrail": 5,
-      "graphtrail": 8
+      "graphtrail": 8,
+      "GraphTrail": 4
     }
   },
   {
@@ -2563,7 +2398,6 @@
     "kind": "frozen",
     "reason": "Persisted schema, receipt or import identity and internal reader names.",
     "literals": {
-      "GraphTrail": 1,
       "miseledger": 6
     }
   },
@@ -2862,9 +2696,9 @@
     "kind": "fixture",
     "reason": "Compatibility or persisted-identity fixture and regression coverage.",
     "literals": {
-      "MISELEDGER": 5,
-      "graphtrail": 11,
-      "miseledger": 38
+      "miseledger": 38,
+      "graphtrail": 9,
+      "MISELEDGER": 5
     }
   },
   {
@@ -2872,7 +2706,16 @@
     "kind": "fixture",
     "reason": "Compatibility or persisted-identity fixture and regression coverage.",
     "literals": {
-      "graphtrail": 4
+      "graphtrail": 3
+    }
+  },
+  {
+    "path": "tests/test_instruction_staleness.py",
+    "kind": "fixture",
+    "reason": "Seed a retired tool reference and exercise its identifier boundary and canonical report value.",
+    "literals": {
+      "GraphTrail": 2,
+      "graphtrail": 1
     }
   },
   {
@@ -2991,8 +2834,8 @@
     "kind": "fixture",
     "reason": "Compatibility, persisted identities and historical importer output regression coverage.",
     "literals": {
-      "MISELEDGER": 6,
-      "miseledger": 130
+      "miseledger": 128,
+      "MISELEDGER": 6
     }
   },
   {
@@ -3002,15 +2845,6 @@
     "literals": {
       "graphtrail": 1,
       "miseledger": 2
-    }
-  },
-  {
-    "path": "tests/test_release_checklist.py",
-    "kind": "fixture",
-    "reason": "Compatibility or persisted-identity fixture and regression coverage.",
-    "literals": {
-      "graphtrail": 2,
-      "miseledger": 1
     }
   },
   {
@@ -3045,22 +2879,6 @@
     "literals": {
       "GraphTrail": 1,
       "graphtrail": 2
-    }
-  },
-  {
-    "path": "tests/test_runs_diff.py",
-    "kind": "fixture",
-    "reason": "Compatibility or persisted-identity fixture and regression coverage.",
-    "literals": {
-      "graphtrail": 34
-    }
-  },
-  {
-    "path": "tests/test_runs_json_contracts.py",
-    "kind": "fixture",
-    "reason": "Compatibility or persisted-identity fixture and regression coverage.",
-    "literals": {
-      "graphtrail": 6
     }
   },
   {

@@ -27,7 +27,7 @@ Only add more scouts when the work naturally splits into independent repos or su
 2. Assign scouts concrete questions with disjoint read or write scopes.
 3. Keep moving on non-overlapping work while scouts run.
 4. Integrate only findings you can verify in the current tree.
-5. Run verification through Brigade:
+5. Check `brigade work mode show`. In Off and Observe, run checks directly unless a receipt is wanted. In Strict, use the receipt command for checks:
 
 ```bash
 brigade work verify run --target . --command "<test command>" --capture auto

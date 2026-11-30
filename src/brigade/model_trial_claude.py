@@ -33,6 +33,7 @@ from urllib.parse import unquote
 
 from . import dirfd, proc, proc_windows_job
 from .proc_group import (
+    PipeHolder,
     ProcessGroupUnreadable,
     drain_supported,
     group_has_live_members,
@@ -83,8 +84,9 @@ STRAY_DRAIN_SECONDS = 2.0
 # covers a cleanup that could not be verified, such as an unreadable process table or a leader that
 # outlived the final bounded wait.
 DRAIN_FAILURE = "process_group_drain_failed"
-# A descendant that kept the arm's pipe open past the deadline: the trial goes on with the next cell.
+# An arm pipe did not reach EOF before the read stopped.
 DESCENDANT_PIPES_FAILURE = "descendant_held_pipes"
+UNTRACKED_PIPE_HOLDER_FAILURE = "untracked_pipe_holder"
 # A process the arm started still carried the cell's token after teardown.
 DESCENDANT_SURVIVED_FAILURE = "descendant_survived"
 # Windows may release a terminated descendant's file handles asynchronously.
@@ -97,6 +99,7 @@ MAX_STREAM_BYTES = 16 * 1024 * 1024
 MAX_LINE_BYTES = 4 * 1024 * 1024
 MAX_STDERR_BYTES = 1024 * 1024
 STDERR_TAIL = 65536
+STDERR_TEARDOWN_DRAIN_SECONDS = 0.2  # Longest teardown spends draining stderr already in flight.
 MAX_TRACE_BYTES = 4 * 1024 * 1024
 MAX_RECEIPT_BYTES = 1024 * 1024
 MAX_EVIDENCE_BYTES = 64 * 1024 * 1024
@@ -136,8 +139,9 @@ ENV_PASSTHROUGH = (
 )
 PROXY_ENV = tuple(key for key in ENV_PASSTHROUGH if key.lower().endswith("_proxy") and key.lower() != "no_proxy")
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
-# A random per-cell marker, inherited by every process the arm starts. The leftover scan uses it to
-# name the cell's own processes, so a same-user process the cell did not start is never touched.
+# A random per-cell marker inherited by the arm's children. The leftover scan requires it for
+# signalling. Pipe matching is a best-effort detection signal and provides neither containment
+# nor proof of ancestry. Full containment with cgroup v2 remains open in #2847.
 CELL_TOKEN_ENV = "BRIGADE_PAIRED_CELL"
 FIXED_ENV = {
     "BRIGADE_NO_UPDATE_CHECK": "1",  # A cell has no network need and must not spawn a refresh under its home.
@@ -699,7 +703,11 @@ class _StderrCapture:
     """Drain the child's stderr into memory, removing the token before any byte is kept or saved.
 
     Only the last ``STDERR_TAIL`` redacted bytes survive. Total output past ``MAX_STDERR_BYTES`` is
-    an overflow the caller turns into a failed cell.
+    an overflow the caller turns into a failed cell. On POSIX, ``deadline`` bounds the drain with
+    a monotonic timestamp; ``expired`` records when that deadline ended it. ``failed`` records an
+    I/O or wait failure. ``stopping`` interrupts the polling wait during teardown; ``eof`` records
+    that the stream really ended, so a reader stopped while the pipe was still open is not mistaken
+    for a clean finish.
     """
 
     def __init__(self, token: str) -> None:
@@ -708,6 +716,11 @@ class _StderrCapture:
         self.tail = bytearray()
         self.total = 0
         self.overflow = False
+        self.expired = False
+        self.failed = False
+        self.eof = False
+        self.deadline: float | None = None
+        self.stopping = threading.Event()
 
     def _keep(self, data: bytes) -> None:
         self.tail += data
@@ -717,7 +730,33 @@ class _StderrCapture:
     def drain(self, pipe: BinaryIO, on_overflow: Any) -> None:
         carry = b""  # The last bytes of the previous read, in case the token straddles two reads.
         try:
-            while chunk := pipe.read1(65536):  # type: ignore[attr-defined]
+            poller = None
+            if os.name == "posix" and self.deadline is not None:
+                poller = select.poll()
+                poller.register(pipe.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR)
+            stop_by: float | None = None
+            while True:
+                if poller is not None and self.deadline is not None:
+                    if self.stopping.is_set():
+                        # Teardown: drain what is already buffered, then stop without waiting. The
+                        # drain is bounded, so a descendant that keeps writing cannot hold teardown.
+                        if stop_by is None:
+                            stop_by = time.monotonic() + STDERR_TEARDOWN_DRAIN_SECONDS
+                        if time.monotonic() >= stop_by or not poller.poll(0):
+                            break
+                    else:
+                        remaining = self.deadline - time.monotonic()
+                        if remaining <= 0:
+                            self.expired = True
+                            break
+                        if not poller.poll(max(1, int(min(remaining, 0.05) * 1000) + 1)):
+                            continue
+                elif self.stopping.is_set():
+                    break
+                chunk = pipe.read1(65536)  # type: ignore[attr-defined]
+                if not chunk:
+                    self.eof = True
+                    break
                 self.total += len(chunk)
                 if self.total > MAX_STDERR_BYTES and not self.overflow:
                     self.overflow = True
@@ -727,7 +766,7 @@ class _StderrCapture:
                 self._keep(data[:cut])
                 carry = data[cut:]
         except (OSError, ValueError):
-            pass
+            self.failed = True
         self._keep(redact(carry, self.token))
 
 
@@ -794,6 +833,7 @@ class _ArmRun(NamedTuple):
     cleanup_failed: bool
     held_pipes: bool
     stray: tuple[int, ...]
+    pipe_holders: tuple[PipeHolder, ...] = ()
 
 
 def _pipe_inodes(child: subprocess.Popen[bytes]) -> frozenset[int]:
@@ -815,30 +855,26 @@ def _pipe_inodes(child: subprocess.Popen[bytes]) -> frozenset[int]:
 
 
 def _stop_strays(
-    key: str, token: str, not_before: int | None, pipes: frozenset[int], root: Path
+    key: str, token: str, not_before: int | None, pipes: frozenset[int], root: Path, pipe_holders: set[PipeHolder]
 ) -> tuple[list[int], bool]:
-    """Stop every process the arm left behind, bounded, and report its pids.
+    """Stop token carriers within a bounded wait, and collect other pipe holders for reporting.
 
-    ``stray_processes`` names a process by the exact ``key=token`` environment entry that every
-    descendant inherits. That catches a descendant which called ``setsid`` and so left both the
-    group and the session the drain owns, or which changed its working directory. Each is signalled
-    through its pidfd, then the scan repeats, because a survivor can fork while the scan runs.
-    ``pipes`` and ``root`` never decide a kill. They only say whether a process whose environ cannot
-    be read is plausibly the cell's, and ``not_before`` drops one that predates the cell. The
-    second element is False when cleanup cannot be confirmed, which the caller turns into a failed
-    cell that keeps its work dir.
+    The scan repeats after signalling because a survivor can fork while it runs.
+    The second element is False when cleanup cannot be confirmed.
     """
     deadline = time.monotonic() + STRAY_DRAIN_SECONDS
     found: list[int] = []
     while True:
         try:
-            records = stray_processes(key, token, not_before=not_before, pipes=pipes, root=root)
+            records = stray_processes(
+                key, token, not_before=not_before, pipes=pipes, root=root, pipe_holders=pipe_holders
+            )
         except ProcessGroupUnreadable:
             return found, False
         if records is None:
             return found, False
         if not records:
-            return found, True
+            return found, not pipe_holders
         found = sorted({*found, *(pid for pid, _ in records)})
         try:
             kill_strays(records, signal.SIGKILL, key, token)
@@ -1042,6 +1078,7 @@ def _run_windows_process(
             worker.join(timeout=max(0.0, drain_deadline - time.monotonic()))
             if worker.is_alive():
                 cleanup_failed = True
+        cleanup_failed = cleanup_failed or capture.failed
         code = child.poll()
         if code is None:
             try:
@@ -1096,8 +1133,8 @@ def _run_process(
         **extra,
     )
     deadline = time.monotonic() + max(timeout, 0.0)
-    # Every descendant of the arm starts at or after its leader, so this bound separates a stray
-    # from a long-lived same-user process whose environ is unreadable (sshd, a compositor).
+    capture.deadline = deadline
+    # Process age narrows the working-directory check when the environment is unreadable.
     scanning = drain_supported() and bool(cell_token)
     cell_started = process_start_time(child.pid) if scanning else None
     pipes = _pipe_inodes(child) if scanning else frozenset()
@@ -1154,6 +1191,7 @@ def _run_process(
     cleanup_failed = False
     held_pipes = False
     stray: list[int] = []
+    pipe_holders: set[PipeHolder] = set()
     try:
         assert child.stdin is not None and child.stdout is not None
         try:
@@ -1169,8 +1207,7 @@ def _run_process(
         except _StreamLineTooLarge:
             observer.failure = observer.failure or "stream_line_too_large"
         if lines.expired:
-            # The deadline, not the arm's EOF, ended the stream. A leader that already exited left a
-            # descendant holding the pipe, and no group or session signal can reach it.
+            # The read reached its deadline while the pipe was still open.
             expire()
             held_pipes = not timed_out.is_set()
         if observer.failure is not None:
@@ -1201,16 +1238,22 @@ def _run_process(
         if scanning and cell_token:
             # After the drain, anything still carrying the cell's token escaped both group and session.
             stray, quiet = _stop_strays(
-                CELL_TOKEN_ENV, cell_token, cell_started, pipes, Path(os.path.realpath(root or cwd))
+                CELL_TOKEN_ENV, cell_token, cell_started, pipes, Path(os.path.realpath(root or cwd)), pipe_holders
             )
             cleanup_failed = cleanup_failed or not quiet
         elif unverifiable:
             # No process table to scan: the cell cannot prove a quiet cleanup, so it must not pass.
             cleanup_failed = True
         try:
+            # Let an EOF flush normal output first, then interrupt an idle inherited pipe.
+            drainer.join(timeout=0.05)
+            capture.stopping.set()
             drainer.join(timeout=EXIT_GRACE)
         finally:
-            if drainer.is_alive():
+            # A reader that teardown stopped before EOF means stderr was still open.
+            stopped_open = capture.stopping.is_set() and not capture.eof and not capture.failed
+            held_pipes = held_pipes or ((capture.expired or stopped_open) and not timed_out.is_set())
+            if drainer.is_alive() or capture.failed:
                 cleanup_failed = True
             for pipe in (child.stdout, child.stderr):
                 if pipe is not None:
@@ -1224,7 +1267,9 @@ def _run_process(
             primary.arm_cleanup_failed = True  # type: ignore[attr-defined]
             add_note = getattr(primary, "add_note", None)
             if callable(add_note):
-                reason = drain_failure or "the drainer or the leader did not finish"
+                reason = drain_failure or (
+                    UNTRACKED_PIPE_HOLDER_FAILURE if pipe_holders else "the drainer or the leader did not finish"
+                )
                 add_note(f"cell process cleanup also failed: {reason}")
     if capture.overflow:
         observer.failure = observer.failure or "stderr_too_large"
@@ -1236,6 +1281,7 @@ def _run_process(
         cleanup_failed,
         held_pipes,
         tuple(stray),
+        tuple(sorted(pipe_holders)),
     )
 
 
@@ -1370,7 +1416,13 @@ def run_cell(
     if server_failure is not None:
         diagnostics.append(server_failure)
     failure = failure or server_failure
-    if run.cleanup_failed:
+    if run.pipe_holders:
+        failure = UNTRACKED_PIPE_HOLDER_FAILURE
+        for pid, started, comm in run.pipe_holders:
+            name = redact(comm, token).decode("utf-8", errors="replace")
+            report = json.dumps({"pid": pid, "start_time": started, "comm": name})
+            diagnostics.append(f"{UNTRACKED_PIPE_HOLDER_FAILURE}:{report}")
+    elif run.cleanup_failed:
         failure = DRAIN_FAILURE
     elif run.held_pipes:
         failure = DESCENDANT_PIPES_FAILURE

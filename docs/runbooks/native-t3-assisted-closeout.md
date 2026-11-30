@@ -5,7 +5,7 @@ responsibility. Start from its completion wake. The parent epic session stays
 active while it owns the epic. This procedure neither launches work nor polls a
 running delegate. An uncertain acceptance stays unresolved without resubmission.
 
-The [approved design](../phase-2046-native-closeout-design.md) defines this
+The approved design (historical `../phase-2046-native-closeout-design.md` in git history) defines this
 operator-assisted protocol. Existing work notes retain reviewed text. Native T3
 tools supply observation and settlement. The fixture tests prove local retention
 and restart readback only. Native execution through Brigade and automatic

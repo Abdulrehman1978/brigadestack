@@ -9,8 +9,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .. import agent_identity, observed_checks, work_mode, dirfd
+from .. import agent_identity, dirfd, observed_checks, work_mode
 from . import observed_verifiers
+from .command_tokens import EVENT_BUDGET, Recognition
 
 IDENTITY_FIELDS = ("model", "model_source")
 AGENT_SESSION_ENV = "BRIGADE_AGENT_SESSION"
@@ -88,10 +89,10 @@ def _on_event(
         return
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    verdict = rt._recognize(command)
-    budget = rt.EVENT_BUDGET.get()
-    unclassified = verdict is rt.Recognition.UNDECIDED or (budget is not None and budget.unreadable)
-    if not isinstance(command, str) or (verdict is rt.Recognition.NO and not unclassified):
+    verdict = observed_verifiers._recognize(command)
+    budget = EVENT_BUDGET.get()
+    unclassified = verdict is Recognition.UNDECIDED or (budget is not None and budget.unreadable)
+    if not isinstance(command, str) or (verdict is Recognition.NO and not unclassified):
         return
     status, code = claude_status(event, payload)
     duration = payload.get("duration_ms")
@@ -102,7 +103,7 @@ def _on_event(
         else observed_verifiers.governing_modes(command, payload.get("cwd"), target)
     )
     for governed, mode in modes:
-        if unclassified or mode == "observe":
+        if mode == "observe":
             # The pin and home policy apply to every destination, as they do for write tracking.
             if governed != target and rt.effective_hook_target({"cwd": str(governed)}, pin=pin) != governed:
                 continue

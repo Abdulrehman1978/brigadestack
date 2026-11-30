@@ -32,6 +32,8 @@ from . import (
     fleet_inbox,
     heartbeat,
     hub_recall,
+    hook_steps,
+    latched_stop,
     manifest_loop,
     presence,
     producer_session,
@@ -41,7 +43,6 @@ from . import (
 from .command_tokens import (
     EVENT_BUDGET,
     MAX_COMMAND_CHARS,
-    Recognition as Recognition,
     RecognitionBudget,
     RecognitionLimit,
     TokenTail,
@@ -61,13 +62,6 @@ from .handoff_close import (
     handoff_since as _handoff_since,
     handoff_stop_note as _handoff_stop_note,
     handoff_stop_record as _handoff_stop_record,
-)
-from .observed_verifiers import (
-    _is_raw_verification_text as _is_raw_verification_text,
-    _recognize,
-    _scan_position as _scan_position,
-    first_verifier_command as _first_verifier_command,  # noqa: F401 - scanner compatibility alias
-    is_raw_verification as is_raw_verification,
 )
 from .package import PACKAGE_REF
 from .paths import is_operator_home, resolved_path
@@ -126,7 +120,7 @@ _HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
 _UNAVAILABLE_FINGERPRINT = "unavailable"
 _STATE_TIMESTAMP_KEYS = tuple(
-    "pending_bash_started_at pending_write_at last_write_at last_verification_write_at last_attributed_write_at".split()
+    "pending_write_at last_write_at last_verification_write_at last_attributed_write_at".split()
 )
 _BASH_WRITE_COMMANDS = {
     "apply_patch",
@@ -1379,6 +1373,9 @@ def _shared_tree_block_is_foreign(
     ):
         return False
     own_write = localio.parse_iso_datetime(state.get("last_attributed_write_at"))
+    pending = write_attribution.pending_start(state, unknown_at=localio.utc_now())
+    if pending is not None and (own_write is None or pending > own_write):
+        own_write = pending
     if own_write is not None and not _receipt_since(target, own_write, session_fingerprint=fingerprint, gate=gate):
         return False
     threshold = localio.parse_iso_datetime(
@@ -1471,27 +1468,47 @@ def _record_exercised_artifact(state: dict[str, Any], artifact_id: str | None, *
     return True
 
 
+def exercised_artifact_for_fingerprint(target: Path, session_fingerprint: str) -> str | None:
+    """Look up an exercised artifact id for a Claude session fingerprint."""
+    for state in iter_session_states(target, limit=MAX_RECENT_SESSION_STATES):
+        if state.get("session_fingerprint") != session_fingerprint:
+            continue
+        artifact_id = state.get("exercised_artifact_id")
+        if isinstance(artifact_id, str) and artifact_id.strip():
+            return artifact_id.strip()
+    return None
+
+
 def _verify_replacement(
     target: Path,
     command: str | list[str],
     session_fingerprint: str,
     *,
     capture_artifact_id: str | None = None,
+    hook_target: Path | None = None,
 ) -> str:
     from .. import outcome_attribution
 
     # No explicit or exercised id: let verify resolve skills from this session (veto-only).
-    artifact_id = capture_artifact_id or outcome_attribution.AUTO_CAPTURE
+    artifact_id = (
+        capture_artifact_id
+        or exercised_artifact_for_fingerprint(target, session_fingerprint)
+        or outcome_attribution.AUTO_CAPTURE
+    )
     option, value = ("--command", command) if isinstance(command, str) else ("--argv-json", json.dumps(command))
     return (
-        f"{_verify_env_prefix(session_fingerprint)}"
+        f"{_verify_env_prefix(session_fingerprint, hook_target)}"
         f"brigade work verify run --target {shlex.quote(str(target))} "
         f"{option} {shlex.quote(value)} --capture {shlex.quote(artifact_id)}"
     )
 
 
-def _verify_env_prefix(session_fingerprint: str) -> str:
-    return f"{CLAUDE_SESSION_ENV}={shlex.quote(session_fingerprint)} "
+def _verify_env_prefix(session_fingerprint: str, hook_target: Path | None) -> str:
+    from .. import outcome_attribution
+
+    # The session state lives where the hook fired; point a verifier in another checkout at it.
+    state_at = f"{outcome_attribution.SESSION_TARGET_ENV}={shlex.quote(str(hook_target))} " if hook_target else ""
+    return f"{CLAUDE_SESSION_ENV}={shlex.quote(session_fingerprint)} {state_at}"
 
 
 def _new_state(target: Path, session_id: str, repo_fp: str | None, *, task_epoch: str | None = None) -> dict[str, Any]:
@@ -1562,18 +1579,20 @@ def _normalize_state(
     normalized["briefed"] = payload.get("briefed") is True
     normalized["write_observed"] = payload.get("write_observed") is True
     dependencies.restore(normalized, payload)
-    pending_fp = payload.get("pending_bash_fingerprint")
-    if isinstance(pending_fp, str) and pending_fp:
-        normalized["pending_bash_fingerprint"] = pending_fp
     for key in _STATE_TIMESTAMP_KEYS:
         stamp = localio.parse_iso_datetime(payload.get(key))
         if stamp is not None and stamp <= now:
             normalized[key] = stamp.isoformat()
+    write_attribution.restore_pending(normalized, payload, now=now)
     timeout_count = payload.get("hook_timeout_count")
     if isinstance(timeout_count, int) and not isinstance(timeout_count, bool) and timeout_count >= 0:
         normalized["hook_timeout_count"] = timeout_count
     normalized["hook_latched"] = payload.get("hook_latched") is True
     normalized["hook_latch_announced"] = payload.get("hook_latch_announced") is True
+    for key in ("latched_stop_blocked_at", "ended_unverified_after_latch"):
+        stamp = localio.parse_iso_datetime(payload.get(key))
+        if stamp is not None and stamp <= now:
+            normalized[key] = stamp.isoformat()
     session_repos = payload.get("session_repos")
     if isinstance(session_repos, list) and all(isinstance(item, str) for item in session_repos):
         normalized["session_repos"] = list(session_repos)
@@ -1666,7 +1685,10 @@ def _unwired_init_hint(payload: dict[str, Any]) -> dict[str, Any] | None:
     The user-scope hooks promise one-and-done onboarding: an agent entering an
     unwired repo must be told the exact init command instead of silence. Only
     SessionStart hints, only for a real git checkout, and never for the user's
-    home directory itself.
+    home directory itself. Any checkout whose ``.git`` is a file is skipped too:
+    that covers linked worktrees, submodules, and ``--separate-git-dir``
+    checkouts. None of them is a standalone repo, so hinting at init there would
+    install care timers for a directory that is not its own checkout.
     """
     raw_cwd = payload.get("cwd")
     if not isinstance(raw_cwd, str) or not raw_cwd:
@@ -1675,7 +1697,8 @@ def _unwired_init_hint(payload: dict[str, Any]) -> dict[str, Any] | None:
         cwd = Path(raw_cwd).expanduser().resolve(strict=False)
     except OSError:
         return None
-    if cwd == Path.home() or not (cwd / ".git").exists():
+    git_marker = cwd / ".git"
+    if cwd == Path.home() or not git_marker.is_dir():
         return None
     command = (
         f"brigade init --target {shlex.quote(str(cwd))} --depth repo --harnesses claude --owner claude --git-exclude"
@@ -1795,21 +1818,12 @@ def _handle_user_prompt_submit(payload: dict[str, Any], *, pin: Path | None = No
 def handle_payload(event: str, payload: dict[str, Any], *, pin: Path | None = None) -> dict[str, Any] | None:
     if payload.get("tool_name") != "Bash" or event not in {"PreToolUse", "PostToolUse", "PostToolUseFailure"}:
         return _handle_payload(event, payload, pin=pin)
-    with command_event() as budget:
-        command = _as_tool_input(payload.get("tool_input")).get("command")
-        if event != "PreToolUse":
-            try:
-                _recognize(command)
-            except Exception as exc:  # noqa: BLE001 - state updates are outside this handler
-                write_attribution.mark_analysis_failure(event, exc)
-            with budget.in_phase("attribution"):
-                return _handle_payload(event, payload, pin=pin)
+    with command_event() as budget, budget.in_phase("attribution"):
         try:
-            with budget.in_phase("attribution"):
-                return _handle_payload(event, payload, pin=pin)
-        except anchored_io.SessionIntegrityError:
-            raise
-        except Exception:  # noqa: BLE001 - Bash analysis does not control permission
+            return _handle_payload(event, payload, pin=pin)
+        except (RecognitionLimit, UnreadableCommand):
+            if event != "PreToolUse":
+                raise
             return None
 
 
@@ -1852,13 +1866,18 @@ def _handle_payload(event: str, payload: dict[str, Any], *, pin: Path | None) ->
         remaining = _hook_timeout_seconds() - (_monotonic() - started)
         hub_recall.after_event(event, payload, lambda: effective_hook_target(payload, pin=pin), budget=remaining)
     except (RecognitionLimit, UnreadableCommand):
-        # Advisory work cannot replace the permission decision already made.
+        # Advisory work cannot replace the primary hook result.
         pass
     return result
 
 
 def _handle_event(
-    event: str, payload: dict[str, Any], *, pin: Path | None, target_override: Path | None = None
+    event: str,
+    payload: dict[str, Any],
+    *,
+    pin: Path | None,
+    target_override: Path | None = None,
+    bash_starts: list[Callable[[], None]] | None = None,
 ) -> dict[str, Any] | None:
     if event == "PreCompact":
         return _handle_pre_compact(payload, pin=pin)
@@ -1958,9 +1977,10 @@ def _handle_event(
         if tool_name != "Bash":
             return None
         baseline = event_fingerprint(target)
-        state["pending_bash_fingerprint"] = baseline or _UNAVAILABLE_FINGERPRINT
-        state["pending_bash_started_at"] = localio.utc_now_iso()
-        _write_session_state_preserving_latch(target, session_id, state, log_target=target)
+        if bash_starts is not None:
+            bash_starts.append(
+                functools.partial(write_attribution.begin_bash, target, session_id, state, payload, baseline)
+            )
         return None
 
     budget = EVENT_BUDGET.get()
@@ -1981,43 +2001,23 @@ def _handle_event(
                     target, session_id, state, log_target=target, patch_fields=("read_files",)
                 )
             return None
-        wrote = tool_name in _WRITE_TOOLS
-        handoff_write = wrote and _is_handoff_tool_write(target, post_tool_input)
-        capture_artifact_id = None
-        updated_fp = event_fingerprint(target) if wrote else None
         if tool_name == "Bash":
-            wrote, capture_artifact_id, handoff_write, metadata_only, updated_fp = write_attribution.post_bash_write(
-                event, target, payload, state, session_id, event_fingerprint
+            wrote = write_attribution.finish_bash(event, target, payload, state, session_id, event_fingerprint)
+        elif tool_name in _WRITE_TOOLS:
+            wrote = True
+            write_attribution.record_write(
+                state,
+                target,
+                payload,
+                handoff=_is_handoff_tool_write(target, post_tool_input),
+                fingerprint=event_fingerprint(target),
             )
-            if metadata_only and event == "PostToolUse":
-                state.pop("pending_bash_fingerprint", None)
-                state.pop("pending_bash_started_at", None)
-                _write_session_state_preserving_latch(
-                    target, session_id, state, log_target=target, capture_artifact_id=capture_artifact_id
-                )
-                return None
-        if wrote:
-            state["write_observed"] = True
-            written_at = localio.utc_now_iso()
-            producer_session.record_write(state, target, payload, written_at)
-            state["last_write_at"] = written_at
-            state["last_attributed_write_at"] = written_at
-            if not handoff_write:
-                state["last_verification_write_at"] = written_at
-            if updated_fp is not None:
-                state["repo_fingerprint"] = updated_fp
-            state.pop("pending_bash_fingerprint", None)
-            state.pop("pending_bash_started_at", None)
             state.pop("pending_write_at", None)
-            _write_session_state_preserving_latch(
-                target, session_id, state, log_target=target, capture_artifact_id=capture_artifact_id
-            )
-            if presence_target is not None and event == "PostToolUse":
-                presence.emit_presence("PostToolUse", presence_target, session_id)
-        elif state.get("pending_bash_fingerprint") is not None:
-            state.pop("pending_bash_fingerprint", None)
-            state.pop("pending_bash_started_at", None)
             _write_session_state_preserving_latch(target, session_id, state, log_target=target)
+        else:
+            wrote = False
+        if wrote and presence_target is not None and event == "PostToolUse":
+            presence.emit_presence("PostToolUse", presence_target, session_id)
         if event == "PostToolUse" or (budget is not None and budget.attribution_incomplete):
             return None
 
@@ -2038,13 +2038,20 @@ def _handle_event(
         unverified_handoff: Path | None = None
         context_target: Path | None = None
         closed_without_handoff = _closes_nothing_durable(payload)
+        missing_pending = object()
         for stop_target in _stop_targets(payload, session_id, task_epoch=task_epoch):
             if not stop_target.is_dir():
                 continue
-            stop_state = read_session_state(stop_target, session_id)
+            persisted_stop = read_session_state(stop_target, session_id)
             stop_state = _normalize_state(
-                stop_target, session_id, stop_state, task_epoch=task_epoch, fingerprint=event_fingerprint
+                stop_target, session_id, persisted_stop, task_epoch=task_epoch, fingerprint=event_fingerprint
             )
+            if persisted_stop and any(
+                stop_state.get(key, missing_pending) != persisted_stop.get(key, missing_pending)
+                for key in write_attribution.PENDING_BASH_KEYS
+            ):
+                _write_session_state_preserving_latch(stop_target, session_id, stop_state, log_target=stop_target)
+            write_attribution.include_pending_at_stop(stop_state)
             if not stop_state.get("write_observed"):
                 continue
             if not work_mode.is_strict(stop_target):
@@ -2060,6 +2067,7 @@ def _handle_event(
                 or stop_state.get("last_write_at")
                 or stop_state.get("started_at")
             )
+            hook_steps.mark(stop_target, session_id, event, "stop-receipt-gate")
             gate = StopGate(stop_target, deadline=policy_deadline)
             if notice := gate.notice():
                 policy_notes.append(notice)
@@ -2087,10 +2095,11 @@ def _handle_event(
                 blocking_failures.append(gate.block_guidance(replacement, receipt_threshold))
             elif not _handoff_since(stop_target, stop_state.get("started_at")):
                 handoff_target = stop_target
+            hook_steps.mark(stop_target, session_id, event, "stop-manifest-gate")
             manifest_failures += manifest_loop.stop_failures(
                 stop_target,
                 stop_state,
-                _verify_env_prefix(fingerprint),
+                _verify_env_prefix(fingerprint, None),
                 is_foreign=functools.partial(_shared_tree_block_is_foreign, stop_target, session_id, stop_state, gate),
             )
         if blocking_failures or manifest_failures:
@@ -2344,6 +2353,7 @@ def _hook_run_body_unchecked(
     latched = False
     announce = False
     if log_target is not None:
+        hook_steps.mark(log_target, session_id, event, "state-read")
         latched, announce = _read_hook_latch(log_target, session_id)
     if on_prologue is not None:
         on_prologue(
@@ -2355,6 +2365,18 @@ def _hook_run_body_unchecked(
             }
         )
     if latched and log_target is not None:
+        if event == "SessionStart" and payload.get("source") in _TASK_BOUNDARY_SOURCES:
+            return latched_stop.handle_task_boundary(log_target, session_id, payload)
+        if event == "Stop":
+            hook_steps.mark(log_target, session_id, event, "stop-receipt-gate")
+            result = latched_stop.handle(log_target, session_id, payload)
+            return {
+                "kind": "ok",
+                "result": result,
+                "log_target": str(log_target),
+                "claim_path": None,
+                "session_id": session_id,
+            }
         if announce and _claim_timeout_announce(log_target, session_id):
             envelope.append_log(log_target, f"{event}: latched after repeated timeouts")
             return {
@@ -2377,6 +2399,8 @@ def _hook_run_body_unchecked(
             budget.attribution_incomplete = budget.unreadable = True
             result = _isolated_handle_payload(event, payload, pin=pin)
     else:
+        if log_target is not None:
+            hook_steps.mark(log_target, session_id, event, "classify")
         result = _isolated_handle_payload(event, payload, pin=pin)
     result, claim_path = _strip_claim(result)
     if log_target is not None:
@@ -2766,7 +2790,9 @@ def _append_error_diagnostic(event: str, log_target: Path | None, exc: BaseExcep
 
 def _bounded_timeout_followup(event: str, log_target: Path, session_id: str, exc: BaseException) -> str:
     """Compatibility wrapper: timeout follow-up lives in session_state."""
-    return _bounded_timeout_followup_impl(event, log_target, session_id, exc)
+    return _bounded_timeout_followup_impl(
+        event, log_target, session_id, exc, step=lambda: hook_steps.read(log_target, session_id, event)
+    )
 
 
 def _bounded_release_claim(path: Path | None) -> None:

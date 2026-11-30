@@ -24,6 +24,8 @@ brigade code outline <path>
 
 Use these before edits that rename symbols or change call shape. `impact` and `context` are the usual entry points for agent briefs.
 
+![Example of direct callers and affected tests for a function in the BrigadeStack repository](assets/readme-code-graph.svg)
+
 ## Receipt deltas
 
 When a check runs through `brigade work verify run` and the code map is available, the verify receipt (`schema_version: 2`) may include a `code_graph_delta` summary of symbols touched by the change. That delta is evidence for the run, not a substitute for the exit code.

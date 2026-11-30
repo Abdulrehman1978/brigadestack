@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .. import __version__, localio, roster
 from . import claiming, constants, edges, footprint, partition, dispatch_state
-from .dispatch_apply import Apply
+from .dispatch_apply import Apply, has_unresolved_dispatch
 from .ledger import locking, queries_handoffs
 
 
@@ -120,6 +120,8 @@ def _plan(
         "partition_mode": waves["partition_mode"],
         "partition_degraded": waves["partition_degraded"],
     }
+    if only_tasks is not None:
+        plan["exact_task_id"] = next(iter(only_tasks))
     # Apply/resume must reload this saved plan by dispatch id, never re-plan:
     # claims mutate the ledger and would change the digest and future intent ids.
     plan["plan_digest"] = localio.canonical_json_digest(plan)
@@ -162,7 +164,21 @@ def dispatch(
     drain_wait: bool = False,
     only_tasks: Sequence[str] | None = None,
 ) -> int:
+    """Plan or apply work dispatch.
+
+    Pass one complete task ID in ``only_tasks`` to select exact mode.
+    Exact mode is incompatible with ``watch``, ``no_wait``, and an explicit
+    ``wave``. An empty exact plan (including ``batch_size=0``) returns 0,
+    saves the plan and session, and launches no worker.
+    """
     try:
+        exact_task_id: str | None = None
+        if only_tasks is not None:
+            if len(only_tasks) != 1 or not only_tasks[0].strip():
+                raise ValueError("exact dispatch requires one nonempty complete task id")
+            exact_task_id = only_tasks[0].strip()
+            if watch or no_wait or wave is not None:
+                raise ValueError("exact dispatch cannot be combined with --watch, --no-wait, or --wave")
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError("--interval must be positive and finite")
         if watch and (dry_run or no_wait):
@@ -215,22 +231,31 @@ def dispatch(
         base_sha = _base_sha(target, base)
         if not dry_run and (base_sha is None or roster_path is None):
             raise ValueError("apply requires a committed Git base and a primary roster")
-        selected_tasks = frozenset(only_tasks) if only_tasks is not None else None
+        selected_tasks = frozenset({exact_task_id}) if exact_task_id is not None else None
+        if batch_size is None:
+            batch_size = 1 if exact_task_id is not None else cap
         result = 0
         with nullcontext() if dry_run else dispatch_state.dispatch_lock(target):
             engine = Apply(target)
-            if not dry_run and not watch:
+            if not dry_run and not watch and exact_task_id is None:
                 result = engine.reconcile(no_wait=True)
                 if result == 130:
                     print(
                         json.dumps({"status": "canceled"}) if json_output else "dispatch canceled during reconciliation"
                     )
                     return result
+            ledger = locking._read_task_ledger(target)
+            if exact_task_id is not None:
+                task_ids = {str(task["id"]) for task in ledger["tasks"] if isinstance(task, dict) and "id" in task}
+                if exact_task_id not in task_ids:
+                    raise ValueError(f"unknown complete task id: {exact_task_id}")
+                if not dry_run and has_unresolved_dispatch(target, exact_task_id):
+                    raise ValueError(f"selected task has an unresolved prior dispatch: {exact_task_id}")
             plan = _plan(
                 target,
-                locking._read_task_ledger(target),
+                ledger,
                 cap=cap,
-                batch_size=batch_size if batch_size is not None else cap,
+                batch_size=batch_size,
                 wave=wave,
                 worker=worker,
                 seat_map=mapping,
@@ -266,6 +291,8 @@ def dispatch(
                 "interval": interval,
                 "drain_wait": drain_wait,
             }
+            if exact_task_id is not None:
+                session["exact_task_id"] = exact_task_id
             if watch:
                 session["tick_sessions"] = []
             directory.mkdir(parents=True, exist_ok=False)

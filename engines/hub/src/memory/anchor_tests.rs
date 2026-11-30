@@ -314,6 +314,27 @@ async fn structural_anchoring_applies_with_every_gate_satisfied() {
 }
 
 #[tokio::test]
+async fn automatic_consolidation_preserves_human_owned_bytes() {
+    let owned = "<!-- brigade:human-owned -->  \n- Human notes  \n  - Nested item\n\n    Follow-up with `code`. ^c-012345\n<!-- /brigade:human-owned -->\t\n";
+    let text = format!("{OLD}\n\n{owned}\nClaim after the notes.\n");
+    let (h, id) = anchor_ready_text(AGENT_TOKEN, &text).await;
+    let before = card(&h, FIXTURE_SCOPE, "a").await;
+    let applied = h
+        .call(ADMIN_TOKEN, attestation_tests::auto_request(&h, &id).await)
+        .await;
+    assert_eq!(applied.body["state"], "applied", "{applied:?}");
+    assert_eq!(applied.body["decision_mode"], "automatic");
+    let after = card(&h, FIXTURE_SCOPE, "a").await;
+    let written = after["text"].as_str().unwrap();
+    assert_ne!(after["revision"], before["revision"]);
+    assert!(written.contains(owned), "{written:?}");
+    assert!(
+        written.contains("Claim after the notes. ^c-"),
+        "{written:?}"
+    );
+}
+
+#[tokio::test]
 async fn human_anchoring_requires_review_and_live_authorship_is_rechecked() {
     let (h, id) = anchor_ready(ADMIN_TOKEN).await;
     let report = attestation_tests::report(&h, &id).await;
@@ -725,4 +746,46 @@ async fn anchors_cannot_spend_slots_a_non_anchor_backlog_left_for_repairs() {
     )
     .await;
     assert_eq!(admitted.status, 201, "{admitted:?}");
+}
+
+#[test]
+fn human_owned_layout_is_ordered_and_byte_exact() {
+    use super::proposal_blocks::{ownership_hold, span_texts};
+    let first = "<!-- brigade:human-owned -->  \r\n- First\r\n  - Nested\t\r\n<!-- /brigade:human-owned -->\r\n";
+    let second = "<!-- brigade:human-owned -->\nSecond\n<!-- /brigade:human-owned -->\n";
+    let card = format!("Outside\n\n{first}\n{second}\nAfter\n");
+    assert_eq!(span_texts(&card), ["Outside", "After"]);
+    assert_eq!(
+        ownership_hold(
+            &card,
+            &format!("Changed\n\n{first}\n{second}\nAfter\n"),
+            false
+        ),
+        None
+    );
+    for changed in [
+        format!("{second}{first}"),
+        first.to_string(),
+        format!("{first}{first}{second}"),
+        card.replace("\r\n", "\n"),
+    ] {
+        assert_eq!(
+            ownership_hold(&card, &changed, false),
+            Some("human_owned_block_requires_review")
+        );
+    }
+    for ambiguous in [
+        format!("Outside\n\n{first}<!-- /brigade:human-owned -->\n"),
+        format!("Outside\n\n{first}<!-- brigade:human-owned -->\n"),
+        format!("Outside\n\n```markdown\n{first}```\n"),
+        format!("Outside\n\n  {first}"),
+        format!("---\n{first}---\nOutside\n"),
+    ] {
+        assert!(span_texts(&ambiguous).is_empty());
+        assert_eq!(
+            ownership_hold(&ambiguous, &ambiguous, false),
+            Some("memory_human_owned_markers_require_manual_edit")
+        );
+    }
+    assert!(span_texts(&format!("{card}\n<div>opaque</div>\n")).is_empty());
 }

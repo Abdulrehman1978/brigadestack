@@ -1,0 +1,1 @@
+- Fleet Hub ready, burn, and work-next candidates now respect dependency blockers and campaign ownership. Work next explains why it skipped an otherwise eligible item.

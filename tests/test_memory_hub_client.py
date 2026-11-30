@@ -11,6 +11,8 @@ import shutil
 import os
 import stat
 import threading
+import time
+from contextlib import contextmanager
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +25,7 @@ from brigade import memory_hub_client as hubc
 from brigade import memory_hub_search as hub_search
 from brigade import memory_hub_store as store
 from brigade import memory_hub_sync as sync
+from brigade.inbox_lock import InboxLockTimeout
 
 # Built at runtime: fixtures, not credentials.
 NODE_CREDENTIAL = "-".join(("fixture", "node", "credential", "0123456789"))
@@ -511,6 +514,53 @@ def test_put_and_pull_round_trip_with_chunked_cards(hub, tmp_path):
     assert [c["action"] for c in hub.calls[before:]] == ["status", "log", "status"]
 
 
+def test_interrupted_cold_rebuild_resumes_each_scope_from_its_watermark(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, mode="read")
+    _put(hub, "fleet", "first", "first fleet card")
+    _put(hub, "fleet", "second", "second fleet card")
+    _put(hub, "repo:test/app", "new", "newly readable card")
+    fleet_only = dataclasses.replace(settings(target), read_scopes=("fleet",))
+    monkeypatch.setattr(sync, "LOG_PAGE", 1)
+    monkeypatch.setattr(sync, "SAVE_EVERY_PAGES", 1)
+    original_log = hub.do_log
+    log_calls = 0
+
+    def interrupt_second_page(body):
+        nonlocal log_calls
+        log_calls += 1
+        if log_calls == 2:
+            raise ConnectionRefusedError("interrupted rebuild")
+        return original_log(body)
+
+    hub.do_log = interrupt_second_page
+    with pytest.raises(hubc.HubUnavailable):
+        sync.pull(target, client(hub), fleet_only)
+    building = store.building(target)
+    assert building.meta["seq"] == 1
+    assert building.meta["backfill_watermarks"] == {"fleet": 1}
+
+    hub.do_log = original_log
+    before = len(hub.calls)
+    sync.pull(target, client(hub), settings(target))
+    resumed = hub.calls[before:]
+    assert [call["after_seq"] for call in resumed if call["action"] == "log"][:2] == [0, 1]
+    card_reads = [(call["scope"], call["card_id"]) for call in resumed if call["action"] == "card"]
+    assert ("fleet", "first") not in card_reads
+    assert {("fleet", "second"), ("repo:test/app", "new")} <= set(card_reads)
+
+
+def test_old_format_replica_without_backfill_watermarks_still_loads(hub, tmp_path):
+    target = workspace(tmp_path, mode="read")
+    replica = store.start_building(target, hub=client(hub).identity, log_epoch=hub.epoch, principal="node-1")
+    replica.meta.update(seq=7, read_scopes=["fleet"])
+    replica.save()
+
+    loaded = store.building(target)
+    assert "backfill_watermarks" not in loaded.meta
+    assert loaded.backfill_watermark("fleet", covered=True) == 7
+    assert loaded.backfill_watermark("repo:test/app", covered=False) == 0
+
+
 def test_replica_and_spool_are_private(hub, tmp_path):
     target = workspace(tmp_path, mode="sync", one="# One\n")
     hub.mode = "down"
@@ -579,6 +629,89 @@ def test_conflicting_offline_edit_becomes_a_proposal(hub, tmp_path):
     assert hub.cards[("repo:test/app", "one")]["text"] == "theirs\n"
     # The card stays out of later pushes while its proposal is open.
     assert sync.push(target, client(hub), settings(target))["published"] == []
+
+
+def test_base_mismatch_with_matching_current_hash_records_publication(hub, tmp_path):
+    text = "# One\nunchanged\n"
+    target = workspace(tmp_path, mode="sync", one=text)
+    sync.push(target, client(hub), settings(target), yes=True)
+    hub.epoch = hubc.event_id()
+
+    hub.calls.clear()
+    report = sync.push(target, client(hub), settings(target), yes=True)
+
+    assert [call for call in hub.calls if call["action"] == "card"] == [
+        {"action": "card", "scope": "repo:test/app", "card_id": "one", "offset": 0}
+    ]
+    assert report["published"] == [{"card_id": "one", "revision": 1}]
+    assert report["proposals"] == []
+    assert not list(store.proposals(target))
+    published = store.published(target)[client(hub).identity]["repo:test/app"]["one"]
+    assert published["written"] is False
+    assert (published["revision"], published["content_hash"], published["log_epoch"]) == (
+        1,
+        hubc.content_hash(text),
+        hub.epoch,
+    )
+
+
+@pytest.mark.parametrize("confirmation", ["retired", "changed", "epoch-changed", "forbidden", "unavailable"])
+def test_matching_hash_requires_a_live_current_head(hub, tmp_path, monkeypatch, confirmation):
+    text = "# One\nunchanged\n"
+    target = workspace(tmp_path, mode="sync", one=text)
+    sync.push(target, client(hub), settings(target), yes=True)
+    previous = copy.deepcopy(store.published(target))
+    hub.epoch = hubc.event_id()
+    if confirmation == "retired":
+        _retire(hub, "one")
+    read = hub.do_card
+
+    def confirm(body):
+        if confirmation == "forbidden":
+            return 403, {"code": "memory_grant_missing"}
+        if confirmation == "unavailable":
+            raise ConnectionRefusedError("synthetic unavailable hub")
+        status, reply = read(body)
+        if confirmation == "changed":
+            reply["card"]["revision"] += 1
+        if confirmation == "epoch-changed":
+            reply["log_epoch"] = hubc.event_id()
+        return status, reply
+
+    monkeypatch.setattr(hub, "do_card", confirm)
+    hub.calls.clear()
+    report = sync.push(target, client(hub), settings(target), yes=True)
+
+    assert report["published"] == []
+    assert [proposal["reason"] for proposal in report["proposals"]] == ["memory_base_mismatch"]
+    assert store.published(target) == previous
+    assert [call for call in hub.calls if call["action"] == "card"] == [
+        {"action": "card", "scope": "repo:test/app", "card_id": "one", "offset": 0}
+    ]
+
+
+def test_base_mismatch_with_different_current_hash_opens_proposal(hub, tmp_path):
+    target = workspace(tmp_path, mode="sync", one="# One\nlocal\n")
+    sync.push(target, client(hub), settings(target), yes=True)
+    hub.epoch = hubc.event_id()
+    (target / "memory" / "cards" / "one.md").write_text("# One\nchanged\n", encoding="utf-8")
+
+    report = sync.push(target, client(hub), settings(target), yes=True)
+
+    assert report["published"] == []
+    assert [proposal["reason"] for proposal in report["proposals"]] == ["memory_base_mismatch"]
+
+
+def test_base_mismatch_without_current_hash_opens_proposal(hub, tmp_path):
+    target = workspace(tmp_path, mode="sync", one="# One\nlocal\n")
+    sync.push(target, client(hub), settings(target), yes=True)
+    hub.epoch = hubc.event_id()
+    hub.put_reply = (409, {"code": "memory_base_mismatch", "current_revision": 7})
+
+    report = sync.push(target, client(hub), settings(target), yes=True)
+
+    assert report["published"] == []
+    assert [proposal["reason"] for proposal in report["proposals"]] == ["memory_base_mismatch"]
 
 
 def test_a_spooled_write_is_withheld_once_its_card_turns_private(hub, tmp_path):
@@ -915,6 +1048,135 @@ def test_the_refused_scope_memory_is_bounded_and_private(tmp_path):
         # living in the same private hub root as every other hub state file.
         return
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_concurrent_refused_scope_writers_keep_both_scopes(tmp_path, monkeypatch):
+    barrier = threading.Barrier(2)
+    original_write = store.write_json
+
+    def slow_write(path, value):
+        time.sleep(0.05)
+        original_write(path, value)
+
+    monkeypatch.setattr(store, "write_json", slow_write)
+    errors = []
+
+    def remember(scope):
+        try:
+            barrier.wait()
+            hub_search._remember_refused(tmp_path, (scope,), now=1_000.0)
+        except BaseException as exc:
+            errors.append(exc)
+
+    writers = [threading.Thread(target=remember, args=(scope,)) for scope in ("repo:a", "repo:b")]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+
+    assert errors == []
+    assert set(store.refused_scopes(tmp_path, now=1_000.0)) == {"repo:a", "repo:b"}
+
+
+def test_refused_scope_lock_timeout_skips_write(tmp_path, monkeypatch, caplog):
+    @contextmanager
+    def timed_out(target, **kwargs):
+        raise InboxLockTimeout("busy")
+        yield
+
+    monkeypatch.setattr(hub_search, "_refused_state_lock", timed_out)
+    with caplog.at_level("DEBUG", logger=hub_search.__name__):
+        hub_search._remember_refused(tmp_path, ("repo:a",), now=1_000.0)
+
+    assert store.refused_scopes(tmp_path, now=1_000.0) == {}
+    assert "skipped recording refused scopes" in caplog.text
+
+
+@pytest.mark.parametrize("scopes", [("principal:alice",), ("principal:alice", "repo:a")])
+def test_search_state_lock_contention_stays_within_budget(hub, tmp_path, scopes):
+    target = workspace(tmp_path, read_scopes=scopes)
+    _put(hub, "repo:a", "needle", "needle")
+    with store.locked(target):
+        started = time.monotonic()
+        payload = hub_search.search_payload(target, "needle", settings=settings(target))
+        elapsed = time.monotonic() - started
+    assert elapsed < hubc.SEARCH_BUDGET_SECONDS
+    assert payload["retrieval"]["skipped_scopes"] == ["principal:alice"]
+    assert "unprobed_scopes" not in payload["retrieval"]
+    if "repo:a" in scopes:
+        assert [match["card_id"] for match in payload["matches"]] == ["needle"]
+    assert not (store.root(target) / store.REFUSED_SCOPES).exists()
+
+
+def test_successful_search_creates_no_hub_state(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, read_scopes=("repo:a",))
+
+    def unexpected_lock(*args, **kwargs):
+        pytest.fail("a successful search without refusals must not lock state")
+
+    monkeypatch.setattr(hub_search, "_refused_state_lock", unexpected_lock)
+    payload = hub_search.search_payload(target, "needle", settings=settings(target))
+    assert payload["retrieval"]["hub"] == "ok"
+    assert not store.root(target).exists()
+
+
+@pytest.mark.parametrize("forget", [hub_search._forget_refused, sync._forget_search_refusals])
+@pytest.mark.parametrize("state", [None, {}, {"repo:other": 1_600.0}, {"repo:a": 900.0}])
+def test_forgetting_without_live_matching_refusals_takes_no_lock(tmp_path, monkeypatch, forget, state):
+    monkeypatch.setattr(sync.time, "time", lambda: 1_000.0)
+    path = store.root(tmp_path) / store.REFUSED_SCOPES
+    if state is not None:
+        store.ensure_root(tmp_path)
+        store.write_json(path, {"scopes": state})
+    before = path.read_bytes() if path.exists() else None
+
+    def unexpected_lock(*args, **kwargs):
+        pytest.fail("forgetting without a matching refusal must not lock state")
+
+    monkeypatch.setattr(hub_search, "_refused_state_lock", unexpected_lock)
+    monkeypatch.setattr(sync, "_state_lock", unexpected_lock)
+    if forget is hub_search._forget_refused:
+        forget(tmp_path, ("repo:a",), now=1_000.0)
+    else:
+        forget(tmp_path, {"repo:a"})
+    assert (path.read_bytes() if path.exists() else None) == before
+    if state is None:
+        assert not store.root(tmp_path).exists()
+
+
+@pytest.mark.parametrize("forget", [hub_search._forget_refused, sync._forget_search_refusals])
+def test_forgetting_reloads_refusals_after_lock_acquisition(tmp_path, monkeypatch, forget):
+    monkeypatch.setattr(sync.time, "time", lambda: 1_000.0)
+    store.remember_refused_scopes(tmp_path, ("repo:a",), now=1_000.0)
+
+    @contextmanager
+    def concurrent_update(target, **kwargs):
+        with store.locked(target):
+            store.remember_refused_scopes(target, ("repo:b",), now=1_000.0)
+            yield
+
+    monkeypatch.setattr(hub_search, "_refused_state_lock", concurrent_update)
+    monkeypatch.setattr(sync, "_state_lock", concurrent_update)
+    if forget is hub_search._forget_refused:
+        forget(tmp_path, ("repo:a",), now=1_000.0)
+    else:
+        forget(tmp_path, {"repo:a"})
+    assert set(store.refused_scopes(tmp_path, now=1_000.0)) == {"repo:b"}
+
+
+def test_refusal_lock_wait_is_capped_by_remaining_search_budget(tmp_path, monkeypatch):
+    original = store.locked
+    waits = []
+
+    def recording_lock(target, *, deadline_seconds):
+        waits.append(deadline_seconds)
+        return original(target, deadline_seconds=deadline_seconds)
+
+    monkeypatch.setattr(store, "locked", recording_lock)
+    monkeypatch.setattr(hub_search, "_monotonic", lambda: 1_000.0)
+    with hub_search._refused_state_lock(tmp_path, deadline=1_000.02):
+        pass
+    assert waits == [pytest.approx(0.02)]
 
 
 def test_a_stored_refusal_expiry_is_clamped_to_the_ttl(tmp_path):
@@ -1766,8 +2028,199 @@ def test_a_pull_save_waits_out_a_push_that_holds_the_state_lock(hub, tmp_path, m
 def test_the_pull_state_lock_wait_fits_a_oneshot_start_timeout():
     # The sync oneshot's default start timeout is 90 seconds, so one pull state
     # write may not wait longer than this, and its attempts never extend it.
-    assert sync.PULL_STATE_LOCK_WAIT_SECONDS <= 60.0
+    assert sync.PULL_STATE_LOCK_WAIT_SECONDS == (
+        sync.SYNC_ONESHOT_START_TIMEOUT_SECONDS - sync.PULL_STATE_LOCK_SAFETY_MARGIN_SECONDS
+    )
     assert sync.PULL_STATE_LOCK_ATTEMPT_SECONDS <= sync.PULL_STATE_LOCK_WAIT_SECONDS
+
+
+def test_one_deadline_bounds_sequential_pull_state_lock_waits(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, mode="read")
+    _put(hub, "repo:test/app", "theirs", "theirs")
+    now = [1000.0]
+    original_log = hub.do_log
+
+    def slow_log(body):
+        now[0] += 120.0
+        return original_log(body)
+
+    hub.do_log = slow_log
+    waits: list[float] = []
+
+    class SimulatedLock:
+        def __init__(self, wait: float) -> None:
+            self.wait = wait
+
+        def __enter__(self):
+            waits.append(self.wait)
+            if self.wait == 0:
+                raise sync.InboxLockTimeout("state lock timed out")
+            elapsed = min(50.0, self.wait)
+            now[0] += elapsed
+            if elapsed == self.wait:
+                raise sync.InboxLockTimeout("state lock timed out")
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(sync.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(store, "locked", lambda target, deadline_seconds: SimulatedLock(deadline_seconds))
+    monkeypatch.setattr(sync, "PULL_STATE_LOCK_ATTEMPT_SECONDS", 60.0)
+
+    with pytest.raises(sync.InboxLockTimeout, match="state lock timed out"):
+        sync.pull(target, client(hub), settings(target))
+
+    assert waits == [0, 60.0, 0, 10.0]
+    assert now[0] == 1300.0
+
+
+def test_uncontended_pull_keeps_the_full_shared_lock_budget(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, mode="read")
+    _put(hub, "repo:test/app", "theirs", "theirs")
+    # A live refusal makes the pull clear it, so the cleanup lock is taken too.
+    store.remember_refused_scopes(target, ("repo:test/app",), now=time.time())
+    original = store.locked
+    waits: list[float] = []
+    lock_depth = [0]
+
+    class ObservedLock:
+        def __init__(self, held) -> None:
+            self.held = held
+
+        def __enter__(self):
+            result = self.held.__enter__()
+            lock_depth[0] += 1
+            return result
+
+        def __exit__(self, *args):
+            lock_depth[0] -= 1
+            return self.held.__exit__(*args)
+
+    def locked(target, deadline_seconds):
+        waits.append(deadline_seconds)
+        return ObservedLock(original(target, deadline_seconds=deadline_seconds))
+
+    original_forget = store.forget_refused_scopes
+
+    def forget_refused_scopes(*args, **kwargs):
+        assert lock_depth[0] == 1
+        return original_forget(*args, **kwargs)
+
+    monkeypatch.setattr(sync.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(store, "locked", locked)
+    monkeypatch.setattr(store, "forget_refused_scopes", forget_refused_scopes)
+
+    report = sync.pull(target, client(hub), settings(target))
+
+    assert report["cards"] == 1
+    assert len(waits) >= 3
+    assert set(waits) == {0}
+
+
+def test_slow_uncontended_pull_does_not_spend_lock_budget(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, mode="read")
+    _put(hub, "repo:test/app", "theirs", "theirs")
+    now = [1000.0]
+    original_log = hub.do_log
+    original_pulling = store.pulling
+
+    class SlowPullLock:
+        def __enter__(self):
+            self.held = original_pulling(target)
+            self.held.__enter__()
+            now[0] += 120.0
+
+        def __exit__(self, *args):
+            return self.held.__exit__(*args)
+
+    def slow_log(body):
+        now[0] += 120.0
+        return original_log(body)
+
+    monkeypatch.setattr(sync.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(store, "pulling", lambda target: SlowPullLock())
+    hub.do_log = slow_log
+
+    assert sync.pull(target, client(hub), settings(target))["cards"] == 1
+    assert _card_ids(store.replica(target)) == {"theirs"}
+
+
+def test_long_pull_refusal_still_discards_replica(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, mode="read")
+    _put(hub, "repo:test/app", "theirs", "theirs")
+    sync.pull(target, client(hub), settings(target))
+    now = [1000.0]
+    refusal = hubc.HubRefusal(403, {"code": "memory_grant_missing", "error": "no read grant"})
+
+    def refused_log(body):
+        now[0] += 120.0
+        raise refusal
+
+    monkeypatch.setattr(sync.time, "monotonic", lambda: now[0])
+    hub.do_log = refused_log
+    with pytest.raises(hubc.HubRefusal) as caught:
+        sync.pull(target, client(hub), settings(target))
+    assert caught.value is refusal
+    assert not store.replica(target).exists
+    assert not store.building(target).exists
+
+
+def test_exhausted_wait_budget_still_attempts_free_lock(tmp_path, monkeypatch):
+    budget = sync._StateLockBudget()
+    budget.remaining = 0
+    with sync._state_lock(tmp_path, budget=budget):
+        assert budget.remaining == 0
+
+
+def test_search_refusal_cleanup_lock_failure_keeps_completed_pull(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, mode="read")
+    _put(hub, "repo:test/app", "theirs", "theirs")
+    original = sync._forget_search_refusals
+
+    def cleanup(target, readable, *, lock_budget):
+        def busy(*args, **kwargs):
+            raise sync.InboxLockTimeout("cache lock busy")
+
+        lock_budget.remaining = 0
+        monkeypatch.setattr(store, "locked", busy)
+        original(target, readable, lock_budget=lock_budget)
+
+    monkeypatch.setattr(sync, "_forget_search_refusals", cleanup)
+    assert sync.pull(target, client(hub), settings(target))["cards"] == 1
+    assert _card_ids(store.replica(target)) == {"theirs"}
+
+
+def test_refusal_is_preserved_when_discard_lock_is_busy(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, mode="read")
+    hub.status_reply = (403, {"error": "no read grant", "code": "memory_grant_missing"})
+
+    def busy(*args, **kwargs):
+        raise sync.InboxLockTimeout("discard lock busy")
+
+    monkeypatch.setattr(sync, "PULL_STATE_LOCK_WAIT_SECONDS", 0)
+    monkeypatch.setattr(store, "locked", busy)
+    with pytest.raises(hubc.HubRefusal) as caught:
+        sync.pull(target, client(hub), settings(target))
+    assert caught.value.status == 403
+    assert caught.value.code == "memory_grant_missing"
+    assert isinstance(caught.value.__cause__, sync.InboxLockTimeout)
+
+
+def test_refusal_discard_shares_the_pull_wait_budget(hub, tmp_path, monkeypatch):
+    target = workspace(tmp_path, mode="read")
+    hub.status_reply = (403, {"error": "no read grant", "code": "memory_grant_missing"})
+    budgets = []
+    real_forget = sync.forget_hub_replica
+
+    def recording_forget(target_arg, hub_arg, *, lock_budget=None):
+        budgets.append(lock_budget)
+        return real_forget(target_arg, hub_arg, lock_budget=lock_budget)
+
+    monkeypatch.setattr(sync, "forget_hub_replica", recording_forget)
+    with pytest.raises(hubc.HubRefusal):
+        sync.pull(target, client(hub), settings(target))
+    assert len(budgets) == 1 and isinstance(budgets[0], sync._StateLockBudget)
 
 
 def test_a_pull_reports_busy_when_the_state_lock_outlasts_its_wait(hub, tmp_path, monkeypatch, capsys):
@@ -2578,6 +3031,59 @@ def test_push_withholds_a_card_whose_visibility_is_not_plainly_public(hub, tmp_p
 
 def test_a_public_visibility_with_a_comment_still_publishes(hub, tmp_path):
     target = workspace(tmp_path, mode="sync", one="\ufeff---\nvisibility: public  # shared\n---\n# One\nshared\n")
+    report = sync.push(target, client(hub), settings(target), yes=True)
+    assert [p["card_id"] for p in report["published"]] == ["one"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "{visibility: private}",
+        "&k visibility: private",
+        "? visibility",
+        "!local visibility: private",
+        "!<tag:example.test,2026:meta> &k ? 'Visibility': private",
+        "{&k !local visibility: private}",
+        "? &k !local visibility: public",
+    ],
+    ids=["flow-mapping", "anchored-key", "explicit-key", "tagged-key", "combined", "flow-combined", "public-key"],
+)
+@pytest.mark.parametrize("fenced", [True, False], ids=["fenced", "unfenced"])
+def test_withheld_fails_closed_for_unrecognized_visibility_keys(line, fenced):
+    text = f"---\n{line}\n---\n# P\nsecret\n" if fenced else f"{line}\n\n# P\nsecret\n"
+    assert sync.withheld(text) == "visibility-unrecognized"
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("---\nvisibility: private\n---\nsecret\n", "visibility-private"),
+        ("---\nvisibility: shared\n---\nshared\n", "visibility-unrecognized"),
+        ("---\ntitle: Public note\n---\nbody\n", None),
+        ("---\ntitle: Public\n---\nbody mentions visibility\n", None),
+    ],
+    ids=["private", "shared", "no-visibility", "body-mention"],
+)
+def test_withheld_preserves_recognized_and_non_key_visibility_behavior(text, reason):
+    assert sync.withheld(text) == reason
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "title: Improve visibility",
+        "description: visibility: private is a metadata example",
+        "tags: [visibility, public]",
+        "title: '{visibility: private}'",
+        "description: &k !local visibility: private",
+        "visibility_notes: private",
+    ],
+)
+@pytest.mark.parametrize("fenced", [True, False], ids=["fenced", "unfenced"])
+def test_ordinary_visibility_mentions_still_publish(hub, tmp_path, line, fenced):
+    text = f"---\n{line}\n---\n# One\nshared\n" if fenced else f"{line}\n\n# One\nshared\n"
+    assert sync.withheld(text) is None
+    target = workspace(tmp_path, mode="sync", one=text)
     report = sync.push(target, client(hub), settings(target), yes=True)
     assert [p["card_id"] for p in report["published"]] == ["one"]
 

@@ -13,7 +13,6 @@ from brigade.claude_hooks import runtime
 from brigade.install import install_selection
 from brigade.selection import Selection
 
-
 SESSION = "artifact-session"
 
 
@@ -25,7 +24,12 @@ def event(target: Path, name: str, **fields):
 def target(tmp_path: Path, monkeypatch) -> Path:
     target = tmp_path / "repo"
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    assert install_selection(target, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])) == 0
+    assert (
+        install_selection(
+            target, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[]), work_mode="strict"
+        )
+        == 0
+    )
     monkeypatch.setattr(runtime.heartbeat, "on_event", lambda *args: None)
     monkeypatch.setattr(runtime.presence, "emit_presence", lambda *args: None)
     monkeypatch.setattr(runtime, "_run_recall", lambda *args, **kwargs: "")

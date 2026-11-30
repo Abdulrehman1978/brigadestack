@@ -79,4 +79,5 @@ jobs:
         env:
           GH_TOKEN: ${{ vars.LEDGER_APP_ID == '' && github.token || steps.ledger-app-token.outputs.token }}
           GH_ACTIONS_TOKEN: ${{ github.token }}
+          LEDGER_WRITER_LOGIN: ${{ vars.LEDGER_APP_ID == '' && 'github-actions[bot]' || format('{0}[bot]', steps.ledger-app-token.outputs.app-slug) }}
         run: python3 -I -S scripts/ledger_decide.py publish --artifact "$RUNNER_TEMP/ledger-plan"

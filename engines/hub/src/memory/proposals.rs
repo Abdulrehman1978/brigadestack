@@ -476,6 +476,16 @@ fn submit<T: ReadTx + ?Sized>(
                 .all(|r| r["valid"] == false && r["reason"] == "op has no delta")
         {
             r.body["code"] = json!("memory_anchor_no_delta");
+        } else if let Some(reason) = results.iter().find_map(|op| {
+            op["reason"].as_str().filter(|r| {
+                matches!(
+                    *r,
+                    blocks::OWNED_BLOCK_MANUAL | blocks::OWNED_MARKERS_INVALID
+                )
+            })
+        }) {
+            r.body["code"] = json!(reason);
+            r.body["reason"] = json!(reason);
         }
         r.body["ops"] = json!(results);
         return Ok(Err(r));
@@ -923,6 +933,27 @@ fn apply_cards(
         body["state"] = json!("stale");
         body["reason"] = json!(reason);
         return Ok(None);
+    }
+    if automatic {
+        for card in cards(body) {
+            // stale_reason already bound this blob to the current head. Use
+            // the stored bytes instead of trusting a proposal's before text.
+            let before = bytes(tx, string(card, "before_hash"))?;
+            if let Some(reason) = blocks::ownership_hold(
+                &before,
+                string(card, "after_text"),
+                card["before_state"] != card["after_state"],
+            ) {
+                body["preflight"]["checks"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"gate":"human_owned_blocks","code":reason,"state":"held"}));
+                body["auto_apply_gates"] = body["preflight"]["checks"].clone();
+                body["reason"] = json!(reason);
+                body["state"] = json!(if compensation { "held" } else { "pending" });
+                return Ok(None);
+            }
+        }
     }
     let id = string(body, "proposal_id").to_string();
     let rollback = !body["rollback_of"].is_null();

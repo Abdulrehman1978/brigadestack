@@ -122,11 +122,11 @@ Instead of wiring repos one at a time, install the work-loop hooks once at user 
 brigade work hooks install --scope user
 ```
 
-From then on, every repo the agent opens gets the work brief injected at session start, and an unwired repo gets the exact `brigade init` command printed for the agent to run. The home directory is never treated as a work target. Pass `--target <wired-workspace>` to pin `hook-run` to one workspace; omit it to stay multi-repo. Agents can wire new repos themselves and close the verified-work loop without another human command. Remove it with `brigade work hooks uninstall --scope user`. Only BrigadeStack-owned hook entries are touched.
+From then on, every repo the agent opens gets the work brief injected at session start, and an unwired repo gets the exact `brigade init` command printed for the agent to run. The home directory is never treated as a work target, and neither is a checkout whose `.git` is a file (a linked worktree or a submodule). Pass `--target <wired-workspace>` to pin `hook-run` to one workspace; omit it to stay multi-repo. Agents can wire new repos themselves and close the verified-work loop without another human command. Remove it with `brigade work hooks uninstall --scope user`. Only BrigadeStack-owned hook entries are touched.
 
 ## After install: the agent work loop
 
-Once doctor is healthy, **you** (the coding agent) should prefer:
+Once doctor is healthy, the workspace is ready. Quickstart shows the selected work mode. Fresh workspaces start in `off`, so a first receipt is optional. Use `brigade work mode set observe` to collect check observations from supported hooks or `brigade work mode set strict` to require verification through Brigade. When the work calls for a receipt, impact analysis, or prior evidence, use:
 
 ```bash
 brigade work verify run --manifest <path> --capture <id>

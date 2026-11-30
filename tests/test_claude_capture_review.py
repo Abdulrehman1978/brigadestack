@@ -10,9 +10,9 @@ import pytest
 
 from brigade import localio, observed_checks, work_mode
 from brigade.claude_hooks import check_events, runtime
+from tests._fifo import make_fifo
 from tests._posix import requires_dirfd
 from tests.test_claude_hooks_check_events import target as _target
-
 from tests.test_work_mode import _bash, _payload, _set_mode, _wired, _write
 
 target = _target
@@ -119,7 +119,7 @@ def test_env_swap_cannot_follow_or_block(target, tmp_path, monkeypatch, kind):
             if kind == "symlink":
                 env.symlink_to(victim)
             else:
-                os.mkfifo(env)
+                make_fifo(env)
             # Refuse an unsafe open rather than hang the regression suite.
             assert flags & os.O_NONBLOCK and flags & os.O_NOFOLLOW
         return original_open(path, flags, *args, **kwargs)
@@ -280,7 +280,7 @@ def test_stale_tool_snapshot_preserves_identity(target, monkeypatch, switch_firs
     interleaved = []
 
     def write_with_switch(target, session_id, state, **kwargs):
-        if not interleaved and "pending_bash_fingerprint" in state and kwargs.get("patch_fields") is None:
+        if not interleaved and kwargs.get("pending_bash_update") is not None:
             interleaved.append(dict(state))
             switch = _payload(target, "PostModelSwitch", to_model="claude-opus-4-6")
             if switch_first:

@@ -180,8 +180,10 @@ def test_cutoff_excludes_pre_guard_pull_requests_and_counts_them(monkeypatch, ca
     PULLS[1]["merged_at"] = (
         (workflow_approval_digest.GUARD_START + timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
     )
+    # Widen the window so it still reaches GUARD_START as the real date moves past it.
+    days = (NOW - workflow_approval_digest.GUARD_START).days + 2
     try:
-        assert workflow_approval_digest.main(["--repo", "example/project"]) == 0
+        assert workflow_approval_digest.main(["--repo", "example/project", "--days", str(days)]) == 0
         output = capsys.readouterr().out
         assert "Excluded 1 merged protected pull request(s)" in output
         assert "at or before the cutoff" in output

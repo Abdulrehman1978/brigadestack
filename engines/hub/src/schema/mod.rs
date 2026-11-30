@@ -200,6 +200,39 @@ pub fn check(c: &Connection) -> Result<(), String> {
     let actual = snapshot(c).map_err(|e| e.to_string())?;
     accepts(&actual)
 }
+// Keep the same group as fleet_hub_status_projection.py. Schema checking
+// validates any surviving objects, but readers only trust a complete group.
+pub fn status_projection_ready(tx: &dyn crate::writer::ReadTx) -> rusqlite::Result<bool> {
+    let rows = tx.query(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE
+         (type='table' AND name='fleet_latest_status') OR
+         (type='index' AND name IN ('fleet_latest_status_page','fleet_latest_status_received','fleet_latest_status_active','events_status_winner')) OR
+         (type='trigger' AND name IN ('fleet_latest_status_insert','fleet_latest_status_update','fleet_latest_status_delete'))",
+        &[],
+    )?;
+    Ok(matches!(rows[0][0], rusqlite::types::Value::Integer(8)))
+}
+
+// Compare everything exactly except for missing indexes from the projection
+// group. A surviving index must still match its reviewed DDL and columns.
+fn matches_table(snapshot: &Value, variant: &Value) -> bool {
+    if snapshot == variant {
+        return true;
+    }
+    let mut expected = variant.clone();
+    for name in [
+        "fleet_latest_status_page",
+        "fleet_latest_status_received",
+        "fleet_latest_status_active",
+        "events_status_winner",
+    ] {
+        if snapshot["indexes"].get(name).is_none() {
+            expected["indexes"].as_object_mut().unwrap().remove(name);
+        }
+    }
+    *snapshot == expected
+}
+
 /// The pair a reader compares to know whether its checked schema is still the
 /// one it verified: `schema_version` changes on DDL, `user_version` on a
 /// migration. Read it in the same transaction as `check`, or before it: a pair
@@ -241,7 +274,12 @@ fn accepts_against(actual: &Value, mut required: Value) -> Result<(), String> {
     }
     for (name, accepted) in variants.as_object().unwrap() {
         if let Some(table) = actual["tables"].get(name) {
-            if accepted.as_array().unwrap().contains(table) {
+            if accepted
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|variant| matches_table(table, variant))
+            {
                 required["tables"]
                     .as_object_mut()
                     .unwrap()

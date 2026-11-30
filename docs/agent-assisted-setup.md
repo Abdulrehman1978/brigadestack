@@ -58,7 +58,7 @@ The agent should:
 - run quickstart in dry-run mode first
 - apply quickstart only after the dry-run looks reasonable
 - run `operator doctor` and report the exact result
-- prefer `brigade work verify run` for checks after wiring, not raw test claims
+- offer a first receipt via `brigade work verify run` as an optional walkthrough step
 - explain which files are shareable or durable and which are local-only
 - preserve the user's existing memory layout and agent conventions where possible (including OpenClaw `SOUL.md`, `TOOLS.md`, `AGENTS.md`, `IDENTITY.md`, `MEMORY.md`, and related bootstrap files)
 - suggest Brigade compatibility wiring instead of moving or renaming personal systems
@@ -117,11 +117,11 @@ Install the verified-work loop once at user scope instead of wiring every repo b
 brigade work hooks install --scope user
 ```
 
-Session start then injects the work brief. An unwired repo prints the exact `brigade init` command for the agent to run. The home directory is never a work target. Pin with `--target <wired-workspace>` when the session cwd is not the workspace you want. Uninstall with `brigade work hooks uninstall --scope user`. Only Brigade-owned hook entries are touched.
+Session start then injects the work brief. An unwired repo prints the exact `brigade init` command for the agent to run. The home directory is never a work target, and neither is a checkout whose `.git` is a file (a linked worktree or a submodule). Pin with `--target <wired-workspace>` when the session cwd is not the workspace you want. Uninstall with `brigade work hooks uninstall --scope user`. Only Brigade-owned hook entries are touched.
 
 ## Strict, observe and off modes and safety rails
 
-Brigade defaults to `strict`. Claude Code can run checks directly in every mode. In strict mode the Claude Stop hook checks for a verification receipt after code changes. Use `brigade work verify run` to create a receipt. In `observe` and `off`, the Claude Stop hook skips the receipt check. In `observe`, supported harness hooks record recognized checks as observations.
+Both `brigade init` and `brigade operator quickstart` set `off` in fresh workspaces. Claude Code allows direct checks in every mode. In `observe`, supported hooks record classified and unclassified check observations. In `strict`, the Claude Stop gate asks for a receipt after code changes. Run `brigade work verify run` in any mode to record a receipt. When a receipt signing key is configured, Brigade signs the receipt.
 
 ```bash
 brigade init --target . --depth repo --harnesses claude --observe
@@ -129,9 +129,9 @@ brigade work mode set off --target .
 brigade work mode set strict --target .
 ```
 
-`--strict` accepts `--engineer` as an alias. `--off` accepts `--yolo`. Config values and `mode set` accept `engineer` and `enforced` as `strict`, and `yolo` as `off`. Writers store only `strict`, `observe` or `off` in `work.mode` in `.brigade/config.json`, including the default. Init without a flag preserves the recorded mode.
+`--strict` accepts `--engineer` as an alias. `--off` accepts `--yolo`. Config values and `mode set` accept `engineer` and `enforced` as `strict`, and `yolo` as `off`. Setup writes the canonical value to `work.mode` in `.brigade/config.json`. Quickstart and init without a mode flag preserve an existing mode and persist `strict` for an existing workspace with a missing mode.
 
-An absent, unreadable or invalid mode still resolves to `strict`. The work brief pins a readable keyless config only when git does not track it. Doctor reports an unpinned config. use `brigade work mode set strict` to pin a tracked one explicitly. Older binaries treat all three canonical names as unknown, fall back to engineer enforcement and warn in doctor. An `off` config shared with an older binary therefore enforces verification there.
+An absent, unreadable or invalid mode still resolves to `strict`. The work brief pins a readable keyless config only when git does not track it. Doctor reports an unpinned config. Use `brigade work mode set strict` to pin a tracked one explicitly. Older binaries treat all three canonical names as unknown, fall back to engineer enforcement and warn in doctor. An `off` config shared with an older binary therefore enforces verification there.
 
 All modes keep the brief, recall, memory search, Fleet Hub messages and Memory Handoffs. The handoff rule is the same in every mode: write one when the session learned something durable, otherwise end with `Nothing durable: <reason>`. In observe and off the Stop hook gives that note to a session that wrote code, without the receipt check and without blocking. It repeats on each Stop until a handoff lands or the turn ends with `Nothing durable:`. All install the same Claude hook events. Each target governs its checks: a strict child repository still requires receipts when reached from an observe or off workspace. Adoption reports `observe` and `off` by name and never counts their sessions as bypassed. `brigade work verify run` remains available in every mode.
 

@@ -41,10 +41,10 @@ fn fence_error(message: &str) -> Reply {
         ],
     )
 }
-// The history view (`?all=1`) returns every run, so it must rank the journal.
-// It stays the single statement that names all events at once, and the parity
-// test keeps it as the oracle for the active view below.
+// The history query remains the fallback for databases Python has yet to repair.
 const HISTORY: &str = "SELECT node_id,run_id,repo,seat,harness,state,ts,sequence,digest,exit_status,capability_fingerprint,repo_identity,received_at,context FROM (SELECT e.node_id,e.run_id,e.sequence,e.digest,ROW_NUMBER() OVER (PARTITION BY CASE WHEN e.harness='grokbot' THEN 'grokbot' ELSE 'node:'||e.node_id END,e.run_id ORDER BY e.sequence DESC,e.received_at DESC,e.digest DESC) AS rn FROM events e) AS ranked JOIN events AS latest USING(node_id,run_id,sequence,digest) WHERE rn=1 ORDER BY node_id,run_id";
+const PROJECTION: &str = "SELECT node_id,run_id,repo,seat,harness,state,ts,sequence,digest,exit_status,capability_fingerprint,repo_identity,latest.received_at,context FROM fleet_latest_status AS latest JOIN events USING(node_id,run_id,sequence,digest)";
+const PROJECTION_ORDER: &str = "ORDER BY node_id,run_id,scope_key,digest";
 // The active view holds no terminal run and no run whose latest event is older
 // than the active window, so only runs with an event inside the window can
 // appear. `events_received_at` finds those runs without touching the rest of
@@ -196,7 +196,21 @@ pub(super) fn list(tx: &dyn ReadTx, all: bool, now: f64, stale: i64) -> Result<O
             return Ok(Some(fence_error(message)));
         }
     }
-    let rows = if all {
+    let has_projection = brigade_hub::schema::status_projection_ready(tx)?;
+    let rows = if has_projection && all {
+        tx.query(&format!("{PROJECTION} {PROJECTION_ORDER}"), &[])?
+    } else if has_projection {
+        tx.query(
+            &format!(
+                "{} WHERE latest.received_at>=? {PROJECTION_ORDER}",
+                PROJECTION.replace(
+                    "AS latest JOIN",
+                    "AS latest INDEXED BY fleet_latest_status_received JOIN"
+                )
+            ),
+            &[candidate_bound(now)],
+        )?
+    } else if all {
         tx.query(HISTORY, &[])?
     } else {
         active(tx, now)?
@@ -981,7 +995,44 @@ mod tests {
             &at(-60.0),
             &at(-60.0),
         );
-        let traced = rusqlite::Connection::open(&path).unwrap();
+        let projected = assert_active_view_plan(
+            &path,
+            "FROM fleet_latest_status AS latest INDEXED BY fleet_latest_status_received",
+        );
+        db.execute_batch("DROP TRIGGER fleet_latest_status_insert")
+            .unwrap();
+        brigade_hub::schema::check(&db).unwrap();
+        event(
+            &db,
+            ("node-a", "live-0", 2, "after-missing-trigger"),
+            Some("seat"),
+            Some("codex"),
+            "run.progress",
+            &at(-30.0),
+            &at(-30.0),
+        );
+        let partial = assert_active_view_plan(
+            &path,
+            "harness='grokbot' AND run_id=? ORDER BY sequence DESC",
+        );
+        assert!(partial.contains("after-missing-trigger"));
+        assert!(!projected.contains("after-missing-trigger"));
+        db.execute_batch(
+            "DROP TRIGGER fleet_latest_status_update;
+             DROP TRIGGER fleet_latest_status_delete;
+             DROP TABLE fleet_latest_status;",
+        )
+        .unwrap();
+        let legacy = assert_active_view_plan(
+            &path,
+            "harness='grokbot' AND run_id=? ORDER BY sequence DESC",
+        );
+        assert_eq!(partial, legacy);
+    }
+
+    fn assert_active_view_plan(path: &std::path::Path, source: &str) -> String {
+        TRACED.lock().unwrap().clear();
+        let traced = rusqlite::Connection::open(path).unwrap();
         traced.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(record));
         let reply = list(&ReadConnection(&traced), false, NOW, 86400)
             .ok()
@@ -995,7 +1046,7 @@ mod tests {
         // The fixture must plan the statements this guards, or the check below
         // silently covers less than it claims.
         for wanted in [
-            "harness='grokbot' AND run_id=? ORDER BY sequence DESC",
+            source,
             "SELECT seat FROM events WHERE harness='grokbot'",
             "SELECT seat FROM events WHERE node_id=?",
         ] {
@@ -1004,7 +1055,7 @@ mod tests {
                 "the status read never planned {wanted}: {captured:#?}"
             );
         }
-        let planner = rusqlite::Connection::open(&path).unwrap();
+        let planner = rusqlite::Connection::open(path).unwrap();
         for sql in captured {
             let mut statement = planner
                 .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -1026,5 +1077,6 @@ mod tests {
                 );
             }
         }
+        reply.body
     }
 }

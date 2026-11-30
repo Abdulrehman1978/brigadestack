@@ -404,7 +404,7 @@ def _claim_fencing(tmp_path, *, raise_floor: bool, claim_floor: int | None = Non
         conn.close()
     admin = "contract-admin-token-floor"
     server = fleet_hub.make_server("127.0.0.1", 0, db, admin)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         hub = hub_contract.Hub(url=f"http://127.0.0.1:{server.server_address[1]}", admin_token=admin, mode="external")
@@ -664,7 +664,7 @@ def _serve_once(body: bytes, content_type: str):
             return
 
     server = http.server.HTTPServer((_loopback(), 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server
 
 

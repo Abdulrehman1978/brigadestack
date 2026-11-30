@@ -72,7 +72,7 @@ Schema v50 adds no DDL. The restore tool writes a claim recovery floor as a
 that rule refuse a restored file. S7's native claims must read the floor
 before they allocate a generation.
 
-Lazy families remain optional only by absence: fleet_mcp_reports,
+Lazy families remain optional only by absence: work_edges, fleet_mcp_reports,
 fleet_model_inventory_{observations,projections,aliases},
 fleet_skill_{reports,review_drafts,review_events}, fleet_project_boards,
 fleet_policy_migration and the twelve fleet_policy_guard triggers.

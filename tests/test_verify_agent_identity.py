@@ -14,7 +14,7 @@ from tests.test_work_mode import _payload, _wired
 @pytest.mark.parametrize("source", ["env", "session", "unknown"])
 def test_receipt_and_outcome_identity(tmp_path, monkeypatch, capsys, source):
     set_home(monkeypatch, tmp_path / "home")
-    target = _wired(tmp_path)
+    target = _wired(tmp_path, mode="strict" if source == "session" else None)
     for key in (
         "BRIGADE_CONTEXT_MODEL",
         "BRIGADE_CONTEXT_HARNESS",

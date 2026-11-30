@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from brigade import cli
-from brigade.claude_hooks import runtime, observed_verifiers
+from brigade.claude_hooks import observed_verifiers, runtime
 from brigade.install import install_selection
 from brigade.selection import Selection
 from tests._home import set_home
@@ -17,8 +17,7 @@ from tests._home import set_home
 def _wired(path: Path, mode: str, capsys) -> Path:
     selection = Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])
     assert install_selection(path, selection) == 0
-    if mode != "engineer":
-        assert cli.main(["work", "mode", "set", mode, "--target", str(path)]) == 0
+    assert cli.main(["work", "mode", "set", mode, "--target", str(path)]) == 0
     capsys.readouterr()
     return path.resolve()
 

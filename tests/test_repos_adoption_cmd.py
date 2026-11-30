@@ -38,6 +38,7 @@ def _wired_repo(workspace: Path, repo_id: str, harness: str) -> Path:
         install_selection(
             repo,
             Selection(depth="repo", harnesses=[harness], owner=harness, includes=[]),
+            work_mode="strict",
         )
         == 0
     )

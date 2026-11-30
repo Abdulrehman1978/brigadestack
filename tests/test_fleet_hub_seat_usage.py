@@ -89,7 +89,7 @@ def _hub(tmp_path):
     server = fleet_hub.make_server(
         "127.0.0.1", 0, tmp_path / "fleet.db", ADMIN_TOKEN
     )  # content-guard: allow loopback-ipv4
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield "127.0.0.1", server.server_address[1], tmp_path / "fleet.db"  # content-guard: allow loopback-ipv4
@@ -178,6 +178,21 @@ def test_usage_route_reports_occupancy_without_writing(tmp_path):
             assert _reservations(db) == reservations_before
         finally:
             db.close()
+
+
+def test_usage_route_reports_missing_roster_metadata_as_bad_request(tmp_path):
+    with _hub(tmp_path) as hub:
+        db = fleet_hub.open_db(hub[2])
+        try:
+            db.execute("DELETE FROM model_roster_meta WHERE singleton=1")
+            db.commit()
+        finally:
+            db.close()
+
+        assert _request(hub, "/models/usage", token=ADMIN_TOKEN) == (
+            400,
+            {"error": "model roster revision metadata is missing"},
+        )
 
 
 def test_legacy_usage_counts_only_unexpired_unreleased_leases(tmp_path):

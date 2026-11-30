@@ -742,6 +742,46 @@ def list_claims(conn: sqlite3.Connection, *, include_all: bool = False) -> list[
     return result
 
 
+def list_claims_page(
+    conn: sqlite3.Connection,
+    *,
+    include_all: bool,
+    after_key: tuple[str, str, str] | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Read a bounded ordinary-claim page after its stable display key."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("claim page limit must be a positive integer")
+    now = hub._now_epoch()
+    columns = ", ".join("c." + name.strip() for name in CLAIM_COLUMNS.split(","))
+    predicates: list[str] = []
+    params: list[Any] = []
+    if not include_all:
+        predicates.append("c.expires_at > ?")
+        params.append(now)
+    if after_key is not None:
+        predicates.append("(c.target > ? OR (c.target = ? AND ? < 'claim'))")
+        params.extend((after_key[0], after_key[0], after_key[1]))
+    where = " WHERE " + " AND ".join(predicates) if predicates else ""
+    try:
+        rows = conn.execute(
+            f"SELECT {columns}, c.holder_token, c.lock_token, c.lock_acquired_at, c.lock_run_dir, f.generation "
+            "FROM claims c LEFT JOIN claim_fences f ON f.target = c.target" + where + " ORDER BY c.target LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        _refuse_missing_schema(exc)
+        raise
+    result = []
+    for row in rows:
+        _checked_generation(row[15])
+        expired = row[10] <= now
+        claim = hub._claim_payload(row)
+        claim["expired"] = expired
+        result.append(claim)
+    return result
+
+
 def list_active_claims(conn: sqlite3.Connection, *, now_epoch: float, limit: int) -> list[dict[str, Any]]:
     """Read a bounded active page, validating each returned claim's generation fence."""
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:

@@ -776,13 +776,20 @@ function Install-BrigadeFromPyPI {
 
     $maxAttempts = 36
     $installed = $false
+    $failedInstalls = 0
+    $headers = @{
+        Accept = "application/vnd.pypi.simple.v1+json"
+        "Cache-Control" = "no-cache"
+    }
     for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
         $releaseReady = $false
         try {
-            $response = Invoke-RestMethod -Uri "https://pypi.org/pypi/brigadestack/json" -Method Get -UseBasicParsing
-            $releaseNames = @($response.releases.PSObject.Properties.Name)
-            if ($releaseNames -contains $Version) {
-                $releaseReady = $true
+            $response = Invoke-RestMethod -Uri "https://pypi.org/simple/brigadestack/" -Method Get -Headers $headers -UseBasicParsing
+            foreach ($file in $response.files) {
+                if ($file.filename -like "*-${Version}-*" -or $file.filename -like "*-$Version.tar.gz") {
+                    $releaseReady = $true
+                    break
+                }
             }
         }
         catch {
@@ -791,10 +798,29 @@ function Install-BrigadeFromPyPI {
 
         if ($releaseReady) {
             Remove-BrigadePipxInstall -BootstrapPython $BootstrapPython
-            Invoke-Pipx -BootstrapPython $BootstrapPython install "brigadestack==$Version"
-            if ($LASTEXITCODE -eq 0) {
+            $pipxExitCode = & {
+                # Windows PowerShell can promote native stderr to a terminating error.
+                $ErrorActionPreference = "Continue"
+                $pipEnv = Save-EnvSnapshot -Names @("PIP_CONFIG_FILE", "PIP_EXTRA_INDEX_URL", "PIP_INDEX_URL", "PIP_FIND_LINKS")
+                try {
+                    $env:PIP_CONFIG_FILE = 'NUL'
+                    Remove-Item -Path Env:PIP_EXTRA_INDEX_URL -ErrorAction SilentlyContinue
+                    Remove-Item -Path Env:PIP_INDEX_URL -ErrorAction SilentlyContinue
+                    Remove-Item -Path Env:PIP_FIND_LINKS -ErrorAction SilentlyContinue
+                    Invoke-Pipx -BootstrapPython $BootstrapPython install "brigadestack==$Version" "--pip-args=--isolated --no-cache-dir --index-url https://pypi.org/simple" *> $null
+                    $LASTEXITCODE
+                }
+                finally {
+                    Restore-EnvSnapshot -Snapshot $pipEnv
+                }
+            }
+            if ($pipxExitCode -eq 0) {
                 $installed = $true
                 break
+            }
+            $failedInstalls++
+            if ($failedInstalls -eq 20) {
+                Write-Host "pipx install failed 20 times"
             }
             Remove-BrigadePipxInstall -BootstrapPython $BootstrapPython
         }

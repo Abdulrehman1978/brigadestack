@@ -109,12 +109,14 @@ from . import (
     fleet_hub_events,
     fleet_hub_messages,
     fleet_hub_preference,
+    fleet_hub_schema_repair,
     fleet_hub_sealed,
     worklore_campaigns,
     worklore_store,
 )
 from .fleet_execution_context import serialize_context
 from .fleet_hub_event_bounds import oversized_event_field
+from .fleet_hub_session_indexes import SESSION_INDEXES
 from .fleet_hub_server import BoundedThreadingHTTPServer as BoundedThreadingHTTPServer
 from .fleet_hub_startup import _is_loopback_address as _is_loopback_address, _load_token as _load_token
 from .fleet_hub_status import (
@@ -125,7 +127,7 @@ from .fleet_hub_status import (
     latest_status as latest_status,
 )
 
-SCHEMA_VERSION = 51  # v51: immutable fleet_messages.is_reply marker
+SCHEMA_VERSION = 51
 DEFAULT_PORT = 3774
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
@@ -263,6 +265,15 @@ CREATE TABLE IF NOT EXISTS claims (
     lock_run_dir TEXT
 );
 """
+_TELEMETRY_ADDITIVE_COLUMNS = (
+    (
+        "fleet_machine_telemetry",
+        "memory_pressure",
+        "ALTER TABLE fleet_machine_telemetry ADD COLUMN memory_pressure REAL",
+    ),
+    ("fleet_machine_telemetry", "swap_pressure", "ALTER TABLE fleet_machine_telemetry ADD COLUMN swap_pressure REAL"),
+)
+
 _CLAIMS_ADDITIVE_COLUMNS = (
     "harness",
     "role",
@@ -276,6 +287,7 @@ _EVENTS_ADDITIVE_COLUMNS = ("exit_status", "capability_fingerprint", "repo_ident
 # Independently developed migrations can reserve the same schema version.
 # Register nullable additions here so current-version databases self-heal too.
 _ADDITIVE_COLUMNS = (
+    *_TELEMETRY_ADDITIVE_COLUMNS,
     (
         "interactive_sessions",
         "provider_link_json",
@@ -296,49 +308,12 @@ _ADDITIVE_COLUMNS = (
 )
 _ADDITIVE_INDEXES = (
     ("claims_owner_expiry", "CREATE INDEX IF NOT EXISTS claims_owner_expiry ON claims (owner_node, expires_at)"),
+    *SESSION_INDEXES,
 )
 
 
 def _missing_additive_columns(conn: sqlite3.Connection) -> list[str]:
-    from . import fleet_hub_paging
-
-    # Order matters: an events table first (a hub at the current schema version may predate one added later on
-    # the events branch), then the ALTERs that need their table, then indexes that need their columns.
-    existing = {(kind, name) for kind, name in conn.execute("SELECT type, name FROM sqlite_master")}
-    absent = [(kind, ddl) for kind, name, ddl in fleet_hub_events.SCHEMA_OBJECTS if (kind, name) not in existing]
-    missing = [ddl for kind, ddl in absent if kind == "table"]
-    created = {
-        name for kind, name, _ddl in fleet_hub_events.SCHEMA_OBJECTS if kind == "table" and (kind, name) not in existing
-    }
-    missing.extend(
-        ddl
-        for table, column, ddl in _ADDITIVE_COLUMNS
-        if table not in created and column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-    )
-    missing.extend(fleet_hub_messages.missing_reply_backfills(conn))
-    missing.extend(ddl for kind, ddl in absent if kind == "index")
-    # Index repair shares the current-version self-heal transaction and its
-    # read-only fast path. Claim fencing tables retain their strict validation.
-    missing.extend(
-        ddl
-        for name, ddl in _ADDITIVE_INDEXES
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)).fetchone() is None
-    )
-    if ("index", "fleet_messages_sealed_acked") not in existing:
-        missing.append(
-            "CREATE INDEX IF NOT EXISTS fleet_messages_sealed_acked ON fleet_messages (acked_at,id) WHERE content_state='sealed'"
-        )
-    from . import fleet_hub_questions
-
-    missing.extend(fleet_hub_questions.missing_schema(conn))
-    from . import fleet_hub_identity, fleet_hub_message_keys
-
-    return (
-        missing
-        + fleet_hub_paging.missing_schema(conn)
-        + fleet_hub_message_keys.missing_schema(conn)
-        + fleet_hub_identity.missing_schema(conn)
-    )
+    return fleet_hub_schema_repair.missing_additive_schema(conn, _ADDITIVE_COLUMNS, _ADDITIVE_INDEXES)
 
 
 # Per-node credentials (schema v4, issue #1150): node_id -> SHA-256 of the
@@ -613,7 +588,7 @@ def _apply_schema(
     prune_messages: bool = True,
 ) -> None:
     """Create or upgrade every hub table. Caller holds BEGIN IMMEDIATE."""
-    from . import fleet_hub_claims
+    from . import fleet_hub_claims, fleet_hub_status_projection
 
     conn.execute(_SCHEMA)
     for column in _EVENTS_ADDITIVE_COLUMNS:
@@ -622,8 +597,6 @@ def _apply_schema(
     if _claims_table_needs_migration(_claims_columns(conn)):
         _migrate_claims_table(conn)
     fleet_hub_claims.migrate_schema(conn)
-    for _name, ddl in _ADDITIVE_INDEXES:
-        conn.execute(ddl)
     conn.execute("CREATE INDEX IF NOT EXISTS events_run_seq ON events (node_id, run_id, sequence)")
     conn.execute("CREATE INDEX IF NOT EXISTS events_received_at ON events (received_at)")
     # v29 -> v30: Grokbot runs span nodes. Seek their first event without
@@ -668,6 +641,8 @@ def _apply_schema(
 
     # v23 -> v24: nullable versioned cloud context on existing session rows.
     fleet_hub_sessions.init_schema(conn)
+    for _name, ddl in _ADDITIVE_INDEXES:
+        conn.execute(ddl)
     # v14 -> v15: versioned model roster, permanent retirements, admission audit.
     from . import fleet_hub_model_roster
 
@@ -699,6 +674,8 @@ def _apply_schema(
     from . import fleet_hub_routing
 
     fleet_hub_routing.ensure_schema(conn)
+    for ddl in fleet_hub_schema_repair.missing_column_ddl(conn, _TELEMETRY_ADDITIVE_COLUMNS):
+        conn.execute(ddl)
     from . import fleet_policy_delegation
 
     fleet_policy_delegation.ensure_schema(conn)
@@ -732,7 +709,7 @@ def _apply_schema(
     from . import fleet_hub_actions
 
     fleet_hub_actions.ensure_schema(conn)
-    # v37 -> v38: CI board tables.
+    # v37 -> v38: CI board tables. Local gate receipts use additive repair at v51.
     from .fleet_ci_schema import ensure_schema as ensure_ci_schema
 
     ensure_ci_schema(conn)
@@ -743,6 +720,7 @@ def _apply_schema(
     fleet_hub_message_keys.ensure_schema(conn)
     fleet_hub_identity.ensure_schema(conn)
     fleet_hub_findings.ensure_schema(conn)
+    fleet_hub_status_projection.ensure_schema(conn)
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
@@ -827,7 +805,7 @@ def _refuse_newer_schema(conn: sqlite3.Connection, db_path: Path) -> None:
         )
 
 
-def open_db(db_path: Path) -> sqlite3.Connection:
+def open_db(db_path: Path, *, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     """Open a read/write connection to an **existing** hub database without
     touching its schema or persistence mode.
 
@@ -843,10 +821,9 @@ def open_db(db_path: Path) -> sqlite3.Connection:
     before raising rather than leaking it.
     """
     db_path = Path(db_path).expanduser().resolve()
-    conn = sqlite3.connect(f"{db_path.as_uri()}?mode=rw", timeout=10, uri=True)
+    conn = sqlite3.connect(f"{db_path.as_uri()}?mode=rw", timeout=busy_timeout_ms / 1000, uri=True)
     try:
         configure_connection(conn)
-        conn.execute("PRAGMA busy_timeout=5000")
         _refuse_newer_schema(conn, db_path)
     except BaseException:
         conn.close()

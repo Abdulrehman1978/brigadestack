@@ -30,7 +30,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade dogfood` (extras): 1 command path(s)
 - `brigade evidence`: 12 command path(s)
 - `brigade extras`: 3 command path(s)
-- `brigade fleet`: 102 command path(s)
+- `brigade fleet`: 106 command path(s)
 - `brigade friction` (extras): 3 command path(s)
 - `brigade governance`: 1 command path(s)
 - `brigade guard`: 1 command path(s)
@@ -48,7 +48,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade notifications` (extras): 4 command path(s)
 - `brigade operator`: 21 command path(s)
 - `brigade orca`: 9 command path(s)
-- `brigade outcome`: 14 command path(s)
+- `brigade outcome`: 15 command path(s)
 - `brigade pantry` (extras): 5 command path(s)
 - `brigade profiles`: 2 command path(s)
 - `brigade projection`: 1 command path(s)
@@ -71,13 +71,13 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade skills`: 31 command path(s)
 - `brigade stations`: 3 command path(s)
 - `brigade status`: 1 command path(s)
-- `brigade t3`: 9 command path(s)
+- `brigade t3`: 10 command path(s)
 - `brigade tokens`: 3 command path(s)
 - `brigade tools`: 48 command path(s)
 - `brigade untrusted` (extras): 2 command path(s)
 - `brigade update`: 1 command path(s)
 - `brigade version`: 1 command path(s)
-- `brigade work`: 171 command path(s)
+- `brigade work`: 172 command path(s)
 - `brigade workflow` (extras): 3 command path(s)
 
 ## Commands
@@ -217,6 +217,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade fleet campaign preview`
 - `brigade fleet campaign show`
 - `brigade fleet campaigns`
+- `brigade fleet ci gate publish`
 - `brigade fleet ci pull`
 - `brigade fleet ci reconcile`
 - `brigade fleet claims`
@@ -292,12 +293,15 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade fleet work attempt`
 - `brigade fleet work burn`
 - `brigade fleet work create`
+- `brigade fleet work edge add`
+- `brigade fleet work edge remove`
 - `brigade fleet work handoff show`
 - `brigade fleet work link`
 - `brigade fleet work list`
 - `brigade fleet work next`
 - `brigade fleet work ownership show`
 - `brigade fleet work patch`
+- `brigade fleet work ready`
 - `brigade fleet work show`
 - `brigade fleet work sync-brigade`
 - `brigade fleet work sync-github`
@@ -493,6 +497,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade outcome doctor`
 - `brigade outcome explain`
 - `brigade outcome fork`
+- `brigade outcome instruction-staleness`
 - `brigade outcome ledger`
 - `brigade outcome rank`
 - `brigade outcome ratchet`
@@ -811,6 +816,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade t3 hold-resolve`
 - `brigade t3 observe`
 - `brigade t3 open`
+- `brigade t3 release-claim`
 - `brigade t3 status`
 - `brigade tokens doctor`
 - `brigade tokens status`
@@ -1030,6 +1036,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade work verify plan`
 - `brigade work verify push-check`
 - `brigade work verify push-gate install`
+- `brigade work verify push-gate prune`
 - `brigade work verify push-gate report`
 - `brigade work verify push-gate run`
 - `brigade work verify push-gate status`

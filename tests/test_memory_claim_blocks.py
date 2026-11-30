@@ -413,3 +413,17 @@ def test_a_hub_only_fence_span_with_a_reused_anchor_blocks_the_pin():
     plain = next(block for block in delta.blocks(text) if block.text.startswith("Plain"))
     assert claim_blocks.hub_pins(text) == {}
     assert not claim_blocks.hub_addressable(text, plain)
+
+
+def test_hub_pins_omit_owned_anchors_and_reject_reused_ids():
+    owned = (
+        "<!-- brigade:human-owned -->  \r\n"
+        "- Human notes ^c-abcdef\r\n"
+        "  - Nested details\r\n"
+        "<!-- /brigade:human-owned -->\t\r\n"
+    )
+    card = f"Café. ^c-123456\r\n{owned}Outside duplicate. ^c-abcdef\r\n"
+
+    assert claim_blocks.hub_pins(card) == {"c-123456": "Café. ^c-123456"}
+    assert claim_blocks.hub_pins(f"{card}<!-- unrelated -->\r\n") == {}
+    assert claim_blocks.hub_pins(card.replace("<!-- /brigade:human-owned -->", "")) == {}

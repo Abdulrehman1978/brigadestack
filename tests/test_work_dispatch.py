@@ -10,6 +10,7 @@ import pytest
 
 from brigade import cli, localio, work_cmd
 from brigade.work_cmd import footprint
+from brigade.work_cmd.dispatch import dispatch
 
 requires_dispatch_apply = pytest.mark.skipif(
     sys.platform == "win32",
@@ -250,3 +251,49 @@ def test_empty_ledger_still_writes_a_plan(dispatch_target, capsys):
     plan, _ = _dispatch(dispatch_target, capsys)
     assert plan["wave"] is None
     assert plan["dispatch_count"] == 0
+
+
+def test_exact_task_selection_is_complete_and_precedes_partitioning(dispatch_target, capsys):
+    _tasks(dispatch_target, [["shared.py"], ["shared.py"], ["free.py"]])
+
+    assert (
+        dispatch(
+            target=dispatch_target,
+            dry_run=True,
+            json_output=True,
+            only_tasks=["task-1"],
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    plan = payload["plan"]
+    session = json.loads(
+        (dispatch_target / ".brigade" / "dispatch" / payload["dispatch_id"] / "session.json").read_text()
+    )
+    assert [item["task_id"] for item in plan["selected"]] == ["task-1"]
+    assert plan["exact_task_id"] == session["exact_task_id"] == "task-1"
+
+    before = _snapshot(dispatch_target)
+    for requested in ([], [""], ["task"], ["missing"]):
+        assert dispatch(target=dispatch_target, dry_run=True, only_tasks=requested) == 2
+        capsys.readouterr()
+    assert _snapshot(dispatch_target) == before
+
+
+def test_exact_blocked_task_does_not_fall_back(dispatch_target, capsys):
+    tasks = _tasks(dispatch_target, [["blocked.py"], ["ready.py"]])
+    tasks[0]["status"] = "blocked"
+    work_cmd._write_task_ledger(dispatch_target, {"version": 2, "tasks": tasks, "edges": []})
+
+    assert (
+        dispatch(
+            target=dispatch_target,
+            dry_run=True,
+            json_output=True,
+            only_tasks=["task-0"],
+        )
+        == 0
+    )
+    plan = json.loads(capsys.readouterr().out)["plan"]
+    assert plan["selected"] == []
+    assert not any(item["task_id"] == "task-1" for item in plan["selected"])

@@ -650,3 +650,47 @@ def test_concurrent_edge_writes_do_not_lose_dependency_edges(tmp_path, monkeypat
     }
     expected = {(hub["id"], target["id"], "blocks") for target in targets}
     assert expected <= edge_pairs
+
+
+def test_local_claim_refuses_existing_task_with_blank_text_and_open_blocker(tmp_path, capsys):
+    _init_git_repo(tmp_path)
+    blocker = _add(tmp_path, "Blocker")
+    target = _add(tmp_path, "Target")
+    assert add_dependency_edge(target=tmp_path, edge_type="blocks", source=blocker["id"], target_id=target["id"]) == 0
+    ledger = work_cmd._read_task_ledger(tmp_path)
+    next(task for task in ledger["tasks"] if task["id"] == target["id"])["text"] = "   "
+    work_cmd._write_task_ledger(tmp_path, ledger)
+    capsys.readouterr()
+
+    assert (
+        work_cmd.claim(target=tmp_path, task_id=target["id"], actor="operator", claim_id="claim-1", json_output=True)
+        != 0
+    )
+    assert json.loads(capsys.readouterr().out)["reason"] == "not_ready"
+    unchanged = work_cmd._read_task_ledger(tmp_path)
+    assert next(task for task in unchanged["tasks"] if task["id"] == target["id"])["status"] == "pending"
+
+
+def test_eligibility_iterator_matches_diagnostic_readiness():
+    ledger = {
+        "tasks": [
+            {"id": item, "text": item, "status": "done" if item == "terminal" else "pending"}
+            for item in ("child", "orphan", "parent", "ready", "terminal", "unknown", "cycle-a", "cycle-b", "blocker")
+        ],
+        "edges": [
+            {"source": source, "target": target, "type": edge_type}
+            for source, target, edge_type in (
+                ("missing", "orphan", "parent-child"),
+                ("parent", "child", "parent-child"),
+                ("blocker", "parent", "blocks"),
+                ("terminal", "ready", "blocks"),
+                ("terminal", "unknown", "unknown"),
+                ("cycle-a", "cycle-b", "blocks"),
+                ("cycle-b", "cycle-a", "blocks"),
+            )
+        ],
+    }
+    explained = edges_mod.resolve_readiness(ledger)
+    assert [item["id"] for item in edges_mod.iter_ready_tasks(ledger)] == [item["id"] for item in explained.ready]
+    for item in explained.blocked:
+        assert edges_mod.dependency_refusal(ledger, item["id"]) == item["reason"]

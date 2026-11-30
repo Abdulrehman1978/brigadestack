@@ -371,6 +371,8 @@ def _members(conn: sqlite3.Connection, key: str, spec: str) -> list[dict[str, An
     for repo, work_id, override, stored in _member_rows(conn, key):
         item = store._loaded_item(conn, str(work_id))
         held = _holder(conn, str(work_id))
+        next_action = held.get("next_action")
+        park_kind = next_action.get("kind") if isinstance(next_action, Mapping) else None
         rows.append(
             {
                 "repo": str(repo),
@@ -382,6 +384,9 @@ def _members(conn: sqlite3.Connection, key: str, spec: str) -> list[dict[str, An
                 "drifted": str(stored) != member_fingerprint(spec, str(override)),
                 "owner_node": held.get("owner_node"),
                 "ownership_state": held.get("state"),
+                "park_kind": park_kind
+                if park_kind in ("await-review", "await-checks", "await-merge", "blocked")
+                else None,
                 "brigade": _latest_link(conn, str(work_id), "brigade"),
                 "fleet_run": _latest_link(conn, str(work_id), "fleet-run"),
                 "github": _latest_link(conn, str(work_id), "github"),
@@ -492,7 +497,14 @@ def campaign_offer(conn: sqlite3.Connection, work_id: str) -> dict[str, Any] | N
     ).fetchone()
     if row is None:
         return None
-    return {"event_id": row[0], "actor_id": row[1], "actor_type": row[2], "offer": json.loads(row[3])["offer"]}
+    try:
+        detail = json.loads(row[3])
+        if not isinstance(detail, Mapping):
+            raise _field_bound("stored campaign offer detail must be an object")
+        offer = parse_offer(detail.get("offer"))
+    except (ValueError, TypeError, KeyError, WorkloreValidationError):
+        raise _field_bound("stored campaign offer is invalid") from None
+    return {"event_id": row[0], "actor_id": row[1], "actor_type": row[2], "offer": offer}
 
 
 def member_campaign(conn: sqlite3.Connection, work_id: str) -> dict[str, str] | None:
@@ -523,13 +535,13 @@ def member_excluded(conn: sqlite3.Connection, work_id: str) -> bool:
         grant = None if member is None else campaign_offer(conn, member["work_id"])
         if grant is None or member is None:
             return False
-        exclusions = grant["offer"]["exclusions"]
-        return not isinstance(exclusions, list) or member["repo"] in exclusions
+        offer = parse_offer(grant["offer"])
+        return member["repo"] in offer["exclusions"]
     except sqlite3.OperationalError as exc:
         if str(exc).startswith("no such table"):
             return False
         raise
-    except (ValueError, TypeError, KeyError):
+    except (WorkloreValidationError, ValueError, TypeError, KeyError):
         return True
 
 
@@ -540,19 +552,22 @@ def _eligible_campaign(conn: sqlite3.Connection, member: Mapping[str, str]) -> d
     grant = campaign_offer(conn, member["work_id"])
     if grant is None:
         raise store.WorkloreForbidden("campaign has no authorization offer", code="campaign-not-authorized")
-    return grant
+    return {**grant, "offer": parse_offer(grant["offer"])}
 
 
-def take_authority(
-    conn: sqlite3.Connection, work_id: str, item: Mapping[str, Any], current: Mapping[str, Any], *, node: str, now: str
+def _member_admission(
+    conn: sqlite3.Connection,
+    work_id: str,
+    item: Mapping[str, Any],
+    current: Mapping[str, Any],
+    member: Mapping[str, str],
+    *,
+    node: str | None,
+    now: str,
 ) -> dict[str, Any]:
-    """Check eligibility and per-node occupancy while ownership holds BEGIN IMMEDIATE."""
-    member = member_campaign(conn, work_id)
-    if member is None:
-        raise store.WorkloreForbidden("take requires campaign membership", code="campaign-not-authorized")
     grant = _eligible_campaign(conn, member)
     offer = grant["offer"]
-    if node not in offer["allowed_nodes"]:
+    if node is not None and node not in offer["allowed_nodes"]:
         raise store.WorkloreForbidden("node is outside campaign authorization", code="campaign-not-authorized")
     if member["repo"] in offer["exclusions"]:
         raise WorkloreConflict("repository is excluded from campaign assignment", code="campaign-ineligible")
@@ -565,7 +580,7 @@ def take_authority(
     if (
         item["status"] not in allowed_statuses
         or item.get("blocker")
-        or store._review_after_future(item.get("review_after"))
+        or store._review_after_future(item.get("review_after"), now=datetime.fromisoformat(now))
         or int(item["attempt_count"]) >= min(store.ATTEMPT_LIMIT, offer["attempt_budget"]["cap"])
     ):
         raise WorkloreConflict("member is not eligible for assignment", code="campaign-ineligible")
@@ -578,15 +593,93 @@ def take_authority(
         raise WorkloreConflict("member specification has drifted", code="campaign-ineligible")
     if current["state"] != "unowned" and not ownership.expired(current, now):
         raise WorkloreConflict("member ownership is already reserved", code="ownership-conflict")
+    return grant
+
+
+def _at_capacity(conn: sqlite3.Connection, campaign_key: str, node: str, now: str, cap: int) -> bool:
     active = 0
-    # Membership can grow through re-create, so do not truncate the occupancy set.
+    # Campaign creation enforces MAX_MEMBERS across all creates for this key.
     for (identifier,) in conn.execute(
-        "SELECT work_id FROM work_campaign_members WHERE campaign_key=?", (member["campaign_key"],)
+        "SELECT work_id FROM work_campaign_members WHERE campaign_key=?", (campaign_key,)
     ):
         held = ownership._current(conn, identifier)
         if held["state"] in _HELD_STATES and held["owner_node"] == node and not ownership.expired(held, now):
             active += 1
-    if active >= offer["per_node_concurrency"]:
+    return active >= cap
+
+
+class CandidateAuthority:
+    """Read shared ownership per candidate and occupancy once per campaign."""
+
+    def __init__(self, conn: sqlite3.Connection, node: str | None, now: str) -> None:
+        self.conn = conn
+        self.node = node
+        self.now = now
+        self.full: dict[str, bool] = {}
+
+    def refusal(self, work_id: str, item: Mapping[str, Any] | None = None) -> str | None:
+        try:
+            member = member_campaign(self.conn, work_id)
+        except sqlite3.OperationalError as exc:
+            if str(exc) not in {"no such table: work_campaign_members", "no such table: work_campaigns"}:
+                raise
+            if (
+                self.node is not None
+                and self.conn.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('work_campaign_members', 'work_campaigns')"
+                ).fetchone()
+            ):
+                return "unreadable"
+            member = None
+        try:
+            if member is None:
+                if self.node is None:
+                    return None
+                current = ownership._current(self.conn, work_id)
+                if current["state"] == "unowned":
+                    return None
+                # An offer or pending handoff admits only its named recipient.
+                # Legacy reservations have no deadline that a read can expire.
+                if current["state"] not in {"offered", "handoff-pending"} or current["offered_to"] != self.node:
+                    return "ownership-conflict"
+                ownership._enrolled(self.conn, self.node)
+                ownership._assert_event_capacity(self.conn, work_id, "accept")
+                return None
+            if self.node is not None:
+                ownership._enrolled(self.conn, self.node)
+            item = store._loaded_item(self.conn, work_id) if item is None else item
+            current = ownership._current(self.conn, work_id)
+            grant = _member_admission(self.conn, work_id, item, current, member, node=self.node, now=self.now)
+            ownership._assert_event_capacity(self.conn, work_id, "take")
+            if self.node is not None:
+                key = member["campaign_key"]
+                if key not in self.full:
+                    self.full[key] = _at_capacity(
+                        self.conn, key, self.node, self.now, grant["offer"]["per_node_concurrency"]
+                    )
+                if self.full[key]:
+                    return "campaign-concurrency-limit"
+        except (WorkloreConflict, store.WorkloreForbidden) as exc:
+            return exc.code
+        except (WorkloreValidationError, store.WorkloreNotFound, ValueError, TypeError, KeyError):
+            return "unreadable"
+        except sqlite3.OperationalError as exc:
+            if str(exc) == "no such table: work_events":
+                return "unreadable"
+            raise
+        return None
+
+
+def take_authority(
+    conn: sqlite3.Connection, work_id: str, item: Mapping[str, Any], current: Mapping[str, Any], *, node: str, now: str
+) -> dict[str, Any]:
+    """Check eligibility and per-node occupancy while ownership holds BEGIN IMMEDIATE."""
+    member = member_campaign(conn, work_id)
+    if member is None:
+        raise store.WorkloreForbidden("take requires campaign membership", code="campaign-not-authorized")
+    grant = _member_admission(conn, work_id, item, current, member, node=node, now=now)
+    offer = grant["offer"]
+    if _at_capacity(conn, member["campaign_key"], node, now, offer["per_node_concurrency"]):
         raise WorkloreConflict("campaign per-node concurrency limit reached", code="campaign-concurrency-limit")
     return {
         "granted_by": {"actor_id": grant["actor_id"], "actor_type": grant["actor_type"]},

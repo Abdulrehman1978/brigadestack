@@ -12,9 +12,14 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
-from . import fleet_hub
+from . import fleet_hub, fleet_hub_claims
 
 _ACTIVE_GROKBOT_STATES = ("claimed", "running")
+MAX_SYNTHETIC_CLAIM_SCAN_ROWS = 5_000
+
+
+class DisplayScanLimitError(ValueError):
+    """The synthesized claim source exceeds the bounded page scan."""
 
 
 def _parse_timestamp(value: object) -> datetime | None:
@@ -48,17 +53,23 @@ def _grokbot_rows(
     *,
     include_all: bool,
     now: datetime,
+    scan_limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Project active Grok Bot leases without touching their lifecycle state."""
     table = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'grokbot_jobs'").fetchone()
     if table is None:
         return []
-    rows = conn.execute(
+    query = (
         "SELECT job_id, role, repository, label, state, claimed_at, lease_expires_at, "
         "owner_node, claimant_node, claimant_worker "
-        "FROM grokbot_jobs WHERE state IN (?, ?) ORDER BY repository, label, job_id",
-        _ACTIVE_GROKBOT_STATES,
-    ).fetchall()
+        "FROM grokbot_jobs WHERE state IN (?, ?) ORDER BY repository, label, job_id"
+    )
+    if scan_limit is None:
+        rows = conn.execute(query, _ACTIVE_GROKBOT_STATES).fetchall()
+    else:
+        rows = conn.execute(query + " LIMIT ?", (*_ACTIVE_GROKBOT_STATES, scan_limit)).fetchall()
+        if len(rows) >= scan_limit:
+            raise DisplayScanLimitError(f"Fleet Hub claims page exceeded the {scan_limit}-row synthesized scan cap")
     result: list[dict[str, Any]] = []
     for row in rows:
         (
@@ -120,3 +131,38 @@ def list_display_claims(
         current = current.replace(tzinfo=timezone.utc)
     ordinary = fleet_hub.list_claims(conn, include_all=include_all)
     return ordinary + _grokbot_rows(conn, include_all=include_all, now=current)
+
+
+def list_display_claims_page(
+    conn: sqlite3.Connection,
+    *,
+    include_all: bool,
+    after_key: tuple[str, str, str] | None,
+    limit: int,
+    now: datetime | None = None,
+) -> list[tuple[tuple[str, str, str], dict[str, Any]]]:
+    """Return a bounded merged page, SQL-seeking stored claims and capping synthesized scans."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    ordinary = fleet_hub_claims.list_claims_page(
+        conn,
+        include_all=include_all,
+        after_key=after_key,
+        limit=limit + 1,
+    )
+    candidates: list[tuple[tuple[str, str, str], dict[str, Any]]] = []
+    for row in ordinary:
+        key = (str(row["target"]), "claim", str(row["generation"]))
+        if after_key is None or key > after_key:
+            candidates.append((key, row))
+    for row in _grokbot_rows(
+        conn,
+        include_all=include_all,
+        now=current,
+        scan_limit=MAX_SYNTHETIC_CLAIM_SCAN_ROWS,
+    ):
+        key = (str(row["target"]), "grokbot", str(row["job"]))
+        if after_key is None or key > after_key:
+            candidates.append((key, row))
+    return sorted(candidates, key=lambda item: item[0])[: limit + 1]

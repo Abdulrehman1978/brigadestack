@@ -1,6 +1,346 @@
 {
   "optional": {
     "tables": {
+      "ci_local_gates": {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "repo",
+          "node_id",
+          "run_id",
+          "head_sha",
+          "receipt_digest",
+          "command_digest",
+          "result",
+          "scoreable",
+          "observed_at"
+        ],
+        "columns": [
+          [
+            "command_digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "head_sha",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            2,
+            0
+          ],
+          [
+            "observed_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "receipt_digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "repo",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "result",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "run_id",
+            "TEXT",
+            1,
+            null,
+            3,
+            0
+          ],
+          [
+            "scoreable",
+            "INTEGER",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "ci_local_gates_recent": {
+            "columns": [
+              [
+                0,
+                "repo",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "observed_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX ci_local_gates_recent ON ci_local_gates(repo, observed_at DESC)",
+            "unique": 0
+          },
+          "sqlite_autoindex_ci_local_gates_1": {
+            "columns": [
+              [
+                0,
+                "repo",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE ci_local_gates (repo TEXT NOT NULL, node_id TEXT NOT NULL, run_id TEXT NOT NULL, head_sha TEXT NOT NULL, receipt_digest TEXT NOT NULL, command_digest TEXT NOT NULL, result TEXT NOT NULL, scoreable INTEGER NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(repo, node_id, run_id))"
+      },
+      "fleet_latest_status": {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "scope_key",
+          "node_id",
+          "run_id",
+          "sequence",
+          "digest",
+          "received_at"
+        ],
+        "columns": [
+          [
+            "digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "received_at",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "run_id",
+            "TEXT",
+            1,
+            null,
+            2,
+            0
+          ],
+          [
+            "scope_key",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "sequence",
+            "INTEGER",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "fleet_latest_status_active": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_active ON fleet_latest_status (CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END)",
+            "unique": 0
+          },
+          "fleet_latest_status_page": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_page ON fleet_latest_status (node_id, run_id, CASE WHEN scope_key = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest)",
+            "unique": 0
+          },
+          "fleet_latest_status_received": {
+            "columns": [
+              [
+                0,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_received ON fleet_latest_status (received_at DESC)",
+            "unique": 0
+          },
+          "sqlite_autoindex_fleet_latest_status_1": {
+            "columns": [
+              [
+                0,
+                "scope_key",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE fleet_latest_status (scope_key TEXT NOT NULL, node_id TEXT NOT NULL, run_id TEXT NOT NULL, sequence INTEGER NOT NULL, digest TEXT NOT NULL, received_at TEXT, PRIMARY KEY (scope_key, run_id))"
+      },
       "fleet_mcp_reports": {
         "autoincrement": false,
         "checks": [],
@@ -1176,9 +1516,177 @@
           }
         },
         "sql": "CREATE TABLE fleet_t3_observations (node_id TEXT NOT NULL PRIMARY KEY, last_success_at TEXT, last_attempt_at TEXT NOT NULL, updated_at TEXT NOT NULL, memory_used REAL)"
+      },
+      "work_edges": {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "edge_id",
+          "source_work_id",
+          "target_work_id",
+          "edge_type",
+          "created_at"
+        ],
+        "columns": [
+          [
+            "created_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "edge_id",
+            "TEXT",
+            0,
+            null,
+            1,
+            0
+          ],
+          [
+            "edge_type",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "source_work_id",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "target_work_id",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [
+          [
+            0,
+            0,
+            "work_items",
+            "target_work_id",
+            "work_id",
+            "NO ACTION",
+            "RESTRICT",
+            "NONE"
+          ],
+          [
+            1,
+            0,
+            "work_items",
+            "source_work_id",
+            "work_id",
+            "NO ACTION",
+            "RESTRICT",
+            "NONE"
+          ]
+        ],
+        "indexes": {
+          "sqlite_autoindex_work_edges_1": {
+            "columns": [
+              [
+                0,
+                "edge_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          },
+          "sqlite_autoindex_work_edges_2": {
+            "columns": [
+              [
+                0,
+                "source_work_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "target_work_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "edge_type",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "u",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          },
+          "work_edges_target": {
+            "columns": [
+              [
+                0,
+                "target_work_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "edge_type",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX work_edges_target ON work_edges (target_work_id, edge_type)",
+            "unique": 0
+          }
+        },
+        "sql": "CREATE TABLE work_edges (edge_id TEXT PRIMARY KEY, source_work_id TEXT NOT NULL REFERENCES work_items(work_id) ON DELETE RESTRICT, target_work_id TEXT NOT NULL REFERENCES work_items(work_id) ON DELETE RESTRICT, edge_type TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE (source_work_id, target_work_id, edge_type))"
       }
     },
     "triggers": {
+      "fleet_latest_status_delete": "CREATE TRIGGER fleet_latest_status_delete AFTER DELETE ON events BEGIN DELETE FROM fleet_latest_status WHERE scope_key = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND (node_id, run_id, sequence, digest) = (OLD.node_id, OLD.run_id, OLD.sequence, OLD.digest); INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) SELECT (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END), node_id, run_id, sequence, digest, received_at FROM events WHERE changes() > 0 AND (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END) = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND run_id = OLD.run_id ORDER BY sequence DESC, received_at DESC, digest DESC LIMIT 1; END",
+      "fleet_latest_status_insert": "CREATE TRIGGER fleet_latest_status_insert AFTER INSERT ON events WHEN NOT EXISTS (SELECT 1 FROM fleet_latest_status WHERE scope_key = (CASE WHEN NEW.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || NEW.node_id END) AND run_id = NEW.run_id AND (fleet_latest_status.sequence, fleet_latest_status.received_at IS NOT NULL, coalesce(fleet_latest_status.received_at, ''), fleet_latest_status.digest) >= (NEW.sequence, NEW.received_at IS NOT NULL, coalesce(NEW.received_at, ''), NEW.digest)) BEGIN UPDATE fleet_latest_status SET sequence = NEW.sequence, digest = NEW.digest WHERE scope_key = (CASE WHEN NEW.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || NEW.node_id END) AND run_id = NEW.run_id AND node_id = NEW.node_id AND received_at IS NEW.received_at; INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) SELECT CASE WHEN NEW.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || NEW.node_id END, NEW.node_id, NEW.run_id, NEW.sequence, NEW.digest, NEW.received_at WHERE changes() = 0 ON CONFLICT(scope_key, run_id) DO UPDATE SET node_id=excluded.node_id, sequence=excluded.sequence, digest=excluded.digest, received_at=excluded.received_at; END",
+      "fleet_latest_status_update": "CREATE TRIGGER fleet_latest_status_update AFTER UPDATE OF node_id, run_id, sequence, digest, received_at, harness ON events BEGIN DELETE FROM fleet_latest_status WHERE scope_key = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND (node_id, run_id, sequence, digest) = (OLD.node_id, OLD.run_id, OLD.sequence, OLD.digest); INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) SELECT (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END), node_id, run_id, sequence, digest, received_at FROM events WHERE changes() > 0 AND (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END) = (CASE WHEN OLD.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || OLD.node_id END) AND run_id = OLD.run_id ORDER BY sequence DESC, received_at DESC, digest DESC LIMIT 1;INSERT INTO fleet_latest_status (scope_key, node_id, run_id, sequence, digest, received_at) VALUES (CASE WHEN NEW.harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || NEW.node_id END, NEW.node_id, NEW.run_id, NEW.sequence, NEW.digest, NEW.received_at) ON CONFLICT(scope_key, run_id) DO UPDATE SET node_id=excluded.node_id, sequence=excluded.sequence, digest=excluded.digest, received_at=excluded.received_at WHERE (excluded.sequence, excluded.received_at IS NOT NULL, coalesce(excluded.received_at, ''), excluded.digest) > (fleet_latest_status.sequence, fleet_latest_status.received_at IS NOT NULL, coalesce(fleet_latest_status.received_at, ''), fleet_latest_status.digest); END",
       "fleet_policy_guard_model_consumer_defaults_delete": "CREATE TRIGGER fleet_policy_guard_model_consumer_defaults_delete BEFORE DELETE ON model_consumer_defaults WHEN EXISTS (SELECT 1 FROM fleet_policy_migration WHERE singleton=1 AND activated=1) BEGIN SELECT RAISE(ABORT, 'authority_owned: fleet policy owns model roster and run preference writes after migration'); END",
       "fleet_policy_guard_model_consumer_defaults_insert": "CREATE TRIGGER fleet_policy_guard_model_consumer_defaults_insert BEFORE INSERT ON model_consumer_defaults WHEN EXISTS (SELECT 1 FROM fleet_policy_migration WHERE singleton=1 AND activated=1) BEGIN SELECT RAISE(ABORT, 'authority_owned: fleet policy owns model roster and run preference writes after migration'); END",
       "fleet_policy_guard_model_consumer_defaults_update": "CREATE TRIGGER fleet_policy_guard_model_consumer_defaults_update BEFORE UPDATE ON model_consumer_defaults WHEN EXISTS (SELECT 1 FROM fleet_policy_migration WHERE singleton=1 AND activated=1) BEGIN SELECT RAISE(ABORT, 'authority_owned: fleet policy owns model roster and run preference writes after migration'); END",
@@ -3724,6 +4232,56 @@
           "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
           "unique": 0
         },
+        "events_status_winner": {
+          "columns": [
+            [
+              0,
+              null,
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              1,
+              "run_id",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              2,
+              "sequence",
+              1,
+              "BINARY",
+              1
+            ],
+            [
+              3,
+              "received_at",
+              1,
+              "BINARY",
+              1
+            ],
+            [
+              4,
+              "digest",
+              1,
+              "BINARY",
+              1
+            ],
+            [
+              5,
+              null,
+              0,
+              "BINARY",
+              0
+            ]
+          ],
+          "origin": "c",
+          "partial": 0,
+          "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+          "unique": 0
+        },
         "sqlite_autoindex_events_1": {
           "columns": [
             [
@@ -4810,7 +5368,9 @@
         "usable_seats",
         "credential_state",
         "observed_id",
-        "updated_at"
+        "updated_at",
+        "memory_pressure",
+        "swap_pressure"
       ],
       "columns": [
         [
@@ -4840,6 +5400,14 @@
         [
           "machine",
           "TEXT",
+          0,
+          null,
+          0,
+          0
+        ],
+        [
+          "memory_pressure",
+          "REAL",
           0,
           null,
           0,
@@ -4881,6 +5449,14 @@
           "status",
           "TEXT",
           1,
+          null,
+          0,
+          0
+        ],
+        [
+          "swap_pressure",
+          "REAL",
+          0,
           null,
           0,
           0
@@ -4935,7 +5511,7 @@
           "unique": 1
         }
       },
-      "sql": "CREATE TABLE fleet_machine_telemetry (node_id TEXT NOT NULL PRIMARY KEY, machine TEXT, observed_at TEXT NOT NULL, ttl_seconds INTEGER NOT NULL, status TEXT NOT NULL, load REAL, running TEXT NOT NULL, active_claims TEXT NOT NULL, usable_seats TEXT NOT NULL, credential_state TEXT NOT NULL, observed_id TEXT NOT NULL, updated_at TEXT NOT NULL)"
+      "sql": "CREATE TABLE fleet_machine_telemetry (node_id TEXT NOT NULL PRIMARY KEY, machine TEXT, observed_at TEXT NOT NULL, ttl_seconds INTEGER NOT NULL, status TEXT NOT NULL, load REAL, running TEXT NOT NULL, active_claims TEXT NOT NULL, usable_seats TEXT NOT NULL, credential_state TEXT NOT NULL, observed_id TEXT NOT NULL, updated_at TEXT NOT NULL, memory_pressure REAL, swap_pressure REAL)"
     },
     "fleet_mesh_statements": {
       "autoincrement": false,
@@ -9423,6 +9999,135 @@
       ],
       "foreign_keys": [],
       "indexes": {
+        "interactive_sessions_active_expiry": {
+          "columns": [
+            [
+              0,
+              "expires_at",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              1,
+              null,
+              0,
+              "BINARY",
+              0
+            ]
+          ],
+          "origin": "c",
+          "partial": 1,
+          "sql": "CREATE INDEX interactive_sessions_active_expiry ON interactive_sessions (expires_at) WHERE state = 'active'",
+          "unique": 0
+        },
+        "interactive_sessions_active_observer": {
+          "columns": [
+            [
+              0,
+              "node_id",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              1,
+              "harness",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              2,
+              null,
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              3,
+              null,
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              4,
+              "checkout_path",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              5,
+              "expires_at",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              6,
+              null,
+              0,
+              "BINARY",
+              0
+            ]
+          ],
+          "origin": "c",
+          "partial": 1,
+          "sql": "CREATE INDEX interactive_sessions_active_observer ON interactive_sessions (node_id, harness, CAST(json_extract(provider_link_json, '$.harness') AS TEXT), CAST(json_extract(provider_link_json, '$.session_id') AS TEXT), checkout_path, expires_at) WHERE state = 'active' AND provider_link_json IS NOT NULL",
+          "unique": 0
+        },
+        "interactive_sessions_active_provider": {
+          "columns": [
+            [
+              0,
+              "node_id",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              1,
+              "harness",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              2,
+              "session_id",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              3,
+              "checkout_path",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              4,
+              "expires_at",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              5,
+              null,
+              0,
+              "BINARY",
+              0
+            ]
+          ],
+          "origin": "c",
+          "partial": 1,
+          "sql": "CREATE INDEX interactive_sessions_active_provider ON interactive_sessions (node_id, harness, session_id, checkout_path, expires_at) WHERE state = 'active'",
+          "unique": 0
+        },
         "sqlite_autoindex_interactive_sessions_1": {
           "columns": [
             [
@@ -13768,6 +14473,166 @@
         "sql": "CREATE TABLE ci_invalidations (repo TEXT NOT NULL, head TEXT NOT NULL, received_at TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(repo, head))"
       }
     ],
+    "ci_local_gates": [
+      {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "repo",
+          "node_id",
+          "run_id",
+          "head_sha",
+          "receipt_digest",
+          "command_digest",
+          "result",
+          "scoreable",
+          "observed_at"
+        ],
+        "columns": [
+          [
+            "command_digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "head_sha",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            2,
+            0
+          ],
+          [
+            "observed_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "receipt_digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "repo",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "result",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "run_id",
+            "TEXT",
+            1,
+            null,
+            3,
+            0
+          ],
+          [
+            "scoreable",
+            "INTEGER",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "ci_local_gates_recent": {
+            "columns": [
+              [
+                0,
+                "repo",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "observed_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX ci_local_gates_recent ON ci_local_gates(repo, observed_at DESC)",
+            "unique": 0
+          },
+          "sqlite_autoindex_ci_local_gates_1": {
+            "columns": [
+              [
+                0,
+                "repo",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE ci_local_gates (repo TEXT NOT NULL, node_id TEXT NOT NULL, run_id TEXT NOT NULL, head_sha TEXT NOT NULL, receipt_digest TEXT NOT NULL, command_digest TEXT NOT NULL, result TEXT NOT NULL, scoreable INTEGER NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(repo, node_id, run_id))"
+      }
+    ],
     "ci_relay_watermarks": [
       {
         "autoincrement": false,
@@ -15832,6 +16697,56 @@
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
             "unique": 0
           },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
           "sqlite_autoindex_events_1": {
             "columns": [
               [
@@ -16112,6 +17027,56 @@
             "origin": "c",
             "partial": 0,
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
+            "unique": 0
+          },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
             "unique": 0
           },
           "sqlite_autoindex_events_1": {
@@ -16396,6 +17361,56 @@
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
             "unique": 0
           },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
           "sqlite_autoindex_events_1": {
             "columns": [
               [
@@ -16676,6 +17691,56 @@
             "origin": "c",
             "partial": 0,
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
+            "unique": 0
+          },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
             "unique": 0
           },
           "sqlite_autoindex_events_1": {
@@ -16960,6 +18025,56 @@
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
             "unique": 0
           },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
           "sqlite_autoindex_events_1": {
             "columns": [
               [
@@ -17242,6 +18357,56 @@
             "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
             "unique": 0
           },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
           "sqlite_autoindex_events_1": {
             "columns": [
               [
@@ -17287,6 +18452,288 @@
           }
         },
         "sql": "CREATE TABLE events (node_id TEXT, run_id TEXT, sequence INTEGER, digest TEXT, repo TEXT, seat TEXT, harness TEXT, state TEXT, ts TEXT, received_at TEXT, exit_status INTEGER, capability_fingerprint TEXT, repo_identity TEXT, context TEXT, PRIMARY KEY (node_id, run_id, sequence, digest))"
+      },
+      {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "node_id",
+          "run_id",
+          "sequence",
+          "digest",
+          "repo",
+          "seat",
+          "harness",
+          "state",
+          "ts",
+          "exit_status",
+          "capability_fingerprint",
+          "repo_identity",
+          "context",
+          "received_at"
+        ],
+        "columns": [
+          [
+            "capability_fingerprint",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "context",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "digest",
+            "TEXT",
+            1,
+            null,
+            4,
+            0
+          ],
+          [
+            "exit_status",
+            "INTEGER",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "harness",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "received_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "repo",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "repo_identity",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "run_id",
+            "TEXT",
+            1,
+            null,
+            2,
+            0
+          ],
+          [
+            "seat",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "sequence",
+            "INTEGER",
+            1,
+            null,
+            3,
+            0
+          ],
+          [
+            "state",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "ts",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "events_grokbot_run_seq": {
+            "columns": [
+              [
+                0,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
+            "unique": 0
+          },
+          "events_received_at": {
+            "columns": [
+              [
+                0,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_received_at ON events (received_at)",
+            "unique": 0
+          },
+          "events_run_seq": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
+            "unique": 0
+          },
+          "sqlite_autoindex_events_1": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE events (node_id TEXT NOT NULL, run_id TEXT NOT NULL, sequence INTEGER NOT NULL, digest TEXT NOT NULL, repo TEXT, seat TEXT, harness TEXT, state TEXT NOT NULL, ts TEXT NOT NULL, exit_status INTEGER, capability_fingerprint TEXT, repo_identity TEXT, context TEXT, received_at TEXT NOT NULL, PRIMARY KEY (node_id, run_id, sequence, digest))"
       }
     ],
     "fleet_audit_log": [
@@ -18501,7 +19948,351 @@
         "sql": "CREATE TABLE fleet_findings (finding_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, first_seen REAL NOT NULL, state TEXT NOT NULL CHECK(state IN ('open','reported','resolved')), report_ref TEXT, reservation_id TEXT, generation INTEGER NOT NULL DEFAULT 0, holder TEXT, expires_at REAL, CHECK(generation >= 0))"
       }
     ],
+    "fleet_latest_status": [
+      {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "scope_key",
+          "node_id",
+          "run_id",
+          "sequence",
+          "digest",
+          "received_at"
+        ],
+        "columns": [
+          [
+            "digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "received_at",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "run_id",
+            "TEXT",
+            1,
+            null,
+            2,
+            0
+          ],
+          [
+            "scope_key",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "sequence",
+            "INTEGER",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "fleet_latest_status_active": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_active ON fleet_latest_status (CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END)",
+            "unique": 0
+          },
+          "fleet_latest_status_page": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_page ON fleet_latest_status (node_id, run_id, CASE WHEN scope_key = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest)",
+            "unique": 0
+          },
+          "fleet_latest_status_received": {
+            "columns": [
+              [
+                0,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_received ON fleet_latest_status (received_at DESC)",
+            "unique": 0
+          },
+          "sqlite_autoindex_fleet_latest_status_1": {
+            "columns": [
+              [
+                0,
+                "scope_key",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE fleet_latest_status (scope_key TEXT NOT NULL, node_id TEXT NOT NULL, run_id TEXT NOT NULL, sequence INTEGER NOT NULL, digest TEXT NOT NULL, received_at TEXT, PRIMARY KEY (scope_key, run_id))"
+      }
+    ],
     "fleet_machine_telemetry": [
+      {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "node_id",
+          "machine",
+          "observed_at",
+          "ttl_seconds",
+          "status",
+          "load",
+          "running",
+          "active_claims",
+          "usable_seats",
+          "credential_state",
+          "observed_id",
+          "updated_at",
+          "memory_pressure",
+          "swap_pressure"
+        ],
+        "columns": [
+          [
+            "active_claims",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "credential_state",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "load",
+            "REAL",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "machine",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "memory_pressure",
+            "REAL",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "observed_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "observed_id",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "running",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "status",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "swap_pressure",
+            "REAL",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "ttl_seconds",
+            "INTEGER",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "updated_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "usable_seats",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "sqlite_autoindex_fleet_machine_telemetry_1": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE fleet_machine_telemetry (node_id TEXT NOT NULL PRIMARY KEY, machine TEXT, observed_at TEXT NOT NULL, ttl_seconds INTEGER NOT NULL, status TEXT NOT NULL, load REAL, running TEXT NOT NULL, active_claims TEXT NOT NULL, usable_seats TEXT NOT NULL, credential_state TEXT NOT NULL, observed_id TEXT NOT NULL, updated_at TEXT NOT NULL, memory_pressure REAL, swap_pressure REAL)"
+      },
       {
         "autoincrement": false,
         "checks": [],
@@ -26826,6 +28617,135 @@
         ],
         "foreign_keys": [],
         "indexes": {
+          "interactive_sessions_active_expiry": {
+            "columns": [
+              [
+                0,
+                "expires_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX interactive_sessions_active_expiry ON interactive_sessions (expires_at) WHERE state = 'active'",
+            "unique": 0
+          },
+          "interactive_sessions_active_observer": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "harness",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "checkout_path",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                "expires_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                6,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX interactive_sessions_active_observer ON interactive_sessions (node_id, harness, CAST(json_extract(provider_link_json, '$.harness') AS TEXT), CAST(json_extract(provider_link_json, '$.session_id') AS TEXT), checkout_path, expires_at) WHERE state = 'active' AND provider_link_json IS NOT NULL",
+            "unique": 0
+          },
+          "interactive_sessions_active_provider": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "harness",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "session_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "checkout_path",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "expires_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX interactive_sessions_active_provider ON interactive_sessions (node_id, harness, session_id, checkout_path, expires_at) WHERE state = 'active'",
+            "unique": 0
+          },
           "sqlite_autoindex_interactive_sessions_1": {
             "columns": [
               [
@@ -27043,6 +28963,135 @@
         ],
         "foreign_keys": [],
         "indexes": {
+          "interactive_sessions_active_expiry": {
+            "columns": [
+              [
+                0,
+                "expires_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX interactive_sessions_active_expiry ON interactive_sessions (expires_at) WHERE state = 'active'",
+            "unique": 0
+          },
+          "interactive_sessions_active_observer": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "harness",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "checkout_path",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                "expires_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                6,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX interactive_sessions_active_observer ON interactive_sessions (node_id, harness, CAST(json_extract(provider_link_json, '$.harness') AS TEXT), CAST(json_extract(provider_link_json, '$.session_id') AS TEXT), checkout_path, expires_at) WHERE state = 'active' AND provider_link_json IS NOT NULL",
+            "unique": 0
+          },
+          "interactive_sessions_active_provider": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "harness",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "session_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "checkout_path",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "expires_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX interactive_sessions_active_provider ON interactive_sessions (node_id, harness, session_id, checkout_path, expires_at) WHERE state = 'active'",
+            "unique": 0
+          },
           "sqlite_autoindex_interactive_sessions_1": {
             "columns": [
               [
@@ -29542,6 +31591,173 @@
           }
         },
         "sql": "CREATE TABLE work_create_keys (actor_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, fingerprint TEXT NOT NULL, work_id TEXT NOT NULL, received_at TEXT NOT NULL, PRIMARY KEY (actor_id, idempotency_key), FOREIGN KEY (work_id) REFERENCES work_items(work_id) ON DELETE RESTRICT)"
+      }
+    ],
+    "work_edges": [
+      {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "edge_id",
+          "source_work_id",
+          "target_work_id",
+          "edge_type",
+          "created_at"
+        ],
+        "columns": [
+          [
+            "created_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "edge_id",
+            "TEXT",
+            0,
+            null,
+            1,
+            0
+          ],
+          [
+            "edge_type",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "source_work_id",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "target_work_id",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [
+          [
+            0,
+            0,
+            "work_items",
+            "target_work_id",
+            "work_id",
+            "NO ACTION",
+            "RESTRICT",
+            "NONE"
+          ],
+          [
+            1,
+            0,
+            "work_items",
+            "source_work_id",
+            "work_id",
+            "NO ACTION",
+            "RESTRICT",
+            "NONE"
+          ]
+        ],
+        "indexes": {
+          "sqlite_autoindex_work_edges_1": {
+            "columns": [
+              [
+                0,
+                "edge_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          },
+          "sqlite_autoindex_work_edges_2": {
+            "columns": [
+              [
+                0,
+                "source_work_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "target_work_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "edge_type",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "u",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          },
+          "work_edges_target": {
+            "columns": [
+              [
+                0,
+                "target_work_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "edge_type",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX work_edges_target ON work_edges (target_work_id, edge_type)",
+            "unique": 0
+          }
+        },
+        "sql": "CREATE TABLE work_edges (edge_id TEXT PRIMARY KEY, source_work_id TEXT NOT NULL REFERENCES work_items(work_id) ON DELETE RESTRICT, target_work_id TEXT NOT NULL REFERENCES work_items(work_id) ON DELETE RESTRICT, edge_type TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE (source_work_id, target_work_id, edge_type))"
       }
     ],
     "work_events": [

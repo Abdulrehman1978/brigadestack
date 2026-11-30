@@ -73,6 +73,11 @@ _STATUS_BY_CODE = {
     "path-scope-conflict": 409,
     "path-scope-capacity-exhausted": 409,
     "path-scope-unavailable": 409,
+    "dependency-cycle": 409,
+    "open-blockers": 409,
+    "parent-not-startable": 409,
+    "dependency-conflict": 409,
+    "ready-graph-too-large": 409,
 }
 
 _STORE_ERRORS = (
@@ -249,7 +254,30 @@ def _dispatch(conn: sqlite3.Connection, request: Request) -> tuple[int, dict[str
             conn,
             limit=_bounded_limit(query.get("limit", store.BURN_PAGE_DEFAULT)),
             cursor=_bounded_cursor(query.get("cursor")),
+            caller_node=None if request.is_admin else request.node_id,
         )
+    if rest == ["queue", "ready"] and method == "GET":
+        _validate_query(query, {"limit"})
+        from . import worklore_edges
+
+        return 200, worklore_edges.claimable_ready(
+            conn,
+            limit=_bounded_limit(query.get("limit", worklore_edges.READY_PAGE_DEFAULT)),
+            caller_node=None if request.is_admin else request.node_id,
+        )
+    if rest == ["edges"] and method == "POST":
+        _require_operator(request)
+        from . import worklore_edges
+
+        if set(request.body) == {"edges"}:
+            return 200, worklore_edges.add_edges(conn, request.body["edges"])
+        edge, created = worklore_edges.add_edge(conn, request.body)
+        return (201 if created else 200), {"edge": edge, "created": created}
+    if len(rest) == 2 and rest[0] == "edges" and method == "DELETE":
+        _require_operator(request)
+        from . import worklore_edges
+
+        return 200, {"edge": worklore_edges.remove_edge(conn, unquote(rest[1]))}
     if rest == ["imports"] and method == "POST":
         return _import_batch(conn, request)
     if len(rest) >= 2 and rest[0] == "items":

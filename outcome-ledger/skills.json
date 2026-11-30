@@ -1,13 +1,13 @@
 {
   "covers": {
-    "cutoff_at": "2026-11-26T16:52:34Z",
-    "main_sha": "56c652b43e99043fce3e7459475ef0a04821bd19"
+    "cutoff_at": "2026-11-30T19:08:57Z",
+    "main_sha": "f2f48ac155794cbb14a9d99289bb5341a7990435"
   },
   "policy": {
     "config_sha256": "0123f241efc5e833980aab81e71f8bea6d64fe8902f8b16c3bc4ea8b2fcc2bb2",
     "scorecard_policy": "scorecard.v1"
   },
-  "prev_ledger_sha256": "a50f6c761a909e87aa0dfcfd629090a34a488dfa4f56e239623969a5beead848",
+  "prev_ledger_sha256": "64a8996d146cbedc5c33eeb5d91fae25ed252566378314159a618f9560c304e4",
   "schema": "brigade.outcome_ledger.v1",
   "subjects": {
     "skill:note": {
@@ -21,22 +21,24 @@
       ],
       "band": "candidate",
       "current": {
-        "commit": "56c652b43e99043fce3e7459475ef0a04821bd19",
+        "commit": "f2f48ac155794cbb14a9d99289bb5341a7990435",
         "fingerprint": "394ee1b104916188c8706b6ba719c4b5deafce05b690f87a731096698a30a120"
       },
       "decision": {
-        "action": "install",
-        "code": null,
-        "decided_at": "2026-11-26T16:52:34Z",
-        "reason": "verified helped outnumbers regressions"
+        "action": "hold",
+        "code": "no_approved_target",
+        "decided_at": "2026-11-30T19:08:57Z",
+        "reason": "verified regression measured; no approved text to restore"
       },
-      "demoted": [],
-      "last_action_at": "2026-11-26T16:52:34Z",
+      "demoted": [
+        "394ee1b104916188c8706b6ba719c4b5deafce05b690f87a731096698a30a120"
+      ],
+      "last_action_at": "2026-11-29T15:31:09Z",
       "manifest_id": "skill-note",
       "manifest_sha256": "28e3d0939827de26c0cf63a816579b97185399f92ed3b017ffb12f4f4b6af1a0",
       "restore": null,
       "since_commit": "f61f9b67f4aa63d0118ad993cd8ac5e63e92ba62",
-      "status": "promoted",
+      "status": "demoted",
       "subject_path": "src/brigade/templates/skills/note/SKILL.md",
       "trials": [
         {
@@ -120,6 +122,36 @@
           "outcome": "helped",
           "reason": null,
           "sha": "e923d65269b4dff1d0c22f3ebc154cea20265468"
+        },
+        {
+          "fingerprint": "a3f39d2590a384715e0e83ca97474fe2750c511994b7ec156809dbd78b2aca5f",
+          "jobs": [
+            {
+              "attempt": 1,
+              "completed_at": "2026-11-26T20:39:32Z",
+              "conclusion": "failure",
+              "job_id": 140158624942,
+              "run_id": 45892554569
+            }
+          ],
+          "outcome": "hurt",
+          "reason": "failure",
+          "sha": "2811b5b17b74606bc239eada93ff5c3adaa00298"
+        },
+        {
+          "fingerprint": "394ee1b104916188c8706b6ba719c4b5deafce05b690f87a731096698a30a120",
+          "jobs": [
+            {
+              "attempt": 1,
+              "completed_at": "2026-11-28T16:00:21Z",
+              "conclusion": "success",
+              "job_id": 141033580230,
+              "run_id": 46162750052
+            }
+          ],
+          "outcome": "helped",
+          "reason": null,
+          "sha": "9c7218d19c92138ef8f1b91ec6a56a5a6db60c29"
         }
       ]
     }

@@ -17,14 +17,24 @@ from .command_tokens import (
     TokenView,
     UnreadableCommand,
     _is_env_assignment,
-    _package_runner_script as package_runner_script,
     _strip_env,
-    _strip_make_global_options as strip_make_global_options,
-    _strip_npx_options as strip_npx_options,
-    _strip_runner_global_options as strip_runner_global_options,
-    _strip_runner_run_options as strip_runner_run_options,
     charge_event,
     command_event,
+)
+from .command_tokens import (
+    _package_runner_script as package_runner_script,
+)
+from .command_tokens import (
+    _strip_make_global_options as strip_make_global_options,
+)
+from .command_tokens import (
+    _strip_npx_options as strip_npx_options,
+)
+from .command_tokens import (
+    _strip_runner_global_options as strip_runner_global_options,
+)
+from .command_tokens import (
+    _strip_runner_run_options as strip_runner_run_options,
 )
 from .command_tokens import event_wired_target as resolve_wired_target
 from .write_attribution import _literal_path, _rt
@@ -248,7 +258,7 @@ _ScanGenerator = Generator[_ScanRequest, bool, bool]
 
 def _scan_verifier(segment: TokenView, *, depth: int) -> bool:
     """Evaluate suffix dependencies once without using Python's call stack."""
-    scan_position = _rt()._scan_position
+    scan_position = _scan_position
     results: dict[tuple[object, int, int, _ScanKind], bool] = {}
     stack: list[tuple[tuple[object, int, int, _ScanKind], _ScanGenerator, bool]] = []
 

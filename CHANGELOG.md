@@ -7,6 +7,328 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-11-29
+
+- Show the Codex instruction chain in doctor for an explicit working directory, including user and project files, overrides, configured fallback names, and cumulative UTF-8 byte counts.
+- Report the Codex project cap and Brigade per-file advisory budget with their sources. Label the result as an estimate based on a pinned Codex contract.
+- Expose the bounded instruction-staleness discovery and retired-name helpers for reuse.
+- Shorten HTTP test fixture teardown by polling for server shutdown every 10 ms.
+- Cloud tracking reads Codex Cloud, Cursor Cloud, and GitHub inventories in parallel with separate deadlines and reports whether paging completed.
+- Regular cloud sync records when each tracked task was last seen and flags tasks missing from six hours of consecutive complete inventories when complete GitHub branch and open-PR inventories show no live artifact and there is no observed merge.
+- Collect a finished Codex Cloud task from its registry entry with `brigade run cloud land`, even when the polling worker has exited and no issue number is available. Cloud status and sync print the command for tasks awaiting collection.
+- Preserve the chosen issue and close-on-merge setting when retrying a Codex Cloud landing, including after failures before PR preparation.
+- Record Codex Cloud launch intents before submission and recover ambiguous launches with `brigade run cloud sync`.
+- Add an opt-in Care job that renews active Codex Cloud leases and releases them when tasks finish.
+- Add node-token publication and show the latest local focused-gate claim from each node on the Fleet CI board.
+- Reuse unchanged Git index listings during handoff ingest while checking for index changes and filesystem aliases before writing or archiving.
+- Serialize cassette purge and publication across processes, including runs without a lifecycle journal.
+- Serialize cassette purge with publication and record the full sequence range affected by partial redaction.
+- Redact Windows home directories with spaces when a line ending, punctuation, or Markdown emphasis bounds the path.
+- Record a size-independent routine, raised, or critical risk band and its evidence in route briefs and receipts, without changing route gates.
+- Shard live Fleet inbox delivery cursors and limit each pruning pass to 256 cursor checks in one shard.
+- Migrate legacy Fleet inbox cursors under the flat-layout lock, preserve the active hub and credential's position, and keep the legacy copy until the shard is durable. Hooks report migration I/O failures and retry on a later invocation.
+- Add exact-task work dispatch so programmatic callers can launch one complete task ID without reconciling unrelated saved sessions.
+- Respect a zero batch size in exact-task dispatch and refuse a second launch when the task can still resume from a saved plan. Refresh task footprints after ordinary dispatch reconciles earlier sessions.
+- Set `"verify": true` on an explicit batch to run base-trusted checks on eligible candidate trees in a Linux sandbox and record the receipt with the attempt. Passing results label the tests as candidate-authored.
+- Explicit batches correlate worker dispatch budget facts and local Codex and Claude sessions with the task attempts they cover.
+- Journal redaction preserves budget event classifications and remaps task references when it redacts either a correlated budget fact or the associated task.
+- Restore plain matched qualification task text for new campaigns and preserve replay of campaigns that used the authorization preamble.
+- State the operator's authorization in each shared T3 qualification task while preserving the original task text for replay of earlier campaigns.
+- Allow a governed T3 qualification wake during batch launch when it follows that task's own delegate reply. The coordinator records only the waking task.
+- Let matched T3 qualification campaigns select low or medium worker effort and verify that both arms used the recorded setting.
+- Add a five-pair qualification harness for governed native T3 and explicit Brigade batches, with shared inputs, verified timing, and complete-pair reporting.
+- Rebuild matched reports from retained evidence and reject records that disagree with the run, readiness, worktrees, or turn measurements.
+- A task in an explicit batch may name one admitted roster capability instead of a seat. `brigade run batch` resolves it once at acceptance to the first eligible seat in roster order, persists the choice in `batch-request.json`, and reuses it on retry instead of resolving again (#2047).
+- A capability with no eligible seat is refused before launch as `capability-unavailable`. A retry whose recorded seat the roster no longer declares is refused as `capability-seat-missing` rather than silently moved (#2047).
+- Batch waves also cap same-seat members by that seat's remaining Hub capacity when the fleet is enrolled and the Hub answers; the launch-time lease stays the final admission check. Batch result JSON and `brigade runs tasks show` report each task's `selection` (#2047).
+- Batches whose tasks all name a seat keep their existing request fingerprint byte for byte (#2047).
+- `batch-request.json` is read no-follow and bounded at 512 KiB, and the persisted `capability_resolutions` are validated closed against the request and a stored `resolution_digest`. A tampered or edited marker refuses with `capability-marker-mismatch`; a recorded seat that no longer declares the capability, or no longer passes the per-task seat checks, refuses with `capability-seat-invalid`; an accepted journal seat that disagrees refuses with `capability-seat-conflict`. A valid retry never rewrites the marker (#2047).
+- `brigade run batch` executes an optional `synthesis` request after every task settles. It runs on the requested roster seat, never the orchestrator, and refuses the whole batch with `invalid-seat` when that seat fails the same admission a task seat gets (#2047).
+- Synthesis reserves exactly one dispatch unit from the run budget before the call and records it as its own dispatch fact. A spent ceiling leaves every task result intact and reports `refused-budget` without a call.
+- The call writes `batch-synthesis.json` (schema `brigade.batch_synthesis.v1`) with the seat, status, input task and result IDs, and output digest and byte count, plus the completed text in `final.txt`. The batch result JSON gains an additive `synthesis` member; the existing per-task `synthesis.json` summary is unchanged.
+- A retry never relaunches a task for synthesis. A settled batch with an owed call runs only that call; a reserved call without a sidecar is reported `indeterminate` and never called twice.
+- Synthesis waits until every accepted task is terminal. A fail-fast run that leaves tasks queued records `not-run` with reason `tasks-unfinished`, reserves no dispatch unit, and makes no call; a retry that settles those tasks still runs the one owed call.
+- `brigade run batch` accepts `--run-budget` so a batch declaration bounds both task and synthesis dispatch.
+- Added dependency edges and a read-only ready view for Fleet Hub work. Open direct or ancestral blockers refuse claims until the blockers reach a terminal status.
+- Enable automatic handoff filing on Windows with an owner-only signing key.
+- Show committed CI skill decisions, restore targets, and attest job links in the Center Outcomes view alongside the weekly ratchet report.
+- Deliberately regress the bundled `note` skill for the rollback soak in #2589. The scheduled restore PR will revert this regression.
+- Run the CI outcome ledger writer daily to promote approved skill text, roll back regressions, and request owner approval for qualifying new text. Open at most one new approval pull request per run and close obsolete automatic proposals when the ledger matches main.
+- Add `brigade outcome ledger` with a read-only dry run and summarize the tracked ledger in the work brief.
+- Preserve fingerprint rejection when an approval pull request is reopened. Disable auto-merge if it was enabled on an approval and skip rebuilding or dispatching CI for that approval in the same run.
+- Add an outcome ledger and a required `ledger-recompute` job inside `ci-gate`. Each in-scope first-parent commit on main needs its own trusted `outcome-attest` push run and a successful job on every attempt to count as helped. Missing runs count as hurt after a per-commit grace window. Missing jobs and unsuccessful conclusions also hurt. The merge queue can batch up to five entries, so an in-scope commit inside a batch without its own run counts as unverified. Manifest pin changes keep every earlier hurt verdict and record unresolved ones as hurt. Recompute rejects a ledger that lags any in-scope commit or whose current fingerprint differs from trusted main. The bundled `note` skill is the first manifest. The first ledger and scheduled writer follow separately.
+- Let `ci.yml` run on `workflow_dispatch`. A dispatched run takes full CI, and the lint allowlist base and the changelog guard use the merge base with main.
+- Regenerate and verify the template profile snapshot when the outcome ledger restores a skill bundle.
+- Flag retired model and tool names and oversized startup instructions in the weekly outcome ratchet, with cleanup requests in the review inbox.
+- Deliberately regress the bundled `note` skill to prove scheduled rollback for #2590. The scheduled restore PR will revert this regression.
+- Document how Codex Cloud workers reach the cloud-agent connector: HTTP network secrets that the environment proxy substitutes, a task started by hand from the Codex app, and the urllib User-Agent block. The capability table links the observed round trip.
+- Batch cold evidence file exports and checkpoint only files with durable completion markers, so interrupted crawls replay safely with accurate committed counts. Replays finish relation resolution even when every file is already cached.
+- Preserve queued files across timeouts, retry files with rejected records, count each cached file once per crawl, and support filenames with line breaks.
+- Fail evidence imports with a truncated final JSONL record so a files crawl can retry the affected file.
+- Retain verification feedback for nested Markdown claims with the parent list context needed to replay them.
+- Preview fresh anchoring proposals without applying, skip proposals disallowed by policy, and retry inconclusive automatic results. Read anchoring quota once per run and stop when the submit outcome is uncertain.
+- Fleet Hub status, claim, and session reads now provide bounded keyset pages with tamper-safe continuation cursors.
+- Materialize Fleet Hub latest run status and bound Python Hub reads to two seconds, failing closed when the budget expires.
+- Remove repeated Optional badges from board filters and keep policy defaults markers on the editable form.
+- Keep recovery gates inside `.brigade` for ordinary checkouts named `.run-locks`, while preserving external gates for reserved worktree leases.
+- Ignore status-section alarms delivered after the section finishes so daily status retains its result and restores the previous alarm handler and timer.
+- Mark failed work brief session and next-task JSON fields unavailable instead of reporting fallback values.
+- Exercise corrupt task-ledger handling through both deadline implementations.
+- Fix Windows paired Claude trials that stall while waiting for the MCP server's tool response.
+- Bound Windows Claude trial pipe reads to the cell deadline and stop descendants when the arm exits.
+- Use BrigadeStack in the guides and point current documentation links to the renamed GitHub repository.
+- Work verification batches Git reads for receipt identity, required-test planning, registered verifiers, and receipt export.
+- Bound both foreground code graph syncs during verification to 0.5 seconds each by default. Detached refreshes never hold up verification. Receipts record deferral or a stale after-state while refresh runs. SQLite backups and diff keep their 10-second defaults. If the host refuses to detach and no usable index exists, the initial foreground build uses that larger budget. The workspace timeout setting and `--code-graph-timeout` override the foreground sync, backup, and diff defaults.
+- Require planned test files for selective verify receipts in this repository and limit the planner and its Git commands to the environment settings they need.
+- Add opt-in coverage of planned test files to the local verify gate and closeout. Use `brigade work verify required --worktree` to plan against the current Git tree.
+- The Claude Stop gate requires a passing receipt for the command declared in `verify/required-check.json` or a completed manifest run. If the Git base is unresolved, Brigade checks the fetched default-branch tip, local `HEAD`, then the working tree. The gate stays audit-only when no copy exists. Invalid declarations, including command prefixes with backticks or control characters, block with the file path and parse error.
+- Stop checks a receipt against the current policy, and verify reruns commands when the policy identity changes. Stop suggests a POSIX shell command using `--argv-json` and explains why a recent ineligible run did not count. If policy lookup exhausts its time budget, Stop skips the check. Stop includes policy fallback and timeout details in blocking responses.
+- Work closeout checks the newest applicable verification receipt against the current repository policy. When the receipt does not count, closeout explains why and shows the required command if the declaration can be read.
+- Add `brigade work verify push-check` to report whether local verification receipts cover pushed branch tips.
+- Add a clone-local advisory pre-push verification gate with install, status, uninstall, and report commands. Warn mode logs pushed-tip verdicts across worktrees while preserving the content guard.
+- Show push-gate health and recent Claude hook timeout latches in doctor.
+- `brigade model trial paired-live` ends pipe reads at the cell deadline and uses pidfds to stop processes still carrying the cell's marker after the group and session drain. It fails the cell and reports their PIDs.
+- When teardown has to stop the stderr reader before the stream ends, the cell reports descendant-held pipes instead of passing.
+- The teardown drain of stderr is bounded, so a descendant that keeps writing cannot hold the cell open.
+- A detected pipe holder without a confirmed cell marker is left running. The cell reports `untracked_pipe_holder` with the PID, process start time, and command name, and keeps the work directory for inspection.
+- Add a read-only SHA-256 digest of committed code graph content and make graph diffs independent of insertion order. Refuse malformed or newer graph schema markers and send the index ignore notice to stderr.
+- Make CI verification name existing Git remotes and show an actionable command when the required `origin` remote is missing.
+- Select the first recognized GitHub remote for origin repair advice, and suggest adding a GitHub origin when no remote qualifies.
+- When origin exists but is not GitHub and no other remote is, the advice is `git remote set-url origin` instead of a `git remote add` that would fail.
+- Count changes to tracked files under `.brigade/work` as dirty during CI verification and closeout while continuing to ignore untracked Brigade work state.
+- A script prints a digest of workflow approval status for merged pull requests that changed protected CI files. Whoever audits approvals should run it once a week.
+- Document the fourth governed Orca qualification attempt, including the Codex startup failure and the remaining Brigade capacity hold.
+- Document live recovery of the governed Orca capacity hold and the recurring Codex startup failure in qualification attempt 5.
+- Record the completed governed Orca qualification for #2884: five matched pairs passed, with a matched repeat of pair 1.
+- Add an offline collector and a matched-batch plan for qualifying governed Orca against explicit Brigade batch execution.
+- Orca readiness checks the installed CLI registry and the seat's declared version. Compatible Orca releases can pass readiness without a Brigade update.
+- Use `brigade receipts export evidence`, `--from-evidence`, and
+  `--code-graph-timeout`. The legacy aliases have been removed. Doctor warns
+  when a workspace still uses the retired timeout key and points to
+  `code_graph_delta_timeout_seconds`.
+- Code Graph now uses the canonical database and unsafe-root environment
+  overrides. If you have an old repository index, run `brigade code sync` to
+  rebuild it in the current location. The rebuild leaves the old index intact.
+- Ship only canonical engine executables and clean up managed compatibility executables during setup and rollback.
+- Finish the canonical naming of engine help, diagnostics, crawl plans, and setup smoke checks. Preserve the existing evidence wire formats, incremental export paths, and legacy index exclusions.
+- Removed the legacy engine wiring guide redirect. Use the
+  [code graph and evidence wiring guide](docs/wiring-code-graph-evidence.md).
+- Keep existing Brigade Evidence archives readable and writable in their legacy directory after the 0.33 engine rename.
+- Report `argv_file_too_large` when the 16 MiB argv file hash limit causes verification to run again.
+- Settle an Orca failed start when a matching worker snapshot confirms release of every residual handle and worker exit, so acknowledgement can free the worker slot.
+- Accept ordered Orca transcript pages for result transfer and report payload clipping when the exact transcript ends with assistant text.
+- Authenticate the v0.32.1 engine manifest during offline setup so cached engine assets can be installed or repaired.
+- Fix detached code-graph refreshes under Windows Python launchers and record background worker exit reasons in later verification receipts.
+- Allow coordinators to close out multiple Orca tasks concurrently within one governed run.
+- Print the inbox and transcript commands when Brigade accepts an Orca worker, so one observation can record terminal and release evidence before acknowledgement.
+- Share destination directory descriptors during Obsidian vault projection so large note collections can fit under the process file descriptor limit.
+- `abort-t3` acknowledges only terminal, unheld T3 tasks that have a result row, ignores acknowledgement refusals, and never finalizes. It always prints the `t3 status` command plus one line asking the operator to close the run with `t3 finalize` once status shows no live or held tasks, to resolve any hold first, and noting that finalize records failed unless every task is terminal and acknowledged.
+- `brigade t3 release-claim` releases one uncorrelated governed claim after the operator confirms no `delegate_task` call and supplies a checked parent activity log, records an audited journal fact, and frees exactly that claim's native slot.
+- Release evidence must carry explicit offsets and a time of day, is read with second precision when it omits fractional seconds, and refuses repeated keys or non-finite numbers.
+- A malformed or mismatched native reply after a release refuses without recording a hold, `hold-resolve --abandon` refuses an already released claim, and `brigade t3 status` reports a `released` flag per task.
+- A valid late reply after a release holds the task and puts its native slot back; `hold-resolve --native-json` with that reply voids the release, clears the hold, and lets the run close normally, while `brigade t3 status` reports `voided`.
+- Reclaim paths take the capacity lock before the run lock and note whether the restored unit stayed inside the declared limits, release evidence must have a newest row no older than ten minutes and no more than one minute ahead of the release, the task state is re-read after the evidence check, and a retry finishes a void whose hold resolution did not commit.
+- Evaluate verified unknown-origin card drafts with the full-draft content scans and workspace card size limit. Create cards at free names and apply updates with a matching expected SHA256. Save rollback data and mark filed cards as agent-unreviewed with a filing date. Worker drafts and unknown-origin document actions go to the review inbox.
+- Local memory card reads return text marked `content_trust: untrusted`, and card resources carry the same marker in their contents metadata.
+- A card the content scan blocks or flags is withheld from local `get_card` and card resources, and a scan error withholds rather than returning the text.
+- Card listings and search results mark card-authored fields as untrusted, and blocked or flagged ones are omitted or shown as placeholders without that text.
+- Card listings apply the content scan to each item's location and mark returned items as untrusted.
+- Brigade Worklore sync now adds dependency edges atomically, skips edges to refused imports, and documents how to remove stale hub edges.
+- Fleet MCP ready results fence item titles and no longer require a messaging credential.
+- Bound POSIX model trial stderr reads to the cell deadline when a detached descendant keeps the pipe open.
+- Stderr capture now supports high file descriptors, reports polling failures as cell cleanup failures, and stops promptly during teardown while preserving its final redacted bytes.
+- Keep Claude Code session write records consistent when Bash completion events cannot be matched to their start.
+  Each session supports one hook version at a time, and a session started before an upgrade may need to verify once.
+- Report whether each batch task's worktree checkout was actually created in result JSON.
+- Describe hub benchmark and deployment conditions by host role and resource allotment.
+- Preserve concurrent fleet campaign holds and refresh them while watching for work.
+- Read campaign hold snapshots without creating or waiting for writer locks, while refusing unreadable state at startup and during watch.
+- Expose the Fleet Hub ready queue to agents over MCP and preserve local work dependency edges when syncing Brigade ledgers to the hub.
+- Campaign task cleanup now leaves tasks claimed by another consumer alone and clears stale claims when reopening tasks.
+- Clarify that claim expiry webhooks exclude leases that lapsed before the subscription was created.
+- Bound Claude hook command recognition time on long shell commands.
+- Check for a covering verification receipt when a timed-out Claude hook session stops, block an unverified strict task at most once, and record an unverified end only at a later Stop that still has no covering receipt.
+- Keep Claude work-loop doctor issue ordering reliable and report settings errors separately from session integrity refusals in agent output.
+- Keep pending skill proposal notices and inbox commands with the settings finding when a session integrity refusal is reported separately.
+- Count split agent findings by their source check so suppressed harness checks still contribute correctly to passed and suppressed totals.
+- Report instruction and skill issues separately from hook settings errors so a missing import cannot hide an unreadable settings diagnosis.
+- Codex Cloud connector docs explain the shared Hub identity and hourly send limit for cloud workers.
+- The generic cloud-agent runtime accepts `tool_grants` to limit which tools the listener exposes and allows.
+- Check Codex app-server account status and exact model availability during Brigade roster readiness without submitting a prompt.
+- Complete the command policy table for documented launcher forms and bound the cost of option parsing.
+- Apply the command policy to programs started by launchers in scanners, reviewers, verification, and fleet health checks.
+- Normalize executable names consistently in scanner, review, verification, and repository health command policies.
+- Keep task identifiers on held, skipped, and failed synthetic DAG scheduler results.
+- Show the current review and research routing in the Deck's approved models panel: free DeepSeek then HY4 Flash free on public repos, GPT 6 Luna on private repos, and Gemini 4 Hydrogen removed while it is paused.
+- Lead the Deck Machines panel with live agent sessions and their harness breakdown, and explain busy machines using reported load and placement inputs.
+- Collapse individual Deck Overview sections and keep those choices across reloads in the same browser.
+- The workflow approval digest cutoff test widens its date window so it keeps passing after the guard start date leaves the default seven-day range.
+- Make task disposal durable before deleting its branch so an interrupted branch delete can be retried safely.
+- Report the current task branch status on later disposal runs after a successful branch deletion.
+- Trimmed root `AGENTS.md`, embedded evidence-log engine instructions, and packaged `repo`/`workspace` template instructions to remove obsolete hand-holding and retired tool references.
+- Removed unreferenced historical phase plans, completed superpowers plans, and retired GrokBot pack docs while preserving active connector docs (`docs/grokbot-dot.md`, `docs/duet-connector.md`) and consolidated `docs/designs/` into `docs/design/`.
+- Add optional dispatch limits to the Dot connector.
+- Dot and Duet runtime settings can restrict tools by class or name. Tool
+  discovery and calls honor the configured grants.
+- Stop cloud status, sweeps, and other automatic tracker reads from probing Grok Bot on the Fleet Hub.
+- Skip FIFO-based tests when the current filesystem does not support named pipes.
+- Fleet Hub image builds verify the pinned source tree, so GitHub archive renames and recompression no longer break rebuilds. Compute custom `BRIGADE_SHA256` pins with `ops/fleet-hub/bin/source-tree-digest.py`.
+- The Rust hub front applies the usual route modes and guards to paths with
+  extra leading slashes and records their normalized route labels.
+- Scheduled ledger updates wait for the pushed pull request head, replace existing auto-merge requests with a fresh pinned enable, and retry when GitHub reports a head mismatch as the sole error. The workflow warns if GitHub reports an unexpected enabler.
+- Verification recognizes pytest summaries that include subtests, so passing runs no longer receive a false "no passing tests" verdict from the Push and Stop gates.
+- Legacy Poetry `[tool.poetry.dev-dependencies]` (before Poetry 1.2) also counts as pytest evidence.
+- `ops/fleet-hub/bin/source-tree-digest.py --ref` now gives the same pin on a Windows checkout with `core.autocrlf=true` as on Linux and as GitHub archives.
+- Windows ingest honors valid near-duplicate settings in `.brigade/memory-care.toml`.
+- Document how each supported agent can send, read, acknowledge, and reply to
+  Fleet Hub messages, and when it can check its inbox.
+- The fleet agent capability tables now show memory credentials, read and handoff paths, work visibility, and current cloud-agent limits.
+- Prevent fleet campaign members from being launched again when a launcher links a run before reporting an error.
+- Use durable started and failed attempt events when deciding whether a reclaimed campaign member has an unaccounted run.
+- Match distinct linked run IDs against complete item-scoped attempt-started history before reclaiming a member.
+- Read every link page after launcher errors and retain the original launch error when evidence reads fail.
+- A fresh campaign take whose item read fails before launch is handed back instead of held, because no previous holder can have linked a run.
+- Report local campaign repositories dropped because their identities cannot be resolved.
+- Show a campaign member's park kind in text and JSON output.
+- Preserve dropped repository diagnostics when campaign consume refuses an entirely unresolved selection.
+- Limit campaign park kinds to review, checks, merge, and blocked waits; render other next actions as a dash.
+- Cover live replacement-holder fencing and real dispatch child deadline cancellation in the fleet campaign tests.
+- Advance the dispatch deadline only after child startup and require one timeout with budget-exhausted failure evidence.
+- Assert the replacement holder belongs to node-b at generation 2 and stale capability reads return holder-mismatch.
+- Report unreadable or non-regular fleet configuration files as configuration errors during required claim admission.
+- The Fleet Hub container recipe now pins Brigade v0.32.1 (`088da09`), so a default image build installs the current stable CLI and hub.
+- Report unreadable message spools and reject unreadable principal retry state and node identities on Python 3.14. Stop workspace discovery at unreadable markers and preserve event delivery results.
+- Add an optional routing weight for standalone agent sessions in fleet placement. A zero weight preserves existing placement behavior. The total live session count is reported at any weight.
+- Surface a durable fleet status warning when poison events leave the local event spool stuck, and clear it after delivery resumes.
+- Keep fleet status usable with a relative BRIGADE_HOME and environment hub configuration, and send stuck-head warnings to stderr with manual intervention guidance.
+- Clear stale spool health markers under the spool lock when the queue is empty or missing, and ignore missing-spool markers during status reads.
+- The Linux fleet publisher's `load` now means CPU utilization sampled over about one second, with I/O wait counted as idle. I/O-bound hosts no longer appear CPU-saturated from load average alone. Placement also uses available memory pressure and considers swap pressure when memory pressure reaches 80%.
+- Brigade checks fleet token file ownership and permissions on POSIX and reports configured token files in doctor.
+- Document when each Fleet inbox can deliver mail or wake an agent, including webhook limits and the Codex hook trust step.
+- Report unreadable event spools when running `brigade fleet flush` on Python 3.14.
+- Return unknown Hub capacity when the enrolled policy version or digest differs from the readiness snapshot.
+- Keep Hub admission unknown without parsing a policy whose version or digest differs from the snapshot, including boolean versions.
+- Preserve the Hub policy change reason alongside an invalid local run lock observation.
+- Speed up active Fleet Hub status reads on the Python fallback by using the existing event indexes.
+- Make Hub startup reject current-version memory databases that are missing either proposal quota index.
+- Avoid opening a memory proposal when a restored Hub already holds the exact card text being pushed.
+- Confirm a matching restored Hub head is live before adopting it, and keep retired or unreadable heads as proposals without claiming write ownership.
+- Return the specific model roster metadata error from the Hub seat usage route instead of a generic server error.
+- Memory Hub pushes now withhold cards whose frontmatter uses an unrecognized visibility key spelling.
+- Limit unrecognized visibility detection to metadata key position, including unfenced leading metadata, while allowing ordinary title, description and tag mentions.
+- Roster readiness now rejects Hub seat usage with a missing or unexpected schema and caps reported Hub capacity at the configured worker maximum.
+- Keep a recorded CI failure visible at closeout when local changes exist, while noting that those changes are not covered.
+- Label batch prompt launch refusals as refusals and retain their reason in results.
+- The workflow token handles CI run lookup and dispatch, so the ledger App needs only Contents and Pull requests write access.
+- Let the scheduled ledger writer use a repository-scoped GitHub App token so its pull requests can trigger CI without manual workflow approval.
+- Scheduled ledger restore pull requests from the ledger writer App pass the workflow guard without a label when they change the outcome ledger and only the restore's derived files.
+- Keep lesson review hooks quiet and leave earlier observations inert while automatic admission is unavailable.
+- Clear leftover lesson prompt text when admission is off and preserve coalesced, rejected, and retry outcomes for cleanup failures.
+- Show approved models by lane in the hub Deck’s Live routing panel. Dispatch continues to use the current assignment shown above the list.
+- Report an unresolved verify manifest base, including attempted references and remediation, instead of claiming that local manifests are absent.
+- Record only the operating system and machine architecture as the platform in four measurement scripts, without the kernel release.
+- Add focused coverage that memory index merges remove deleted and superseded postings while preserving live cards.
+- Resume interrupted memory Hub cold rebuilds from each scope's saved backfill position while starting newly readable scopes from the beginning.
+- Clear refused scopes from saved backfill progress so restoring a read grant replays their dropped cards.
+- Format the per-scope watermark initialization to pass the repository formatting check.
+- A scope refused during a scan-metadata refresh also drops its backfill watermark, so a restored grant replays it from the start.
+- Bound all memory Hub pull state-lock waits to one shared deadline and serialize its refused-scope cache cleanup.
+- Charge only accumulated state-lock acquisition waits to the pull budget, so slow Hub reads can still complete.
+- Keep refused-grant replica discard independent of the pull wait budget and make search-refusal cache cleanup best effort.
+- A read-grant refusal during a pull discards the replica within the pull's remaining lock budget instead of starting a fresh 60 second wait.
+- Retry memory Hub searches without session fields when an older Hub rejects those fields.
+- Remember missing Hub search session support only after a successful compatibility retry.
+- Preserve the original Hub request refusal when the session compatibility retry budget is exhausted.
+- Add regression coverage for compensation byte quotas and lifecycle-wide memory care conflicts.
+- Retry memory compensation watches after retryable failures even when their inputs revert, and fingerprint changed poll inputs only once.
+- Cache stale compensation watch inputs after retrieval cursor advances so unchanged polls skip redundant scans while fresh evaluations remain discoverable.
+- Cover retrieval evaluation cursor advances in the stale watch regression and document cache clearing for retryable failures.
+- Document the memory Hub restore limitation for write-only credentials and the required read-capable push after a restore.
+- Reject native claim admission evidence with a denied result or malformed roster and policy digests.
+- Accept legacy native claim evidence with a null policy digest while retaining digest validation.
+- Omit absent policy digests when recording unenrolled Orca claims.
+- Agents that start a session in a linked git worktree no longer get the unwired-repo init hint, so short-lived worktrees no longer accumulate their own scheduled care timers.
+- Recover Orca 1.4.271 failed starts by matching residual terminal and worktree IDs in the native receipt. Show retained worktrees in status after acknowledgement frees the worker slot.
+- Governed Orca coordinators can launch different tasks concurrently. Claims
+  wait briefly for the workspace run lock while sibling tasks report their
+  start receipts.
+- Skip an instructions file for one pass after its configured pinned heading set shrinks, preserve pin baselines across tend runs without instruction rows, and report an oversized tend state instead of dropping the baseline.
+- Required-test planning uses a small process pool for large Python trees, reducing the time spent previewing plans and stamping verify receipts.
+- Move the beta update base to 0.33.0. `brigade update --channel beta` fails closed until the first 0.33.0 development wheel publishes.
+- Report a projection plan error when a directory walk receives an empty or relative parent path.
+- Check public documentation and benchmark files for host and network details.
+- Publish creates the GitHub release as a draft, uploads and verifies every asset, then publishes it. Reruns finish an existing draft.
+- Block-only install stops and prints line numbers when the gate command is mentioned anywhere outside the marked block, including in a comment. Install and status join hook lines only after an odd number of trailing backslashes and report the first physical line of each match.
+- The push gate rejects a receipt from an older or diverged plan base.
+- The push gate looks for an eligible receipt for the exact pushed tree. A later failure of the required check takes precedence, and unrelated runs leave an earlier eligible receipt valid.
+- Add opt-in enforcement to the Git push gate. Clones in enforce mode refuse branch updates with missing, rejected, or indeterminate verification receipts.
+- Treat newer timeouts of the required check as failures even when no tests were collected, and verify the installed hook before reporting enforcement as effective.
+- Treat an unconfirmed result for a planned required check as indeterminate in the Git push gate.
+- Ignore well-formed verification receipts that refused every command before execution when checking a pushed tree.
+- Reject a passing receipt from an older plan base after a merge of the default branch and print the verification command to run again.
+- Report direct, line-continued, and indirect push-gate calls outside the marked hook block during block-only installation and status.
+- Require the recorded argv to start with the literal policy prefix for a passing push receipt. Treat recognized wrappers, environment prefixes, and alternate executable spellings as ambiguous and give the plain command to rerun.
+- Bound planned-command parsing and report an inconclusive verdict when a possible required check fails or does not finish.
+- Add a block-only push gate install option with a diff preview and backup for customised hooks. Refuse duplicate gate invocations outside the marked block.
+- Require explicit pytest configuration or dependency evidence before suggesting pytest verification commands.
+- Recognize pytest in dependency groups, Poetry, PDM, and development requirements without executing dependency declarations.
+- Ignore undecodable Python project configuration while ranking verification candidates and match the pytest package name case-insensitively.
+- Preserve concurrent refused-scope updates by writing them under the bounded hub state lock.
+- Keep search refusal cache writes within the search budget under state lock contention, so remaining readable scopes can still answer.
+- Avoid state locks and hub directory creation when successful searches or pulls have no remembered refusal to clear.
+- Release a batch dispatch budget reservation when launch refusal writes no durable claim or request fact.
+- Retain batch dispatch budget units when bounded journal reads fail or report a torn tail or broken chain.
+- Retired the Grok Bot provider from new cloud tracker activity while preserving stored rows.
+- Accept argument arrays in `.brigade/reviews.toml` so Windows paths and arguments keep their spaces, apostrophes, and backslashes.
+- Stop the T3 readiness tests from failing on Windows when the envelope and the receipt clock describe one instant and differ only by a float rounding step.
+- Preserve each batch worker's read-only setting when building an invalid-final fallback prompt.
+- Pin the legacy batch request fingerprint against future isolation-field changes.
+- Record the 2026-11-17 S6a heartbeat rerun with per-run measurements for both disk setups.
+- Reuse model inventory listings across roster readiness seats only when their commands and effective environments match.
+- Let model listings for different environments and commands progress independently, with a fresh timeout budget after acquiring their cache lock.
+- Deduplicate concurrent model resolution for a shared listing, refresh inventory after seat invalidation, and retry unsuccessful listings on the next roster pass.
+- Redact seat environment reference values from failed model inventory diagnostics before caching them for roster doctor, preserving non-secret context.
+- Synced bundled registry skills (`bug-hunt`, `latent-premises`, `reduce`, `retry-safety`) with `escoffier-labs/skillet` `main` (`cdb4c9e`).
+- Show parent-reported timestamps and ages in T3 route-support readiness evidence.
+- A malformed T3 capabilities envelope no longer reports a parent time of 0 and an epoch-sized reported age in the route-support row.
+- Let task list, show, and wait inspect read-only run archives without locking or repairing a torn journal tail.
+- Task waits now refuse a stable torn journal tail after the existing read-error threshold, while changing or repaired tails reset that threshold.
+- Add pull delivery and inbox-backed acknowledgements for terminal batch task results.
+- Add opt-in native T3 and OpenClaw observers and alert action ticks to the fleet telemetry publisher. Keep child output out of timer logs.
+- Keep automatic update checks working with telemetry opt-outs, retry failed checks on the existing one-hour schedule, and document current request fields and retention.
+- A handoff draft a bot writes straight into the memory owner's own writer inbox with no origin stamp is now decided by the existing content policy and filed with an `origin: unstamped` marker instead of waiting for review forever.
+- `brigade handoff draft` now publishes the origin sidecar before the draft, so a signing failure leaves a draft that waits for review instead of one that files itself.
+- Keep memory read tests reliable when the local calendar date differs from UTC.
+- Fail closed when stored campaign authorization offers are malformed, while preserving selection of members with valid offers.
+- Return HTTP 400 when campaign self-assignment encounters malformed stored offer detail or invalid authorization bounds.
+- Reject a clean verify CI target subdirectory when the repository has changes outside that target.
+- Keep repeated subdirectory CI verification clean by excluding runtime evidence at both target and repository roots.
+- Explain changes outside the closeout target and handle inconsistent repository layouts without a traceback.
+- Require `brigade work verify ci` to use the `ci-gate` check from the GitHub Actions app.
+- Describe refused `ci-gate` checks using the verified GitHub Actions app identity only.
+- Remove unsupported workflow metadata handling from CI evidence and its check-run fixture.
+- Skip the final code-graph snapshot and diff in work verification when the engine confirms that graph content stayed the same.
+- Treat persistently unreadable Windows lock metadata as live outside lock release.
+- A dead-owner lock with persistently access-denied metadata reads as live and needs manual removal.
+- Convert lock metadata inspection errors consistently so reconciliation returns an invalid verdict instead of raising an operating system error.
+- Preserve release-time tolerance for delete-pending metadata while keeping lock and lane owner observations fail-closed.
+- Recognize this process's gated Windows lock release and completed directory removal during denied snapshots so cleanup does not wait on its own deleting metadata.
+- Use Windows process handles instead of console control events for update locks, tool runtimes, and verify cleanup liveness checks.
+- Windows published acceptance now sends the graph MCP initialize request as BOM-free UTF-8. Maintainers can recheck a published stable version from main without republishing it.
+- Keep a failed Windows lock release from restoring metadata after the lock changes owners.
+- On Windows, verification and agent runs use committed code graph snapshots. Syncs can finish after the caller's wait expires, and `brigade code doctor` reports overdue refreshes and possible stale locks.
+- The workflow approval label counts only when a repository admin or maintainer applied it.
+- Dot's fleet work list follows up to 20 Worklore pages before filtering and reports when the page budget truncates results.
+- Dot pack doctor reports when its node credential is missing or the local node identity does not match its configured Hub node.
+
+## [0.32.1] - 2026-11-25
+
+- Captured verification and doctor now explain how to repair an outdated managed evidence engine. If v0.30.0 engines with CLI 0.31.0 or 0.32.0 produce `miseledger indexing: import failed (receipts pending)`, run `brigade setup` after a package-manager upgrade on the stable channel with a stable or absent update pin. For beta and unreleased builds, use the repair route in `docs/update-channels.md#repair-managed-engines`.
+- Repair missing or mismatched managed engines when update coordinates already match, refuse stale beta engine pins that would break receipt indexing or downgrade verified engines, and report blocked downloads with the URL and HTTP status.
+- Release the Windows code graph sync lock when the writer exits or is terminated, and reclaim older lock files when their recorded process is gone.
+- Allow offline setup to authenticate an exact release manifest shipped in the installed CLI or a byte-for-byte copy when its component assets are cached.
+- Pause automatic receipt indexing in a worktree when its evidence engine omits acknowledgement. Keep receipts pending until the engine changes or a manual retry succeeds, and back off after consecutive import timeouts.
+
 ## [0.32.0] - 2026-11-22
 
 - Add a bundled skill and guide for governed Orca delegation through Brigade, including replay-safe starts and recovery for Orca 1.4.269.
@@ -3687,7 +4009,10 @@ Initial release.
 - OpenClaw adapter fragments and harness-aware doctor checks.
 - Experimental Hermes adapter fragments.
 
-[Unreleased]: https://github.com/escoffier-labs/brigade/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.32.1...v0.33.0
+[0.32.1]: https://github.com/escoffier-labs/brigadestack/compare/v0.32.0...v0.32.1
+[0.32.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/escoffier-labs/brigade/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/escoffier-labs/brigade/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/escoffier-labs/brigade/compare/v0.28.0...v0.29.0

@@ -44,7 +44,7 @@ for the `auto_apply` policy field, the switch and rollback.
 
 ## The default loop
 
-This is the setup the rest of this page assumes, and it is one command. `brigade init` with the Claude harness (the default) writes the project-scope Claude Code work-loop hooks to `.claude/settings.json`. The strict Stop gate checks receipts after code changes. Agents can run checks directly and use `brigade work verify run` to capture receipts from the first session. It also turns on extras and installs the care schedule, so scoring keeps running without anyone remembering to capture, rank or reconcile.
+This is the setup the rest of this page assumes, and it is one command. `brigade init` with the Claude harness (the default) writes the project-scope Claude Code work-loop hooks to `.claude/settings.json`, so verify routing and the Stop gate work from the first session. It also turns on extras and installs the care schedule, so scoring keeps running without anyone remembering to capture, rank or reconcile.
 
 ```bash
 brigade init --target . --depth repo --harnesses claude   # hooks, extras on, care schedule installed
@@ -52,18 +52,18 @@ brigade init --target . --depth repo --harnesses claude   # hooks, extras on, ca
 
 That is the same as running `brigade extras on` and `brigade care install --target .` after init. Pass `--no-care` to skip both, for example in CI where the pipeline is the trigger, and run the two commands later. The care step always leaves init at exit 0 and reports one status in `brigade init --json`: `installed`, `installed` with a `not_started` list (the timer files were written but no systemd user manager was reachable, as in a container, so the warning names the `systemctl --user` commands to run), `unsupported` (Windows, where care install does not write the scheduler in this release and nothing is scheduled), `skipped` (`--no-care`), or `failed` (a real install error, with the reason and the command to run later). `brigade operator quickstart` runs the same step. `brigade work hooks install --scope user` is optional: it adds the same hooks at user scope so every repository on the machine gets them. To schedule only the ratchet, use `brigade care install --target . --entry weekly-outcome-ratchet`. See [scheduled care](scheduled-care.md#weekly-outcome-ratchet) for what install writes and how to confirm it ran.
 
-With the hooks and the schedule on, this happens with no operator command:
+The hooks and care schedule connect verification, attribution, and the weekly report.
 
 1. **Run verify with automatic attribution.** In a hook-enabled Claude Code session, run `brigade work verify run --target . --command "<check>" --capture auto`. The receipt records the real exit code. `auto` writes one `session_observed` row for each skill the session read or invoked. When nothing resolves, it writes one `caller_typed` `brigade-work` row instead. Neither kind of row can promote a skill. See [Attribution sources](#attribution-sources).
 2. **A manifest subject change gets the manifest verify.** When a strict Claude Code session writes the exact `subject_path` of a tracked manifest, the Stop gate can hold closeout until a completed manifest receipt postdates the write. It suggests `brigade work verify run --manifest <manifest> --capture auto`. A match on `scope_globs` alone does not count. If the hook session wrote the subject itself and no other session did, that receipt can be a scoreable trial. See [Producer session for a manifest trial](#producer-session-for-a-manifest-trial).
-3. **The weekly ratchet runs.** The `weekly-outcome-ratchet` care entry fires Monday at 07:00 local time and runs two steps from its shipped runbook: `brigade outcome rank --target .`, then `brigade outcome reconcile --target . --report --proposals`. Both are dry runs. Reconcile evaluates every scored artifact (it reloads records, scorecards and status itself and reads nothing `rank` writes). A verified regression produces `regression_hold` on a candidate or `regression_rollback` on a promoted artifact, and bounded session-observed hurt vetoes an install or bump as `observed_regression_hold`. Reconcile writes the [ratchet report](#weekly-ratchet-report) and files a skills inbox proposal for a verified regression on a Brigade-bundled skill, at most one per skill text, so a later regression on unchanged text reports `existing` (see [Regression proposals](#regression-proposals)).
+3. **The weekly ratchet runs.** The `weekly-outcome-ratchet` care entry fires Monday at 07:00 local time and starts with two steps from its shipped runbook: `brigade outcome rank --target .`, then `brigade outcome reconcile --target . --report --proposals`. Both are dry runs. Reconcile evaluates every scored artifact (it reloads records, scorecards and status itself and reads nothing `rank` writes). A verified regression produces `regression_hold` on a candidate or `regression_rollback` on a promoted artifact, and bounded session-observed hurt vetoes an install or bump as `observed_regression_hold`. Reconcile writes the [ratchet report](#weekly-ratchet-report) and files a skills inbox proposal for a verified regression on a Brigade-bundled skill, at most one per skill text, so a later regression on unchanged text reports `existing` (see [Regression proposals](#regression-proposals)).
 4. **The report is shown.** `brigade work brief` prints an `outcome_ratchet:` line, the Center dashboard outcomes view shows a ratchet panel, and `brigade outcome ratchet --target .` prints the report. A report older than seven days is labeled stale on the dashboard.
 
 To check that the loop ran, run `brigade care status --target .` and look for a completed receipt on `weekly-outcome-ratchet`, then run `brigade outcome ratchet --target .` and read its `generated_at`.
 
 ```mermaid
 flowchart TD
-    A[Claude Code session with hooks] -->|agent runs verify| B["verify run --capture auto"]
+    A[Claude Code session with hooks] -->|verify routed| B["verify run --capture auto"]
     A -->|manifest subject changed| C["verify run --manifest --capture auto"]
     B --> D[Receipt and ledger rows]
     C --> D
@@ -188,6 +188,8 @@ Install the App on this repository only. Store the numeric App ID in the reposit
 
 Leave `LEDGER_APP_ID` unset to use the built-in token for publishing. That path requires **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings. The workflow token handles CI run lookup, including attest runs and jobs, and dispatches `ci.yml` on either path. Once the variable is set, a failure to mint the installation token fails the publish job.
 
+The repository ruleset **Ledger branches: writer App only** limits creating, updating and deleting `ledger/**` branches to the ledger writer App. To return to the built-in token, unset `LEDGER_APP_ID` and also remove that ruleset, or the publish job cannot push its branches.
+
 `brigade outcome ledger` shows the ledger on main, including its trials, approved versions and open approval pull requests. Use `brigade outcome ledger --plan` with current local main history and GitHub CLI access to preview the scheduled decision. Both commands are read-only. The work brief summarizes its committed ledger locally and links to the GitHub approval search when a fingerprint awaits its owner.
 
 ### Soak runbook
@@ -202,7 +204,7 @@ The soak needs two things inside seven days: one real attested promotion, and on
 
 ## Workflow
 
-The default loop uses receipts from explicit verify commands, `outcome rank`, and `outcome reconcile --report --proposals`. The other commands below are manual. Run them to score outside a hook-enabled session, to inspect a result, or to apply a decision.
+The default loop runs only the hook-routed verify commands, `outcome rank` and `outcome reconcile --report --proposals`. The other commands below are manual. Run them to score outside a hook-enabled session, to inspect a result, or to apply a decision.
 
 ```bash
 # scoreable evidence: a git-tracked manifest under verify/manifests/ authors subject_binding
@@ -314,7 +316,7 @@ so it is forgeable. It may only veto, never promote:
   `session_observed` helped rows, as the score does.
 - Scorecards are built from receipts only, with verifier-authored
   `subject_binding`. They never read `session_observed` rows, and promotion
-  stays verifier-only (see [skill scorecards](proposals/skill-scorecards.md)).
+  stays verifier-only (see skill scorecards (historical `proposals/skill-scorecards.md` in git history)).
 
 ## Producer session for a manifest trial
 
@@ -390,6 +392,53 @@ Three surfaces read it, all read-only:
 
 The report file lives under the target workspace, so the scored agent can write it. Its trial counts are reported values and are never recomputed at read time. `brigade outcome ratchet` and the Center panel label them as coming from the report file, and show `not recorded` when a key is absent. `outcome rank` reads receipts directly and is not subject to this limit.
 
+## Weekly instruction staleness
+
+After installed skill drift, the weekly runbook runs
+`brigade outcome instruction-staleness --target . --report`. The scan checks for
+retired names in always-loaded instruction files and Markdown under rules,
+installed skills and memory cards. It also flags each always-loaded file whose
+size exceeds the configured byte budget. Its `instruction_staleness` report block
+records the scan time, roster source, skipped-file count, total findings, proposal
+counts and up to 20 finding rows. The work brief and Center Outcomes dashboard
+read that block. Reconcile preserves it until the next scan.
+
+An optional `[instruction_staleness]` table in `.brigade/memory-care.toml` overrides
+the defaults below. Paths are relative to the target unless absolute or prefixed
+with `~/`. A root array replaces that category's defaults. An empty array skips
+that category, and missing roots are skipped.
+
+| Key | Default |
+| --- | --- |
+| `byte_budget` | `20000` bytes per always-loaded file, a review threshold aligned with Brigade's default instruction budget. |
+| `home_root` | The current user's home for the user-level instruction chain and skill directories. |
+| `workspace_roots` | The target and the default OpenClaw workspace under `home_root`. Each workspace includes inherited instruction files up to its repository or workspace boundary. |
+| `rules_roots` | `rules/` in each workspace root. |
+| `skill_roots` | The installed-skill directories in each workspace root and the supported user profiles' skill directories. |
+| `card_roots` | The top-level memory-care `card_roots` for each workspace root, which default to `memory/cards/`. |
+| `roster_file` | The authenticated fleet roster, with its validated cache fallback. An optional JSON file containing the roster's `retired_models` array supports offline workspaces. |
+
+When the roster is unavailable, the report says so and the tool-name and budget
+checks continue. The packaged [retired tools list](../src/brigade/templates/memory-care/retired-tools.json)
+holds the tool names. The scan matches model families and tool names
+case-insensitively at identifier boundaries. It reads up to 1 MiB of text per
+file. Files containing NUL bytes or invalid UTF-8 count as skipped. An always-loaded file
+with a known size still receives a budget finding if it is too large to scan.
+
+Each finding creates a cleanup request with a behavioral contract in
+`brigade skills inbox`. The dedupe key includes the root identifier, relative
+path, finding kind and retired name, so an inbox copied with its workspace
+reuses its requests. Use `brigade skills inbox show` to inspect the evidence and
+`brigade skills inbox accept <request-id>` to record it as `acknowledged`.
+The acknowledgment changes the inbox record only. For a follow-up skill
+revision, submit a candidate with `brigade skills inbox add <source>
+--cleanup-request <request-id>` and supply a behavioral contract in the package
+or with `--behavioral-contract-json`. The candidate stays pending for separate
+review, and acceptance verifies its link to the acknowledged evidence.
+Other instruction changes go through the owner's usual content review. The
+scheduled step writes the report and inbox records only. Run the scan without
+`--report` to inspect findings without filing proposals.
+
 ## Regression proposals
 
 `brigade outcome reconcile --proposals` turns a verified regression into a skills inbox review request (#2590, criterion 1). The weekly ratchet runbook passes it with `--report`.
@@ -462,7 +511,7 @@ Every `*.json` under `verify/manifests/` must resolve through `verify_manifest.r
 
 Write check commands as the argv the receipt will record. Do not prefix `PYTHONPATH=src`: receipts store env assignments separately, and a plan mismatch makes the trial `verifier_manifest_mismatch`.
 
-When the strict Claude Stop gate finds an attributed write to a tracked manifest's exact `subject_path` without a qualifying manifest receipt, it suggests this command.
+When the working tree changes a tracked manifest's exact `subject_path`, the Claude Code hook adds the manifest verify to its verify deny and to the Stop gate:
 
 ```text
 brigade work verify run --target <target> --manifest "<manifest source path>" --capture auto

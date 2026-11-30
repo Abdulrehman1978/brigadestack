@@ -6,7 +6,7 @@ import argparse
 from time import monotonic, sleep
 from typing import Any
 
-from . import fleet_client, fleet_client_messages as messages, mcp_server
+from . import fleet_client, fleet_client_messages as messages, mcp_server, worklore_client
 from .fleet_hub_messages import MAX_SQLITE_INTEGER, MAX_WAIT_MS, MessageError
 from .fleet_ask_user import AskUser, AskUserError
 from .untrusted import scan_untrusted, wrap_untrusted
@@ -137,13 +137,19 @@ def tool_specs() -> list[dict[str, Any]]:
             },
             [],
         ),
+        (
+            "fleet_work_ready",
+            "List a bounded set of claimable hub work items (read-only).",
+            {"limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
+            [],
+        ),
     ]
     return [
         {
             "name": name,
             "description": description,
             "annotations": {
-                "readOnlyHint": name in {"fleet_who", "fleet_inbox", "fleet_sent", "fleet_claims"},
+                "readOnlyHint": name in {"fleet_who", "fleet_inbox", "fleet_sent", "fleet_claims", "fleet_work_ready"},
                 # Sending adds a record. Ack changes existing unread state.
                 "destructiveHint": name == "fleet_ack",
             },
@@ -238,7 +244,19 @@ def _frame(value: Any) -> Any:
 # assigns pass through unchanged; every other string is fenced, whatever it
 # looks like, so a node cannot place instructions outside the fence.
 _STRUCTURAL_FIELDS = frozenset(
-    {"node_id", "principal_id", "owner_node", "state", "expired", "truncated", "total", "oversized"}
+    {
+        "node_id",
+        "principal_id",
+        "owner_node",
+        "work_id",
+        "status",
+        "priority",
+        "state",
+        "expired",
+        "truncated",
+        "total",
+        "oversized",
+    }
 )
 
 
@@ -447,6 +465,8 @@ class FleetMcp:
         reply_to: int | None,
         cancel: mcp_server.RequestCancellation | None = None,
     ) -> dict[str, Any]:
+        if name == "fleet_work_ready":
+            return _frame_directory(worklore_client.ready_queue(limit=args.get("limit")))
         # One captured credential for the whole tool call, as the message layer requires.
         authority = self._authority()
         if name == "fleet_ask_user":

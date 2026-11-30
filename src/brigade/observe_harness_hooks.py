@@ -6,8 +6,9 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import agent_identity, observed_checks, work_mode
-from .claude_hooks import runtime, observed_verifiers
-from .claude_hooks.command_tokens import EVENT_BUDGET, command_event, event_wired_target as resolve_wired_target
+from .claude_hooks import observed_verifiers, runtime
+from .claude_hooks.command_tokens import EVENT_BUDGET, Recognition, command_event
+from .claude_hooks.command_tokens import event_wired_target as resolve_wired_target
 
 CODEX_HOOK_CONTEXT = "codex-observe"
 CODEX_HOOK_COMMAND = "brigade work presence-hook --harness codex --stdin --context codex-observe"
@@ -70,10 +71,10 @@ def _capture(harness: str, payload: dict[str, Any], target: Path | None, pin: Pa
             return
         tool_input = payload.get("tool_input")
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
-        verdict = runtime._recognize(command)
+        verdict = observed_verifiers._recognize(command)
         budget = EVENT_BUDGET.get()
-        unclassified = verdict is runtime.Recognition.UNDECIDED or (budget is not None and budget.unreadable)
-        if not isinstance(command, str) or (verdict is runtime.Recognition.NO and not unclassified):
+        unclassified = verdict is Recognition.UNDECIDED or (budget is not None and budget.unreadable)
+        if not isinstance(command, str) or (verdict is Recognition.NO and not unclassified):
             return
         identity = codex_identity(payload)
         modes = (
@@ -83,7 +84,7 @@ def _capture(harness: str, payload: dict[str, Any], target: Path | None, pin: Pa
         )
         for governed, mode in modes:
             observed_checks.check_capture_deadline()
-            if (mode != "observe" and not unclassified) or not _allowed(governed, harness, pin):
+            if mode != "observe" or not _allowed(governed, harness, pin):
                 continue
             observed_checks.append_check(
                 governed,

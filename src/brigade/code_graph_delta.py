@@ -5,21 +5,29 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import code_graph_background, code_references, component_bins, engine_paths
+from . import code_graph_background, code_references, component_bins, engine_paths, proc
 
 SNAPSHOT_NAME = "code-graph-before.db"
 SNAPSHOT_AFTER_NAME = "code-graph-after.db"
 SIDECAR_NAME = "graph-delta.json"
 CHANGED_SYMBOL_LIMIT = 20
 CODE_REFERENCE_NODE_LIMIT = 20
+_DIGEST_TIMEOUT_SECONDS = 0.75
+# engines/code-graph/src/query/digest.rs::FORMAT_VERSION
+_DIGEST_FORMAT_VERSION = 2
+# engines/code-graph/src/store/schema.rs::SCHEMA_VERSION
+_DIGEST_SCHEMA_VERSION = 9
 LINE_KEYS = {
     "line",
     "line_number",
@@ -31,6 +39,13 @@ LINE_KEYS = {
     "span",
     "range",
 }
+
+
+@dataclass(frozen=True)
+class _BaselineDigest:
+    digest: dict[str, Any]
+    snapshot_signature: tuple[int, ...]
+    remaining_seconds: float
 
 
 def _request_background_refresh(target: Path, db: Path, binary: str, details: dict[str, Any]) -> dict[str, Any] | None:
@@ -48,23 +63,30 @@ def capture_before(
     timeout: float = 10.0,
     snapshot_timeout: float | None = None,
     defer_sync: bool = False,
+    digest_shortcut: bool = False,
 ) -> dict[str, Any]:
     """Sync and snapshot the index, retaining a stale baseline when possible."""
+    details: dict[str, Any] = {}
     try:
         target = target.expanduser().resolve()
         run_dir = run_dir.expanduser().resolve()
         binary = _graphtrail_bin()
+        policy = code_graph_background.windows_foreground_sync(binary)
+        if policy is not None:
+            details["windows_foreground_sync"] = policy
         if binary is None:
-            return _status("unavailable", "code graph delta unavailable: graphtrail binary not found")
+            return _status("unavailable", "code graph delta unavailable: graphtrail binary not found", **details)
         db_path = engine_paths.code_graph_db(target).path
         backup_budget = timeout if snapshot_timeout is None else snapshot_timeout
-        details: dict[str, Any] = {
-            "binary": binary,
-            "db_path": str(db_path),
-            "graphtrail_timeout_seconds": backup_budget,
-            "snapshots": {},
-        }
-        defer_windows = not code_graph_background.may_run_killable_foreground_sync()
+        details.update(
+            {
+                "binary": binary,
+                "db_path": str(db_path),
+                "graphtrail_timeout_seconds": backup_budget,
+                "snapshots": {},
+            }
+        )
+        defer_windows = policy not in (None, "enabled")
         sync_budget = timeout
         if defer_windows:
             refresh = code_graph_background.status_or_start(target, db_path, binary, initial_wait=backup_budget)
@@ -108,14 +130,15 @@ def capture_before(
         busy = bool(refresh and refresh["status"] == "busy")
         if not busy and not defer_windows:
             stage = "initial-index" if "foreground_fallback" in details or not db_path.is_file() else "incremental-sync"
-            sync = _run_graphtrail(binary, db_path, "sync", timeout=sync_budget, stage=stage, cwd=target)
+            sync = _run_graphtrail(
+                binary, db_path, "sync", timeout=sync_budget, stage=stage, cwd=target, killable_sync=True
+            )
+            details["sync"] = sync
             if sync["returncode"] != 0 and not sync.get("timed_out"):
                 refresh = code_graph_background.status_or_start(target, db_path) if defer_sync else None
                 busy = bool(refresh and refresh["status"] == "busy")
                 if not busy:
-                    return _status(
-                        "sync_failed", f"code graph sync failed ({sync['returncode']})", sync=sync, **details
-                    )
+                    return _status("sync_failed", f"code graph sync failed ({sync['returncode']})", **details)
         if busy:
             details["background_refresh"] = refresh
             ready = ready or code_graph_background.index_ready(db_path)
@@ -131,15 +154,35 @@ def capture_before(
         snapshot_path = run_dir / SNAPSHOT_NAME
         try:
             digest = _timed_snapshot(db_path, snapshot_path, backup_budget, details["snapshots"], "before")
-        except TimeoutError:
+        except (TimeoutError, sqlite3.Error) as exc:
             if sync and sync.get("timed_out"):
                 if defer_sync and (refresh := _request_background_refresh(target, db_path, binary, details)):
                     details["background_refresh"] = refresh
-                return _status("sync_timed_out", f"code graph sync timed out after {sync_budget:g}s", **details)
+                return _status(
+                    "sync_timed_out",
+                    f"code graph sync timed out after {sync_budget:g}s",
+                    stale_graph_used=True,
+                    **details,
+                )
+            if not isinstance(exc, TimeoutError):
+                raise
             return _status("capture_failed", "code graph baseline snapshot timed out", **details)
         if defer_sync and sync and sync.get("timed_out"):
             if refresh := _request_background_refresh(target, db_path, binary, details):
                 details["background_refresh"] = refresh
+        if digest_shortcut and not stale:
+            remaining = backup_budget - details["snapshots"]["before"]["duration_seconds"]
+            if remaining > 0 and (signature := _snapshot_signature(snapshot_path)) is not None:
+                # Digest the exact backup that a fallback diff would use.
+                probe: dict[str, Any] = {}
+                details["digest_probe"] = {"before": probe}
+                before_digest = _read_graph_digest(binary, snapshot_path, target, probe, timeout=remaining)
+                if before_digest is not None:
+                    details["_before_digest"] = _BaselineDigest(
+                        before_digest,
+                        signature,
+                        min(remaining, 2 * _DIGEST_TIMEOUT_SECONDS) - probe["duration_seconds"],
+                    )
         return {
             **details,
             "ok": True,
@@ -150,7 +193,63 @@ def capture_before(
             "stale_graph_used": stale,
         }
     except Exception as exc:
-        return _status("capture_failed", f"code graph delta unavailable: {type(exc).__name__}: {exc}")
+        return _status("capture_failed", f"code graph delta unavailable: {type(exc).__name__}: {exc}", **details)
+
+
+def _snapshot_signature(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _read_graph_digest(
+    binary: str, db: Path, target: Path, probe: dict[str, Any], *, timeout: float
+) -> dict[str, Any] | None:
+    started = time.monotonic()
+    probe["status"] = "error"
+    try:
+        result = _run_graphtrail(
+            binary, db, "digest", timeout=min(timeout, _DIGEST_TIMEOUT_SECONDS), json_output=True, cwd=target
+        )
+        if result.get("timed_out"):
+            probe["status"] = "timeout"
+            return None
+        if result["returncode"] != 0:
+            if "unrecognized subcommand 'digest'" in result["stderr"]:
+                probe["status"] = "unsupported"
+            return None
+        probe["status"] = "malformed"
+        # Retain object pairs so duplicate fields cannot be silently overwritten.
+        fields = json.loads(result["stdout"], object_pairs_hook=tuple)
+        if not isinstance(fields, tuple) or len(fields) != 3:
+            return None
+        digest = dict(fields)
+        format_version = digest.get("format_version")
+        schema_version = digest.get("schema_version")
+        sha256 = digest.get("sha256")
+        if type(format_version) is int:
+            probe["format_version"] = format_version
+        if type(schema_version) is int:
+            probe["schema_version"] = schema_version
+        if type(format_version) is not int or type(schema_version) is not int:
+            return None
+        if not isinstance(sha256, str) or re.fullmatch(r"[0-9a-fA-F]{64}", sha256) is None:
+            return None
+        if format_version != _DIGEST_FORMAT_VERSION:
+            probe["status"] = "format_version_unexpected"
+            return None
+        if schema_version != _DIGEST_SCHEMA_VERSION:
+            probe["status"] = "schema_version_unexpected"
+            return None
+        probe["status"] = "ok"
+        return digest
+    except Exception:
+        # This is an optional probe. The existing snapshot and diff report failures.
+        return None
+    finally:
+        probe["duration_seconds"] = time.monotonic() - started
 
 
 def _timed_snapshot(db: Path, path: Path, timeout: float, timings: dict[str, Any], stage: str) -> str:
@@ -194,8 +293,9 @@ def capture_after_and_diff(
         run_dir = run_dir.expanduser().resolve()
         before = before if isinstance(before, dict) else {}
         if before.get("status") == "unavailable":
-            return _compact(_status("unavailable", str(before.get("summary") or "code graph delta unavailable")))
-        defer_windows = not code_graph_background.may_run_killable_foreground_sync()
+            return _compact(before)
+        binary = str(before.get("binary") or "")
+        defer_windows = before.get("windows_foreground_sync") not in (None, "enabled")
         if defer_windows and (db_path_value := before.get("db_path")):
             _observe_windows_refresh(target, Path(db_path_value), before)
         if before.get("ok") is not True:
@@ -218,7 +318,6 @@ def capture_after_and_diff(
             )
             return _write_and_compact(run_dir, payload)
 
-        binary = str(before.get("binary") or "")
         db_path = Path(str(before.get("db_path") or engine_paths.code_graph_db(target).path))
         snapshot_path = Path(str(before.get("before_snapshot_path") or run_dir / SNAPSHOT_NAME))
         # A live refresh owns the write path. Read the last committed index instead.
@@ -231,7 +330,9 @@ def capture_after_and_diff(
         sync = None
         if not stale_after:
             sync_budget = timeout if sync_timeout is None else sync_timeout
-            sync = _run_graphtrail(binary, db_path, "sync", timeout=sync_budget, stage="incremental-sync", cwd=target)
+            sync = _run_graphtrail(
+                binary, db_path, "sync", timeout=sync_budget, stage="incremental-sync", cwd=target, killable_sync=True
+            )
             if sync.get("timed_out") and sync_timeout is not None:
                 stale_after = True
                 refresh = _request_background_refresh(target, db_path, binary, before)
@@ -278,15 +379,54 @@ def capture_after_and_diff(
             )
             return _write_and_compact(run_dir, payload, snapshot_path=snapshot_path)
 
+        baseline = before.get("_before_digest")
+        if (
+            isinstance(baseline, _BaselineDigest)
+            and not stale_after
+            and sync is not None
+            and sync["returncode"] == 0
+            and not sync.get("timed_out")
+        ):
+            probes = before["digest_probe"]
+            if not baseline.remaining_seconds > 0:
+                probes["after"] = {"status": "skipped_budget"}
+            elif _snapshot_signature(snapshot_path) != baseline.snapshot_signature:
+                probes["after"] = {"status": "skipped_baseline_changed"}
+            else:
+                # Both probes use spare baseline capture time. The fallback keeps its original timeouts.
+                probe: dict[str, Any] = {}
+                probes["after"] = probe
+                after_digest = _read_graph_digest(binary, db_path, target, probe, timeout=baseline.remaining_seconds)
+                if (
+                    after_digest is not None
+                    and after_digest == baseline.digest
+                    and _snapshot_signature(snapshot_path) == baseline.snapshot_signature
+                ):
+                    payload = _success_payload(
+                        target, db_path, snapshot_path, before, sync, timeout, {}, digest=after_digest
+                    )
+                    return _write_and_compact(run_dir, payload, snapshot_path=snapshot_path)
+
         after_snapshot_path = run_dir / SNAPSHOT_AFTER_NAME
         try:
             after_snapshot_sha256 = _timed_snapshot(
                 db_path, after_snapshot_path, timeout, before.setdefault("snapshots", {}), "after"
             )
-        except TimeoutError:
-            payload = _failure_payload(
-                target, before, "capture_failed", summary="code graph final snapshot timed out", after_sync=sync
-            )
+        except (TimeoutError, sqlite3.Error) as exc:
+            if (sync or {}).get("timed_out") or (before.get("sync") or {}).get("timed_out"):
+                payload = _failure_payload(
+                    target,
+                    before,
+                    "sync_timed_out",
+                    summary="code graph snapshot unavailable after sync timed out",
+                    after_sync=sync,
+                )
+            elif isinstance(exc, TimeoutError):
+                payload = _failure_payload(
+                    target, before, "capture_failed", summary="code graph final snapshot timed out", after_sync=sync
+                )
+            else:
+                raise
             return _write_and_compact(run_dir, payload, snapshot_path=snapshot_path)
         diff = _run_graphtrail(
             binary,
@@ -352,41 +492,27 @@ def capture_after_and_diff(
                 run_dir, payload, snapshot_path=snapshot_path, after_snapshot_path=after_snapshot_path
             )
 
-        changed_symbols = _changed_symbols(diff_payload)
-        # graphtrail names its counts block "summary" (locked by the diff golden fixture).
-        counts_value = diff_payload.get("summary")
-        raw_counts: dict[str, Any] = counts_value if isinstance(counts_value, dict) else {}
-        edge_churn = _edge_churn(diff_payload)
-        payload = {
-            "ok": True,
-            "status": "ok",
-            "target": str(target),
-            "graphtrail_timeout_seconds": timeout,
-            "summary": _summary("ok", raw_counts, edge_churn, len(changed_symbols))
-            + (" (stale after-state)" if stale_after else ""),
-            "raw_counts": raw_counts,
-            "changed_symbols": changed_symbols,
-            "changed_symbol_count": len(changed_symbols),
-            "changed_symbols_truncated": _symbol_count(diff_payload) > CHANGED_SYMBOL_LIMIT,
-            **_code_reference_node_metadata(diff_payload),
-            "edge_churn": edge_churn,
-            "line_insensitive_edge_churn": edge_churn,
-            "before_snapshot_path": str(snapshot_path),
-            "db_path": str(db_path),
-            "commands": {"before_sync": before.get("sync"), "after_sync": sync, "diff": diff},
-            "attestations": {
-                "before_snapshot_sha256": before.get("before_snapshot_sha256"),
-                "after_snapshot_sha256": after_snapshot_sha256,
-                "diff_stdout_sha256": _sha256_text(diff["stdout"]),
-            },
-            "stale_graph_used": before.get("stale_graph_used") is True,
-            **_capture_metadata(before),
-        }
+        payload = _success_payload(
+            target,
+            db_path,
+            snapshot_path,
+            before,
+            sync,
+            timeout,
+            diff_payload,
+            diff=diff,
+            after_snapshot_sha256=after_snapshot_sha256,
+            stale_after=stale_after,
+        )
         return _write_and_compact(
             run_dir, payload, snapshot_path=snapshot_path, after_snapshot_path=after_snapshot_path
         )
     except Exception as exc:
         payload = _status("capture_failed", f"code graph delta unavailable: {type(exc).__name__}: {exc}")
+        if isinstance(before, dict):
+            for key in ("digest_probe", "windows_foreground_sync"):
+                if key in before:
+                    payload[key] = before[key]
         try:
             return _write_and_compact(run_dir, payload)
         except Exception:
@@ -416,6 +542,7 @@ def _run_graphtrail(
     json_output: bool = False,
     stage: str | None = None,
     cwd: Path | None = None,
+    killable_sync: bool = False,
 ) -> dict[str, Any]:
     """Run one engine command. ``cwd`` is the repository it indexes.
 
@@ -432,8 +559,13 @@ def _run_graphtrail(
         argv.append("--json")
     started = time.monotonic()
     engine_cwd = cwd or engine_paths.code_graph_repo_root(db_path)
-    if command == "sync" and not code_graph_background.may_run_killable_foreground_sync():
-        result = code_graph_background.run_windows_sync(argv, timeout=timeout, cwd=engine_cwd)
+    runner = None
+    if command == "sync" and not (killable_sync or code_graph_background.may_run_killable_foreground_sync()):
+        runner = code_graph_background.run_windows_sync
+    elif sys.platform == "win32" and command in ("sync", "digest"):
+        runner = proc.run
+    if runner is not None:
+        result = runner(argv, timeout=timeout, cwd=engine_cwd)
         return _command_result(
             argv=argv,
             returncode=result.code,
@@ -444,6 +576,7 @@ def _run_graphtrail(
             timeout=timeout,
             stage=stage,
         )
+    windows_diff = sys.platform == "win32" and command == "diff"
     try:
         completed = subprocess.run(
             argv,
@@ -454,6 +587,8 @@ def _run_graphtrail(
             stdin=subprocess.DEVNULL,
             text=True,
             timeout=timeout,
+            encoding="utf-8" if windows_diff else None,
+            errors="replace" if windows_diff else None,
         )
         return _command_result(
             argv=argv,
@@ -546,6 +681,69 @@ def _backup_sqlite(source: Path, destination: Path, *, timeout: float | None = N
         raise
 
 
+def _success_payload(
+    target: Path,
+    db_path: Path,
+    snapshot_path: Path,
+    before: dict[str, Any],
+    after_sync: dict[str, Any] | None,
+    timeout: float,
+    diff_payload: dict[str, Any],
+    *,
+    diff: dict[str, Any] | None = None,
+    after_snapshot_sha256: str | None = None,
+    stale_after: bool = False,
+    digest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    changed_symbols = _changed_symbols(diff_payload)
+    # graphtrail names its counts block "summary" (locked by the diff golden fixture).
+    counts_value = diff_payload.get("summary")
+    raw_counts = counts_value if isinstance(counts_value, dict) else {}
+    digest_metadata = {}
+    if digest is not None:
+        raw_counts = dict.fromkeys(
+            (
+                "added_nodes",
+                "removed_nodes",
+                "changed_nodes",
+                "added_edges",
+                "removed_edges",
+                "added_edges_line_insensitive",
+                "removed_edges_line_insensitive",
+            ),
+            0,
+        )
+        digest_metadata = {"delta_source": "digest_equal", "digest": digest}
+    edge_churn = _edge_churn(diff_payload)
+    return {
+        "ok": True,
+        "status": "ok",
+        "target": str(target),
+        "graphtrail_timeout_seconds": timeout,
+        "summary": _summary("ok", raw_counts, edge_churn, len(changed_symbols))
+        + (" (stale after-state)" if stale_after else ""),
+        "raw_counts": raw_counts,
+        "changed_symbols": changed_symbols,
+        "changed_symbol_count": len(changed_symbols),
+        "changed_symbols_truncated": _symbol_count(diff_payload) > CHANGED_SYMBOL_LIMIT,
+        **_code_reference_node_metadata(diff_payload),
+        "edge_churn": edge_churn,
+        "line_insensitive_edge_churn": edge_churn,
+        "before_snapshot_path": str(snapshot_path),
+        "db_path": str(db_path),
+        "commands": {"before_sync": before.get("sync"), "after_sync": after_sync, "diff": diff},
+        # Footprints use the after file hash, or the before file hash on a digest match.
+        "attestations": {
+            "before_snapshot_sha256": before.get("before_snapshot_sha256"),
+            "after_snapshot_sha256": after_snapshot_sha256,
+            "diff_stdout_sha256": _sha256_text(diff["stdout"]) if diff is not None else None,
+        },
+        "stale_graph_used": before.get("stale_graph_used") is True,
+        **_capture_metadata(before),
+        **digest_metadata,
+    }
+
+
 def _failure_payload(
     target: Path,
     before: dict[str, Any],
@@ -612,8 +810,12 @@ def _capture_metadata(payload: dict[str, Any]) -> dict[str, Any]:
             "background_refresh",
             "background_refresh_last_exit",
             "graph_sync_reason",
+            "windows_foreground_sync",
             "foreground_fallback",
             "stale_after",
+            "delta_source",
+            "digest",
+            "digest_probe",
         )
         if payload.get(key) is not None
     }

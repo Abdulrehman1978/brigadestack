@@ -166,7 +166,7 @@ def test_codex_write_marker(target, monkeypatch, capsys, mode):
 
 
 def test_codex_install_preserves_and_refuses(tmp_path):
-    from brigade.codex_observe_hooks import install_codex_observe_hooks, codex_observe_hooks_installed
+    from brigade.codex_observe_hooks import codex_observe_hooks_installed, install_codex_observe_hooks
 
     directory = tmp_path / ".codex"
     directory.mkdir()
@@ -275,6 +275,7 @@ def test_mode_installs_only_for_codex(tmp_path, monkeypatch, capsys, harness, mo
 @pytest.mark.parametrize("tool", ["Bash", "apply_patch"])
 def test_installed_command_pins_target(target, tmp_path, monkeypatch, capsys, tool):
     import shlex
+
     from brigade import cli
     from brigade.claude_hooks.package import COMMAND_PREFIX
     from brigade.codex_observe_hooks import observe_session_path
@@ -447,9 +448,19 @@ def test_lesson_contention_preserves_existing_capture(target, monkeypatch, tool)
 @pytest.mark.parametrize("mode", ["strict", "observe", "off"])
 @pytest.mark.parametrize("command", ["echo " + "x" * 70_000, "echo a\x00b"], ids=["long", "unreadable"])
 def test_unclassified_capture_has_an_explicit_marker(target, monkeypatch, capsys, mode, command):
+    from brigade import lesson_activity
+
+    monkeypatch.setattr(observed_checks, "_capture_clock", lambda: 0.0)
     _set_mode(target, mode, capsys)
+    lessons = []
+    monkeypatch.setattr(lesson_activity, "on_event", lambda _target, event, _payload: lessons.append(event))
     assert run(monkeypatch, "codex", payload(target, "codex", tool_input={"command": command})) == 0
-    (record,) = observed_checks.read_checks(target)[0]
+    assert lessons == ["PostToolUse"]
+    records = observed_checks.read_checks(target)[0]
+    if mode != "observe":
+        assert records == []
+        return
+    (record,) = records
     assert record.tool == "unclassified"
     assert observed_checks.check_kind(record.tool) == "unclassified"
     assert record.status == "unknown"

@@ -96,7 +96,8 @@ brigade fleet campaign show KEY [--json]
 list is capped at 50 campaigns (default 20). `show`
 prints the summary, then one row per repository: bucket, status, attempts, owner node,
 latest Brigade task (`task`), latest Fleet execution (`run`), latest GitHub PR and
-whether it drifted. In JSON, `brigade` retains the Brigade task link and `fleet_run`
+park kind (`park`, or `-` when the member is not parked), and whether it drifted. In
+JSON, `park_kind` carries the same park kind, `brigade` retains the Brigade task link and `fleet_run`
 projects the latest `fleet-run` link recorded by `link_execution`. Text output strips
 terminal control characters. The Hub routes are `POST /work/campaigns` (operator only,
 201 when created, 200 otherwise), `GET /work/campaigns` and
@@ -219,6 +220,24 @@ bearer. The Hub admin bearer cannot take ownership, and the body accepts no node
 Read the current generation and ownership revision with `get_ownership` first.
 The ownership revision is independent of the work-item version.
 
+The Hub's `brigade fleet work ready` and MCP `fleet_work_ready` list claimable
+candidates. `brigade fleet work burn` and `brigade fleet work next` also apply
+their burn filters in burn order. These reads exclude direct and inherited
+dependency blockers and check campaign eligibility, live ownership, and the
+authenticated node's authorization and available slots. Admin-token queue reads
+apply the shared checks without assuming a node identity or checking its slots.
+`work next` reports exclusion reasons for the bounded set of items it considered.
+If the dependency graph exceeds its read bounds, burn and next hold linked items
+and can still offer independent work.
+The item list and detail still show the item's recorded lifecycle status. The
+Center dashboard's `brigade work ready` view uses the local dependency graph.
+
+Each candidate response reflects a Hub read snapshot. Two nodes may see the same
+candidate, then only one can take it. Taking, including reclaim after expiry,
+always requires a fresh request to the Hub. Local work can use its own task
+ledger while offline. Local data and prior candidate responses confer no campaign
+ownership.
+
 The Hub checks campaign authorization, member eligibility, the node's occupied slots,
 and the ownership grant under one `BEGIN IMMEDIATE`. It rejects excluded repositories,
 terminal/blocked/deferred campaigns, terminal/blocked/deferred/in-flight members,
@@ -288,6 +307,8 @@ brigade fleet campaign consume KEY --worker SEAT [--target WORKSPACE] [--watch] 
 ```
 
 Run this on a node with the repositories checked out and listed in `.brigade/repos.toml`.
+Entries that cannot resolve to a checkout identity are omitted as before, but the text
+and JSON output name each dropped repos.toml identity with the reason.
 A pass does this for one member:
 
 1. **Select.** The consumer reads the campaign and keeps members whose repository

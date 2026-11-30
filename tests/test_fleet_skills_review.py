@@ -522,7 +522,7 @@ class Hub:
         self.address = ("127.0.0.1", self.server.server_address[1])  # content-guard: allow loopback-ipv4
 
     def __enter__(self):
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         return self
 

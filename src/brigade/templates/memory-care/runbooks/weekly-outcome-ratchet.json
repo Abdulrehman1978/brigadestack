@@ -1,6 +1,6 @@
 {
   "id": "weekly-outcome-ratchet",
-  "description": "Weekly outcome rank and reconcile (dry-run by default), then the read-only installed skill drift check (lists copies safe to refresh and flags every other drifted copy, writes no skill copy). Run from the repo or workspace root: brigade runbook run --approved .brigade/memory-care/runbooks/weekly-outcome-ratchet.json",
+  "description": "Weekly outcome rank and reconcile, followed by installed skill drift and instruction staleness checks. The checks report findings and the staleness check files inbox cleanup requests. Run from the repo or workspace root: brigade runbook run --approved .brigade/memory-care/runbooks/weekly-outcome-ratchet.json",
   "allowed_commands": [
     "brigade"
   ],
@@ -16,6 +16,10 @@
     {
       "id": "skill-drift",
       "run": "brigade skills fleet drift --target . --report"
+    },
+    {
+      "id": "instruction-staleness",
+      "run": "brigade outcome instruction-staleness --target . --report"
     }
   ]
 }

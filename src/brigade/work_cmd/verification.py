@@ -241,8 +241,8 @@ def _verify_parse_command(command: str, target: Path) -> tuple[list[str] | None,
         env[key] = value
     if not argv:
         return None, env, "command contains only environment assignments"
-    executable = constants.normalize_policy_executable(argv[0])
-    if executable in constants.SCANNER_HIGH_RISK_COMMANDS:
+    executable = constants.policy_blocked_name(argv)
+    if executable is not None:
         return None, env, _high_risk_command_message(executable)
     if any(_verification_shell_meta_re().search(part) for part in argv):
         return (
@@ -279,8 +279,8 @@ def _verify_parse_argv(argv: list[str], target: Path) -> tuple[list[str] | None,
         return None, {}, "empty command"
     if any("\x00" in arg for arg in argv):
         return None, {}, "verification command contains NUL characters"
-    executable = constants.normalize_policy_executable(argv[0])
-    if executable in constants.SCANNER_HIGH_RISK_COMMANDS:
+    executable = constants.policy_blocked_name(argv)
+    if executable is not None:
         return None, {}, _high_risk_command_message(executable)
     if _verify_token_is_path(argv[0]):
         executable_path = Path(argv[0]).expanduser()
@@ -1013,13 +1013,17 @@ def _prune_verify_runs(target: Path, keep: int | None = None, archive_root: Path
         except Exception:
             keep = VERIFY_RUNS_KEEP
     root = helpers._verify_runs_root(target)
-    if not root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         return 0
     try:
         resolved_archive = _verify_archive_root(target, archive_root)
     except Exception:
         return 0
-    run_dirs = sorted((child for child in root.iterdir() if child.is_dir()), key=lambda p: p.name, reverse=True)
+    run_dirs = sorted(
+        (child for child in root.iterdir() if not child.is_symlink() and child.is_dir()),
+        key=lambda p: p.name,
+        reverse=True,
+    )
     removed = 0
     # Oldest first so the append-only archive index grows in chronological order.
     for stale in reversed(run_dirs[keep:]):
@@ -1527,7 +1531,12 @@ def _run_verify_commands(
         try:
             if batch_receipt is None:
                 graph_delta_before = code_graph_delta.capture_before(
-                    target, run_dir, timeout=code_graph_timeout, snapshot_timeout=graph_capture_timeout, defer_sync=True
+                    target,
+                    run_dir,
+                    timeout=code_graph_timeout,
+                    snapshot_timeout=graph_capture_timeout,
+                    defer_sync=True,
+                    digest_shortcut=True,
                 )
         except KeyboardInterrupt:
             canceled = True

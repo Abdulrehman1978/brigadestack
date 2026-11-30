@@ -24,8 +24,11 @@ counts, because it holds the place.
 from __future__ import annotations
 
 import os
+from fnmatch import fnmatchcase
 import re
 import stat
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from .bounded_read import read_regular_file
@@ -98,61 +101,113 @@ def is_moved_card(text: str, *, source_name: str) -> bool:
     return stored is not None and normalize_source(stored) == encode_source(source_name)
 
 
-def _occupies_place(path: Path, *, source_name: str) -> int:
-    """1 when this matching entry holds a cap place, 0 when it is another card this file can ignore.
-
-    A directory entry that is not a regular file, cannot be read in full, or is not UTF-8
-    holds a place: it has the name a moved card would use and nothing proves it is not one.
-    A readable card that names another source, or is not a moved card, does not hold one.
-    """
+def _occupying_sources(path: Path, source_names: set[str]) -> set[str]:
+    """Sources for which this matching entry holds a cap place."""
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
-            return 1
+            return source_names
     except OSError:
-        return 1
+        return source_names
     read = read_regular_file(path, max_bytes=INSPECTION_CEILING, no_follow=True)
     if read.data is None:
-        return 1
+        return source_names
     try:
         text = read.data.decode("utf-8")
     except UnicodeDecodeError:
-        return 1
-    return 1 if is_moved_card(text, source_name=source_name) else 0
+        return source_names
+    return {source_name for source_name in source_names if is_moved_card(text, source_name=source_name)}
 
 
-def count(target: Path, *, file_key: str, source_name: str) -> int:
-    """Existing moved cards for one instruction file, or `MAX_MOVED_CARDS_PER_FILE` when the folder cannot be trusted.
+@dataclass(frozen=True)
+class FolderScan:
+    moved_counts: dict[tuple[str, str], int]
+    overflow_cards: dict[str, tuple[str, ...]]
 
-    `source_name` is the value the move stage passes to `card_bytes`, so creation and this
-    count always compare the same `source_file` form. The scan stops as soon as the count
-    reaches the cap, so a folder with more matching names costs one pass to the cap, not a
-    read of every match.
+
+def scan(target: Path, sources: Iterable[tuple[str, str]], *, overflow_keys: Iterable[str] = ()) -> FolderScan:
+    """Count moved-card sources and list pending-card candidates in one folder traversal.
+
+    Unreadable matching entries hold a place for every requested source with that key, as
+    they did in ``count``. Folder-level scan failures fail closed for every valid key.
+    Counts saturate at the cap; card contents are not read after their pairs reach it.
+    Overflow names use the same fnmatch semantics as the former ``Path.glob`` lookup.
     """
-    if FILE_KEY.fullmatch(file_key) is None:
-        return 0  # no card can be named for it, so no card can carry its source
+    requested = set(sources)
+    grouped: dict[str, set[str]] = {}
+    for file_key, source_name in requested:
+        if FILE_KEY.fullmatch(file_key) is not None:
+            grouped.setdefault(file_key, set()).add(source_name)
+    result = {pair: 0 for pair in requested}
+    capped = {pair: MAX_MOVED_CARDS_PER_FILE if pair[0] in grouped else 0 for pair in requested}
+    overflow_key_set = set(overflow_keys)
+    overflow_cards: dict[str, list[str]] = {key: [] for key in overflow_key_set}
+    empty_scan = FolderScan(result, {key: () for key in overflow_key_set})
+    scan_keys = set(grouped) | overflow_key_set
+    if not scan_keys:
+        return empty_scan
+
     folder = target / CARDS_REL
     try:
         info = os.lstat(folder)
     except FileNotFoundError:
-        return 0
+        return empty_scan
     except OSError:
-        return MAX_MOVED_CARDS_PER_FILE
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        return MAX_MOVED_CARDS_PER_FILE
-    pattern = re.compile(rf"^{re.escape(file_key)}--[a-z0-9-]+\.md$")
-    found = 0
+        return FolderScan(capped, empty_scan.overflow_cards)
+
+    linked_folder = stat.S_ISLNK(info.st_mode)
+    trusted_folder = not linked_folder and stat.S_ISDIR(info.st_mode)
+    if not trusted_folder and not linked_folder:
+        return FolderScan(capped, empty_scan.overflow_cards)
+
+    moved_patterns = {key: re.compile(rf"^{re.escape(key)}--[a-z0-9-]+\.md$") for key in grouped}
+    scan_prefixes = tuple(f"{key}--" for key in scan_keys)
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
-                if pattern.match(entry.name) is None:
+                if not any(entry.name.startswith(prefix) for prefix in scan_prefixes):
                     continue
-                if entry.is_symlink():
-                    continue  # never read through a link, and a link holds no place
-                found += _occupies_place(folder / entry.name, source_name=source_name)
-                if found >= MAX_MOVED_CARDS_PER_FILE:
-                    return MAX_MOVED_CARDS_PER_FILE
+
+                for key in overflow_key_set:
+                    if fnmatchcase(entry.name, f"{key}--overflow-*.md"):
+                        try:
+                            if entry.is_file():
+                                overflow_cards[key].append(f"memory/cards/instructions/{entry.name}")
+                        except OSError:
+                            pass
+
+                if not trusted_folder or entry.is_symlink():
+                    continue  # counts never trust a linked folder or card
+                # One entry can belong to more than one requested key, so count each match.
+                for file_key, pattern in moved_patterns.items():
+                    if pattern.match(entry.name) is None:
+                        continue
+                    active_sources = {
+                        source_name
+                        for source_name in grouped[file_key]
+                        if result[(file_key, source_name)] < MAX_MOVED_CARDS_PER_FILE
+                    }
+                    if not active_sources:
+                        continue
+                    for source_name in _occupying_sources(folder / entry.name, active_sources):
+                        pair = (file_key, source_name)
+                        result[pair] = min(result[pair] + 1, MAX_MOVED_CARDS_PER_FILE)
+
+                if not overflow_key_set and all(
+                    result[pair] >= MAX_MOVED_CARDS_PER_FILE for pair in requested if pair[0] in grouped
+                ):
+                    break
     except FileNotFoundError:
-        return 0
+        return FolderScan(capped, empty_scan.overflow_cards) if linked_folder else empty_scan
     except OSError:
-        return MAX_MOVED_CARDS_PER_FILE
-    return found
+        return FolderScan(capped, empty_scan.overflow_cards)
+    return FolderScan(capped if linked_folder else result, {key: tuple(cards) for key, cards in overflow_cards.items()})
+
+
+def counts(target: Path, sources: Iterable[tuple[str, str]]) -> dict[tuple[str, str], int]:
+    """Moved-card counts for requested sources, using one card-folder traversal."""
+    return scan(target, sources).moved_counts
+
+
+def count(target: Path, *, file_key: str, source_name: str) -> int:
+    """Existing moved cards for one instruction file, or the cap when its folder is untrusted."""
+    return counts(target, ((file_key, source_name),))[(file_key, source_name)]

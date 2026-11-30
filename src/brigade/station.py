@@ -17,6 +17,7 @@ class DoctorContext:
     target: Path
     selection: object | None  # brigade.selection.Selection | None (avoids import cycle)
     harnesses: List[str] = field(default_factory=list)
+    cwd: Path | None = None  # Explicit working directory for Codex instruction inspection.
 
 
 @dataclass(frozen=True)
