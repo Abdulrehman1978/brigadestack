@@ -46,10 +46,8 @@ Install only one npm package globally. `brigadestack` and `@escoffier-labs/briga
 
 ```mermaid
 flowchart TD
-  draft["Claude Code drafts handoff"] --> review["Memory owner reviews"]
-  review --> file["Files Markdown card"]
-  file --> search["Codex searches memory"]
-  search --> read["Reads filed card"]
+  draft["Claude Code<br/>drafts handoff"] --> review["Memory owner<br/>reviews and files card"]
+  review --> search["Codex searches<br/>and reads card"]
 
   accTitle: Shared handoff walkthrough
   accDescr: Claude Code drafts a handoff. The memory owner reviews and files the Markdown card. Codex searches memory and reads the filed card. Use the same checkout, or commit and share the card with another checkout.
@@ -104,23 +102,17 @@ When you install the daily reflection schedule, it runs those checks without a s
 
 ```mermaid
 flowchart TD
-  inputs["Cited evidence + cards"] --> reflect["Manual or daily reflection"]
-  reflect --> kind{"What was found?"}
-  kind -->|"Conflict"| review["Manual review"]
-  kind -->|"Evidence or duplicate"| proposal{"How is it handled?"}
-  proposal -->|"Local"| owner["Owner reviews proposal"]
-  proposal -->|"Hub auto-apply"| gates{"Policy gates pass?"}
-  owner -->|"Approve"| applied["Add evidence or merge exact duplicate"]
-  owner -->|"Hold / reject"| unchanged["Card unchanged"]
-  gates -->|"No"| unchanged
-  gates -->|"Yes"| applied
-  applied --> search["Search finds updated memory"]
+  inputs["Cards and cited evidence"] --> reflect["Run reflection"]
+  reflect --> proposal["Propose evidence or<br/>exact duplicate merge"]
+  proposal -->|"Approved"| applied["Apply card update"]
+  proposal -->|"Held"| unchanged["Card unchanged"]
+  applied --> search["Find updated card<br/>in memory search"]
 
   accTitle: Memory reflection and review
   accDescr: Reflection compares cited evidence with existing cards and finds conflicts, evidence additions, or exact duplicates. Conflicts go to manual review. Evidence additions and exact duplicates stay local proposals for owner review, or follow configured Hub auto-apply policy gates. Held proposals leave cards unchanged. Approved changes can be found by search. Reflection does not promote handoffs or rewrite claims.
 ```
 
-Reflection does not promote handoffs or rewrite claims. Held proposals leave cards unchanged. Only policy-approved evidence additions and exact duplicate merges can apply automatically.
+The memory owner can review a proposal. When Hub auto-apply is enabled, eligible evidence additions and exact duplicate merges can apply after policy checks pass. Conflicts go to review.
 
 ## Tools that share memory
 
