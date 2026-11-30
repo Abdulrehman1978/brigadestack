@@ -93,9 +93,11 @@ only to its owner. The nonce travels only in the holder header. Use an
 existing checkpoint for a clean GitHub candidate checkout with a matching
 origin repository, exact HEAD revision, and an unconditional `verify` next
 action or a wait recorded by this command. The target is the repository root
-and the gate is exactly `./scripts/verify` with no arguments. This command
-always executes locally and produces the ordinary local verification receipt.
-Ordinary `brigade work verify run` does not publish ownership checkpoints.
+and the gate is exactly `./scripts/verify` with no arguments. If the holder or
+checkpoint does not match, the command returns exit 2 before entering the gate.
+Otherwise it produces the ordinary local verification receipt and follows
+normal local receipt reuse rules. Ordinary `brigade work verify run` does not
+publish ownership checkpoints.
 
 When the committed receipt records exit 75 and the full gate's exact
 `brigade-verify: busy` stderr marker, the command records a blocked checkpoint
@@ -105,18 +107,21 @@ unverified. A replacement holder reviews the wait and can try its own local
 gate. The checkpoint conveys neither readiness nor any claim about who
 holds a slot.
 
-A newer applicable completed gate observation can restore the unconditional
-`verify` action. Failures remain in the local receipt and retain their exit
-status. The checkout's Git tree and revision must still match the candidate.
-The command keeps one ordering reference per candidate and gate, even when a
-newer observation finds no wait. It orders by holder generation, then by the
-command completion time recorded on the holder's clock. Equal or older
-observations have no effect. The Hub retains earlier references in checkpoint
-history. Scope and unrelated evidence are carried forward. When the checkpoint
-has a different next action, has no reference capacity, or changes before the
-compare-and-swap write, the command leaves it alone and reports the unconfirmed
-publication on stderr. The local verification output and exit status still
-describe the gate execution.
+A newer, freshly executed gate with exit 0 can restore the unconditional
+`verify` action. Failures and reused successes keep their local receipts and
+exit status and leave the checkpoint untouched. The checkout must still match
+the candidate. The command keeps one ordering reference per candidate and
+gate, even when a newer observation finds no wait. It orders by holder
+generation, then by command completion time recorded on the holder's clock.
+Equal or older observations have no effect. The Hub retains earlier references
+in checkpoint history.
+
+Scope, stored repository spelling, and unrelated evidence carry forward.
+After a revision conflict, the command retries within a fixed bound when the
+current revision proves an uninterrupted chain of automatic observations for
+the same checkpoint subject. A manual change breaks that chain even if it
+restores the old values. An unconfirmed publication is reported on stderr
+alongside the ordinary local verification result.
 
 ### Existing ownership reads and writes
 

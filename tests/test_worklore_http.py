@@ -1970,12 +1970,30 @@ def test_ready_route_reports_graph_bound(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="full gate uses a POSIX slot")
-def test_owned_full_gate_wait_survives_prepared_handoff(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "handoff",
+        "newer-busy",
+        "newer-success",
+        "manual-aba",
+        "copied-wait-reset",
+        "dirty",
+        "mismatched-head",
+        "unrelated-action",
+        "staged",
+        "pre-admission-error",
+        "reuse",
+        "legacy-reuse",
+        "github-identity",
+    ],
+)
+def test_owned_full_gate_checkpoint(tmp_path, monkeypatch, capsys, scenario):
     import fcntl
     import shutil
 
     from brigade import cli, worklore_client
-    from brigade.work_cmd import owned_verification, verification, verify_runtime
+    from brigade.work_cmd import helpers, owned_verification, verification, verify_runtime
 
     monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
     repo = tmp_path / "candidate"
@@ -2052,13 +2070,14 @@ def test_owned_full_gate_wait_survives_prepared_handoff(tmp_path, monkeypatch, c
             "source_revision": "1" * 40,
         }
         unrelated = [existing, foreign, old_source]
-        scope = {"repo_identity": "example/project", "source_revision": commit, "write_scope": ["scripts"]}
+        identity = "GitHub.com/Example/Project" if scenario == "github-identity" else "example/project"
+        scope = {"repo_identity": identity, "source_revision": commit, "write_scope": ["scripts"]}
         ready = {"kind": "verify", "resume_condition": ""}
         deferred = []
         publish = owned_verification.OwnedVerification.publish
 
-        def capture_receipt(bound, receipt, rc):
-            deferred.append(lambda: publish(bound, receipt, rc))
+        def capture_receipt(bound, *args, **kwargs):
+            deferred.append(lambda: publish(bound, *args, **kwargs))
 
         def snapshot():
             return worklore_client.get_ownership(work_id)["ownership"]
@@ -2087,6 +2106,8 @@ def test_owned_full_gate_wait_survives_prepared_handoff(tmp_path, monkeypatch, c
 
         def local_result(code, *, delay=False, missing_marker=False):
             with monkeypatch.context() as patch:
+                # Ordering scenarios require a new execution for each synthetic result.
+                patch.setattr(verification, "_latest_verify_receipt", lambda target: None)
                 if code != 75 or missing_marker:
                     command_rc = 75 if missing_marker else code
                     status = "completed" if command_rc == 0 else "failed"
@@ -2101,8 +2122,120 @@ def test_owned_full_gate_wait_survives_prepared_handoff(tmp_path, monkeypatch, c
                 output = capsys.readouterr()
             return json.loads(output.out), output.err
 
+        if scenario in {"dirty", "staged", "mismatched-head", "unrelated-action"}:
+            if scenario in {"dirty", "staged"}:
+                (repo / ".gitignore").write_text("changed\n")
+            if scenario in {"mismatched-head", "unrelated-action"}:
+                wrong_scope = scope | {"source_revision": "1" * 40} if scenario == "mismatched-head" else scope
+                wrong_action = {"kind": "blocked", "resume_condition": "Wait for independent approval."}
+                action(
+                    3,
+                    "checkpoint",
+                    "node-a",
+                    generation=1,
+                    evidence_refs=unrelated,
+                    next_action=wrong_action if scenario == "unrelated-action" else ready,
+                    **wrong_scope,
+                )
+            if scenario == "staged":
+                subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+                # The working file matches HEAD, so the temporary fingerprint
+                # index alone cannot identify the staged edit.
+                (repo / ".gitignore").write_text(".brigade/\n__pycache__/\n")
+            before = snapshot()
+            with monkeypatch.context() as patch:
+                patch.setattr(verification, "verify_run", lambda **kwargs: pytest.fail("entered the gate"))
+                assert cli.main(verify) == 2
+            assert "checkpoint not published" in capsys.readouterr().err
+            assert snapshot() == before
+            return
+
+        if scenario == "github-identity":
+            local_result(0)
+            assert snapshot()["revision"] == 4
+            assert snapshot()["repo_identity"] == identity
+            return
+
+        if scenario in {"reuse", "legacy-reuse"}:
+            original, _ = local_result(0, delay=True)
+            before = snapshot()
+            if scenario == "legacy-reuse":
+                original.pop("run_id")
+                monkeypatch.setattr(verification, "_latest_verify_receipt", lambda target: original)
+            monkeypatch.setattr(
+                verify_runtime, "_run_verify_child_process", lambda *args, **kwargs: pytest.fail("executed gate")
+            )
+            assert cli.main(verify) == 0
+            reused = json.loads(capsys.readouterr().out)
+            assert reused["commands"] == original["commands"]
+            assert reused.get("reused_from") == original.get("run_id")
+            assert snapshot() == before
+            return
+
         with slot.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if scenario in {"newer-busy", "newer-success"}:
+                older, newer = (0, 75) if scenario == "newer-busy" else (75, 0)
+                local_result(older, delay=True)
+                result, _ = local_result(newer, delay=True)
+                post = worklore_client.ownership_action
+                raced = False
+
+                def publish_with_competitor(*args, **kwargs):
+                    nonlocal raced
+                    if not raced:
+                        raced = True
+                        deferred[0]()
+                    return post(*args, **kwargs)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(worklore_client, "ownership_action", publish_with_competitor)
+                    deferred[1]()
+                after = snapshot()
+                assert after["revision"] == 5
+                assert after["next_action"]["kind"] == ("blocked" if newer == 75 else "verify")
+                assert any(result["run_id"] in entry["ref"] for entry in after["evidence_refs"])
+                return
+
+            if scenario in {"manual-aba", "copied-wait-reset", "pre-admission-error"}:
+                local_result(75)
+                wait = snapshot()
+                if scenario == "pre-admission-error":
+                    monkeypatch.setenv("BRIGADE_VERIFY_SLOTS", "invalid")
+                    assert cli.main(verify) == 2
+                    receipt = json.loads(capsys.readouterr().out)
+                    assert receipt["status"] == "failed"
+                    assert receipt["commands"][0]["exit_code"] == 2
+                    assert snapshot() == wait
+                    return
+
+                if scenario == "copied-wait-reset":
+                    from datetime import timedelta
+
+                    now = helpers._now
+                    with monkeypatch.context() as patch:
+                        patch.setattr(helpers, "_now", lambda: now() + timedelta(seconds=10))
+                        local_result(0, delay=True)
+                else:
+                    local_result(0, delay=True)
+                action(4, "checkpoint", "node-a", generation=1, next_action=ready, evidence_refs=unrelated, **scope)
+                action(
+                    5,
+                    "checkpoint",
+                    "node-a",
+                    generation=1,
+                    next_action=wait["next_action"],
+                    evidence_refs=wait["evidence_refs"],
+                    **scope,
+                )
+                if scenario == "copied-wait-reset":
+                    local_result(75)
+                    assert snapshot()["revision"] == 7
+                restored = snapshot()
+                deferred.pop()()
+                assert snapshot() == restored
+                return
+
             assert cli.main(verify) == 75
             output = capsys.readouterr()
             receipt = json.loads(output.out)
@@ -2126,7 +2259,7 @@ def test_owned_full_gate_wait_survives_prepared_handoff(tmp_path, monkeypatch, c
 
             # A nonce from the old holder cannot submit a new busy observation.
             current_node = "node-a"
-            assert cli.main(verify) == 75
+            assert cli.main(verify) == 2
             assert "checkpoint not published" in capsys.readouterr().err
             deferred.pop()()
             assert "checkpoint not published" in capsys.readouterr().err
@@ -2134,7 +2267,8 @@ def test_owned_full_gate_wait_survives_prepared_handoff(tmp_path, monkeypatch, c
 
             current_node = "node-b"
             # A valid node paired with the old nonce is refused too.
-            assert "checkpoint not published" in local_result(75)[1]
+            assert cli.main(verify) == 2
+            assert "checkpoint not published" in capsys.readouterr().err
             assert snapshot()["revision"] == 6
             holder_file.write_text(nonces["node-b"])
 

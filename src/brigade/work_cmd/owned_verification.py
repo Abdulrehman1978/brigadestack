@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import receipt_json, worklore_client as client, worklore_ownership as ownership
+from ..worklore_campaigns import canonical_identity
 from ..dot.transport import ConfigurationError, load_hub_token_file
 from ..worklore_validate import WorkloreValidationError, safe_text
 from . import helpers, verification, verify_ci, verify_receipt_details
@@ -21,7 +22,11 @@ _WAIT = {
     "resume_condition": "Retry the local full verification gate when a local verification slot is available.",
 }
 _RUN_ID = r"[0-9]{8}-[0-9]{6}-work-verify-[0-9a-f]{6}"
-_REF = re.compile(rf"verify-full\.v1\.([1-9][0-9]{{0,9}})\.([0-9]{{20}})\.(busy|observed)\.({_RUN_ID})")
+_COUNTER = r"[1-9][0-9]{0,9}"
+_OBSERVATION = rf"({_COUNTER})\.([0-9]{{20}})\.(busy|observed)\.{_RUN_ID}"
+_LEGACY_REF = re.compile(rf"verify-full\.v1\.{_OBSERVATION}")
+_REF = re.compile(rf"verify-full\.v2\.{_OBSERVATION}\.({_COUNTER})\.({_COUNTER})")
+_MAX_PUBLISH_ATTEMPTS = 3
 _PUBLICATION_ERRORS = (
     client.FleetClientError,
     WorkloreValidationError,
@@ -31,6 +36,37 @@ _PUBLICATION_ERRORS = (
     TypeError,
     RecursionError,
 )
+
+
+def _clean(target: Path) -> bool:
+    status = helpers._git(target, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+    return status.returncode == 0 and not status.stdout
+
+
+def _matches_origin(target: Path, repo_identity: str) -> bool:
+    origin = canonical_identity(verify_ci._github_repository(target) or "")
+    return origin is not None and origin == canonical_identity(repo_identity)
+
+
+@dataclass(frozen=True)
+class ObservationRef:
+    generation: int
+    stamp: str
+    outcome: str
+    ref: str
+    anchor: int = 0
+    applied: int = 0
+
+    @classmethod
+    def parse(cls, ref: str) -> ObservationRef | None:
+        if match := _REF.fullmatch(ref):
+            generation, stamp, outcome, anchor, applied = match.groups()
+            if int(anchor) < int(applied):
+                return cls(int(generation), stamp, outcome, ref, int(anchor), int(applied))
+        if match := _LEGACY_REF.fullmatch(ref):
+            generation, stamp, outcome = match.groups()
+            return cls(int(generation), stamp, outcome, ref)
+        return None
 
 
 @dataclass(frozen=True)
@@ -64,20 +100,24 @@ class Checkpoint:
             evidence_refs=parsed["evidence_refs"],
         )
 
-    def wait_record(self) -> tuple[int, str, str, str] | None:
+    def wait_record(self) -> ObservationRef | None:
         records = []
         for evidence in self.evidence_refs:
             if evidence["kind"] != "receipt" or evidence["source_revision"] != self.source_revision:
                 continue
-            if match := _REF.fullmatch(evidence["ref"]):
-                generation, stamp, outcome, _ = match.groups()
-                records.append((int(generation), stamp, outcome, evidence["ref"]))
+            if record := ObservationRef.parse(evidence["ref"]):
+                records.append(record)
         if len(records) > 1:
             raise ValueError("ambiguous full-gate evidence")
         return records[0] if records else None
 
-    def allows_observation(self, record: tuple[int, str, str, str] | None) -> bool:
-        return self.next_action == _VERIFY or (self.next_action == _WAIT and record is not None and record[2] == "busy")
+    def allows_observation(self, record: ObservationRef | None) -> bool:
+        return self.next_action == _VERIFY or (
+            self.next_action == _WAIT
+            and record is not None
+            and record.outcome == "busy"
+            and record.generation <= self.generation
+        )
 
 
 @dataclass(frozen=True)
@@ -101,7 +141,8 @@ class OwnedVerification:
             git is None
             or git[0] != before.source_revision
             or helpers._git_value(target, "rev-parse", "--show-toplevel") != str(target)
-            or (verify_ci._github_repository(target) or "").casefold() != before.repo_identity.casefold()
+            or not _matches_origin(target, before.repo_identity)
+            or not _clean(target)
             or not (helpers._git_value(target, "ls-tree", git[0], "--", "scripts/verify") or "").startswith(
                 "100755 blob "
             )
@@ -124,7 +165,8 @@ class OwnedVerification:
             or receipt.get("reused_from")
             or receipt["planned_commands"] != [_GATE]
             or receipt_json.read(run_dir / "receipt.json") != receipt
-            or (verify_ci._github_repository(self.target) or "").casefold() != self.before.repo_identity.casefold()
+            or not _matches_origin(self.target, self.before.repo_identity)
+            or not _clean(self.target)
         ):
             raise ValueError("no committed receipt for the bound candidate")
         (command,) = receipt["commands"]
@@ -136,13 +178,7 @@ class OwnedVerification:
                 if verify_receipt_details.BUSY_MARKER.encode() not in log.read(4096).splitlines():
                     raise ValueError("missing full-gate contention marker")
             outcome = "busy"
-        elif (
-            (status, command["status"], rc, command["exit_code"]) == ("completed", "completed", 0, 0)
-            or status == command["status"] == "failed"
-            and command["exit_code"] == rc
-            and rc > 0
-            and rc not in {75, 127, 130}
-        ):
+        elif (status, command["status"], rc, command["exit_code"]) == ("completed", "completed", 0, 0):
             outcome = "observed"
         else:
             raise ValueError("no applicable terminal full-gate observation")
@@ -151,7 +187,9 @@ class OwnedVerification:
             raise ValueError("invalid command completion time")
         return completed.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S%f"), outcome, run_id
 
-    def publish(self, receipt: dict[str, Any], rc: int) -> None:
+    def publish(self, receipt: dict[str, Any], rc: int, executed: bool) -> None:
+        if not executed:
+            return
         try:
             self._publish(receipt, rc)
         except _PUBLICATION_ERRORS:
@@ -161,25 +199,44 @@ class OwnedVerification:
 
     def _publish(self, receipt: dict[str, Any], rc: int) -> None:
         stamp, outcome, run_id = self.observation(receipt, rc)
-        current = Checkpoint.read(self.work_id, self.nonce)
-        if (
-            current.generation != self.before.generation
-            or current.repo_identity != self.before.repo_identity
-            or current.source_revision != self.before.source_revision
-            or current.write_scope != self.before.write_scope
-        ):
-            raise ValueError("checkpoint subject changed")
-        record = current.wait_record()
-        if not current.allows_observation(record) or (record is None and self.before.wait_record() is not None):
-            raise ValueError("checkpoint changed during verification")
-        if record is not None and (current.generation, stamp) <= record[:2]:
-            return
-        ref = f"verify-full.v1.{current.generation}.{stamp}.{outcome}.{run_id}"
+        for attempt in range(_MAX_PUBLISH_ATTEMPTS):
+            current = Checkpoint.read(self.work_id, self.nonce)
+            if (
+                current.generation != self.before.generation
+                or canonical_identity(current.repo_identity) != canonical_identity(self.before.repo_identity)
+                or current.source_revision != self.before.source_revision
+                or current.write_scope != self.before.write_scope
+            ):
+                raise ValueError("checkpoint subject changed")
+            record = current.wait_record()
+            if not current.allows_observation(record):
+                raise ValueError("checkpoint changed during verification")
+            # Manual events increment the revision even if they copy the old
+            # ref intact. A handoff also changes generation. Neither carries
+            # an automatic chain forward.
+            anchor = current.revision
+            if record and record.generation == current.generation and record.applied == current.revision:
+                anchor = record.anchor
+            if not anchor <= self.before.revision <= current.revision:
+                raise ValueError("checkpoint changed during verification")
+            if record and (current.generation, stamp) <= (record.generation, record.stamp):
+                return
+            if current.revision == ownership.COUNTER_MAX:
+                raise ValueError("checkpoint revision exhausted")
+            ref = f"verify-full.v2.{current.generation}.{stamp}.{outcome}.{run_id}.{anchor}.{current.revision + 1}"
+            try:
+                self._write_checkpoint(current, record, outcome, ref)
+                return
+            except client.WorkloreClientError as exc:
+                if exc.code != "version-conflict" or attempt + 1 == _MAX_PUBLISH_ATTEMPTS:
+                    raise
+
+    def _write_checkpoint(self, current: Checkpoint, record: ObservationRef | None, outcome: str, ref: str) -> None:
         evidence = [
             entry
             for entry in current.evidence_refs
             if record is None
-            or entry["ref"] != record[3]
+            or entry["ref"] != record.ref
             or entry["kind"] != "receipt"
             or entry["source_revision"] != current.source_revision
         ]
@@ -209,12 +266,11 @@ def run(work_id: str, holder_file: Path, target: Path, *, timeout: int, json_out
         bound = OwnedVerification.bind(work_id, holder_file, target)
     except (*_PUBLICATION_ERRORS, ConfigurationError):
         print("verification checkpoint not published: no matching holder checkpoint", file=sys.stderr)
-        bound = None
+        return 2
     return verification.verify_run(
         target=target,
         commands=[[_GATE]],
         timeout=timeout,
         json_output=json_output,
-        reuse=False,
-        on_receipt=bound.publish if bound is not None else None,
+        on_receipt=bound.publish,
     )
