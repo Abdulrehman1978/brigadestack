@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
@@ -586,6 +587,56 @@ def _filtered_item_rows(
     if after is not None and _item_candidates(conn, after=after, limit=1):
         next_cursor = core._encode_cursor("items", after)
     return rows, next_cursor
+
+
+def _burn_page(
+    conn: sqlite3.Connection, *, page_size: int, after: tuple[Any, ...] | None, caller_node: str | None
+) -> dict[str, Any]:
+    from .worklore_campaigns import member_excluded
+    from .worklore_edges import CandidateChecks
+
+    core = _core()
+    checks = CandidateChecks(conn, caller_node)
+    now = datetime.fromisoformat(checks.now)
+    exclusions = {name: 0 for name in core.EXCLUSION_BUCKETS}
+    eligible: list[dict[str, Any]] = []
+    scanned = 0
+    while len(eligible) < page_size and scanned < core.BURN_SCAN_MAX:
+        rows = core._burn_rows(conn, after=after, limit=min(core._BURN_SCAN_CHUNK, core.BURN_SCAN_MAX - scanned))
+        if not rows:
+            break
+        for row in rows:
+            scanned += 1
+            after = core._burn_key(row)
+            summary = core._link_summary(conn, str(row[0]))
+            item = core._row_to_item(row, summary)
+            try:
+                campaign_excluded = member_excluded(conn, item["work_id"])
+            except Exception:  # one unreadable campaign row holds that item, not the whole page
+                campaign_excluded = True
+            bucket = core.exclusion_bucket(
+                item, core._source_policies(summary), now=now, campaign_excluded=campaign_excluded
+            )
+            if bucket is None:
+                bucket = checks.refusal(item["work_id"], item)
+            if bucket is None:
+                eligible.append(item)
+            else:
+                exclusions[bucket] += 1
+            if len(eligible) >= page_size:
+                break
+    next_cursor = None
+    if after is not None and core._burn_rows(conn, after=after, limit=1):
+        next_cursor = core._encode_cursor(
+            "burn",
+            {
+                "burn_rank": str(after[0]),
+                "spend_by": str(after[2]),
+                "ready_at": str(after[3]),
+                "work_id": str(after[4]),
+            },
+        )
+    return {"items": eligible, "exclusions": exclusions, "next_cursor": next_cursor}
 
 
 def list_items(
