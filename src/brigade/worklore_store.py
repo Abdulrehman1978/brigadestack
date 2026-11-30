@@ -10,7 +10,9 @@ import sqlite3
 import sys
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as BinasciiError
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from collections.abc import Iterator
 from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 from .worklore_validate import (
@@ -43,6 +45,17 @@ EXCLUSION_BUCKETS = (
     "attempt-limit",
     "review-after",
     "source-policy",
+    "open-blockers",
+    "parent-not-startable",
+    "dependency-conflict",
+    "ready-graph-too-large",
+    "campaign-not-authorized",
+    "campaign-ineligible",
+    "campaign-concurrency-limit",
+    "ownership-conflict",
+    "ownership-capacity-exhausted",
+    "holder-mismatch",
+    "unreadable",
 )
 OBSERVATION_FIELDS = frozenset(
     {
@@ -450,6 +463,19 @@ def _mint_id(prefix: str) -> str:
 
 def _pragma_foreign_keys(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys=ON")
+
+
+@contextmanager
+def _read_snapshot(conn: sqlite3.Connection) -> Iterator[None]:
+    """Share the caller's transaction or open a deferred snapshot for this read."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        conn.rollback()
 
 
 def _in_transaction(conn: sqlite3.Connection, body: Callable[[], T]) -> T:
@@ -1805,6 +1831,7 @@ def burn_queue(
     *,
     limit: object = BURN_PAGE_DEFAULT,
     cursor: object | None = None,
+    caller_node: str | None = None,
 ) -> dict[str, Any]:
     """Return one bounded page of eligible items in burn order plus first-match exclusion counts.
 
@@ -1813,11 +1840,21 @@ def burn_queue(
     counts cover the rows this page examined; walking ``next_cursor`` to the end sums them to
     the whole-ledger totals, and a ledger smaller than one page reports them in one read.
     """
-    from .worklore_campaigns import member_excluded
-
     _pragma_foreign_keys(conn)
     page_size = _parse_limit(limit)
     after = _burn_cursor_key(_decode_cursor(cursor, "burn", _BURN_CURSOR_FIELDS)) if cursor is not None else None
+    with _read_snapshot(conn):
+        return _burn_page(conn, page_size=page_size, after=after, caller_node=caller_node)
+
+
+def _burn_page(
+    conn: sqlite3.Connection, *, page_size: int, after: tuple[Any, ...] | None, caller_node: str | None
+) -> dict[str, Any]:
+    from .worklore_campaigns import member_excluded
+    from .worklore_edges import CandidateChecks
+
+    checks = CandidateChecks(conn, caller_node)
+    now = datetime.fromisoformat(checks.now)
     exclusions = {name: 0 for name in EXCLUSION_BUCKETS}
     eligible: list[dict[str, Any]] = []
     scanned = 0
@@ -1834,7 +1871,9 @@ def burn_queue(
                 campaign_excluded = member_excluded(conn, item["work_id"])
             except Exception:  # one unreadable campaign row holds that item, not the whole page
                 campaign_excluded = True
-            bucket = exclusion_bucket(item, _source_policies(summary), campaign_excluded=campaign_excluded)
+            bucket = exclusion_bucket(item, _source_policies(summary), now=now, campaign_excluded=campaign_excluded)
+            if bucket is None:
+                bucket = checks.refusal(item["work_id"], item)
             if bucket is None:
                 eligible.append(item)
             else:

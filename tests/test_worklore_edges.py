@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 
@@ -236,6 +236,46 @@ def test_concurrent_opposing_edges_cannot_create_cycle(tmp_path):
         forward = executor.submit(add, first, second)
         reverse = executor.submit(add, second, first)
         assert sorted([forward.result(timeout=10), reverse.result(timeout=10)]) == ["created", "dependency-cycle"]
+
+
+def test_edge_commit_precedes_waiting_claims_dependency_check(tmp_path, monkeypatch):
+    path = tmp_path / "work.db"
+    with closing(fleet_hub.init_db(path)) as conn:
+        blocker = _item(conn, "Blocker")
+        target = _item(conn, "Target")
+        assert target in {item["work_id"] for item in edges.ready(conn)["items"]}
+
+    edge_has_lock = Event()
+    claim_started = Event()
+    add_to_ledger = edges.graph.add_edge_to_ledger
+
+    def pause_edge(*args, **kwargs):
+        edge_has_lock.set()
+        assert claim_started.wait(timeout=5)
+        return add_to_ledger(*args, **kwargs)
+
+    monkeypatch.setattr(edges.graph, "add_edge_to_ledger", pause_edge)
+
+    def add():
+        with closing(fleet_hub.open_db(path)) as conn:
+            return edges.add_edge(conn, {"source": blocker, "target": target, "type": "blocks"})
+
+    def claim():
+        assert edge_has_lock.wait(timeout=5)
+        with closing(fleet_hub.open_db(path)) as conn:
+            conn.set_trace_callback(lambda sql: claim_started.set() if sql == "BEGIN IMMEDIATE" else None)
+            with pytest.raises(store.WorkloreConflict) as refusal:
+                store.transition(conn, target, to_status="claimed", expected_version=2, actor_id="operator")
+            return refusal.value.code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        adding = executor.submit(add)
+        claiming = executor.submit(claim)
+        assert adding.result(timeout=10)[1] is True
+        assert claiming.result(timeout=10) == "open-blockers"
+    with closing(fleet_hub.open_db(path)) as conn:
+        item = store.get_item(conn, target)
+        assert (item["status"], item["version"]) == ("ready", 2)
 
 
 def _seed_ready_items(conn, count):

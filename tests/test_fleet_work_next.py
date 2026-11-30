@@ -226,6 +226,25 @@ def test_selects_first_eligible_in_burn_order(conn):
     assert result["considered"] == []
 
 
+def test_graph_bound_holds_linked_candidates_and_keeps_burn_order(conn, monkeypatch):
+    from brigade import worklore_edges
+
+    linked = _seed(conn, "Linked", rank=1)
+    blocker = _seed(conn, "Blocker", rank=2)
+    independent = _seed(conn, "Independent", rank=3)
+    worklore_edges.add_edge(conn, {"source": blocker, "target": linked, "type": "blocks"})
+    monkeypatch.setattr(worklore_edges, "READY_MAX_ITEMS", 1)
+
+    queue = worklore_store.burn_queue(conn, limit=1)
+    assert [item["work_id"] for item in queue["items"]] == [independent]
+    assert queue["exclusions"]["ready-graph-too-large"] == 2
+    result = fleet_hub_routing.work_next(conn)
+    assert result["work_id"] == independent
+    assert result["considered"] == [
+        {"work_id": work_id, "bucket": "ready-graph-too-large"} for work_id in (linked, blocker)
+    ]
+
+
 def test_excluded_items_are_reported_as_buckets(conn):
     blocked = _seed(conn, "Blocked item", rank=1, blocker="waiting on vendor")
     eligible = _seed(conn, "Eligible item", rank=2)
@@ -314,6 +333,7 @@ def test_unenrolled_consumer_is_not_routed(conn):
 def test_work_next_persists_nothing(conn):
     _seed(conn, "Only item", rank=1)
     before = _counts(conn)
+    conn.execute("PRAGMA query_only=ON")
     fleet_hub_routing.work_next(conn, consumer="brigade-run", workload="general")
     fleet_hub_routing.preview_route_for_work(conn, consumer="brigade-run", workload="general")
     status, payload = fleet_hub_policy_api.handle_policy(

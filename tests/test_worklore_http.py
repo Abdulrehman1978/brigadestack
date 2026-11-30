@@ -2,10 +2,15 @@
 # content-guard: allow home-path file
 import importlib.util
 import json
+import os
 import sqlite3
 import subprocess
+import sys
 from base64 import urlsafe_b64encode
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.client import HTTPConnection
+from threading import Barrier
 from urllib.parse import quote
 from pathlib import Path
 
@@ -1593,6 +1598,206 @@ def test_dependency_edges_wire_contract(tmp_path, monkeypatch):
         assert request("POST", f"/work/items/{blocker}/completions", body={}, version=2)[0] == 200
         assert [item["work_id"] for item in request("GET", queue)[1]["items"]] == [child]
         assert request("DELETE", f"/work/edges/{created['edge']['id']}")[0] == 200
+
+
+def test_candidate_surfaces_follow_hub_dependency_and_ownership(tmp_path, monkeypatch):
+    from brigade.fleet_mcp import FleetMcp
+
+    monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
+    with _hub(tmp_path) as hub:
+        nodes = ("node-a", "node-b")
+        with closing(fleet_hub.open_db(hub[2])) as conn:
+            tokens = {node: fleet_hub.add_node(conn, node, node)[1] for node in nodes}
+
+        for node in nodes:
+            workspace = tmp_path / node
+            subprocess.run(["git", "init", "-q", "-b", "main", str(workspace)], check=True)
+            (workspace / "brigade-home").mkdir()
+
+        def clients(node):
+            workspace = tmp_path / node
+            settings = {
+                "HOME": str(workspace),
+                "BRIGADE_HOME": str(workspace / "brigade-home"),
+                "BRIGADE_FLEET_HUB_URL": f"http://{hub[0]}:{hub[1]}",
+                "BRIGADE_FLEET_NODE_TOKEN": tokens[node],
+            }
+            results = {}
+            for command in ("ready", "burn", "next"):
+                result = subprocess.run(
+                    [sys.executable, "-m", "brigade", "fleet", "work", command, "--json"],
+                    cwd=workspace,
+                    env={**os.environ, **settings},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                payload = json.loads(result.stdout)
+                assert "error" not in payload, payload
+                assert result.returncode == int(command == "next" and payload["work_id"] is None)
+                results[command] = payload
+            with monkeypatch.context() as context:
+                context.chdir(workspace)
+                for key, value in settings.items():
+                    context.setenv(key, value)
+                results["mcp"], is_error = FleetMcp().call("fleet_work_ready", {})
+                assert not is_error, results["mcp"]
+            return results
+
+        def put_ready(**fields):
+            status, payload = _request(
+                hub, "POST", "/work/items", token=ADMIN_TOKEN, body={"kind": "other", "acceptance": ["Done"], **fields}
+            )
+            assert status == 201, payload
+            work_id = payload["item"]["work_id"]
+            assert (
+                _request(
+                    hub,
+                    "POST",
+                    f"/work/items/{work_id}/transitions",
+                    token=ADMIN_TOKEN,
+                    body={"to_status": "ready"},
+                    extra_headers={"If-Match": "1"},
+                )[0]
+                == 200
+            )
+            return work_id
+
+        blocker = put_ready(title="Prerequisite")
+        parent = put_ready(title="Parent")
+        direct = put_ready(title="Direct dependent", burn_eligible=True, execution_mode="agent", burn_rank=2)
+        status, created = _request(
+            hub,
+            "POST",
+            "/work/campaigns",
+            token=ADMIN_TOKEN,
+            body=_campaign_body(
+                members=[{"repo": "acme/one"}],
+                offer={
+                    "allowed_nodes": list(nodes),
+                    "per_node_concurrency": 1,
+                    "attempt_budget": {"cap": 2, "source_ref": "fixture-budget"},
+                    "authorization_ref": "fixture-grant",
+                    "exclusions": [],
+                    "lease_seconds": 60,
+                },
+            ),
+        )
+        assert status == 201, created
+        with closing(fleet_hub.open_db(hub[2])) as conn:
+            from brigade.worklore_campaigns import show_campaign
+
+            member = show_campaign(conn, "camp-http")["members"][0]["work_id"]
+            store.patch_item(
+                conn, member, {"burn_eligible": True, "burn_rank": 1}, expected_version=1, actor_id="admin"
+            )
+            store.transition(conn, member, to_status="ready", expected_version=2, actor_id="admin")
+        for source, target, kind in (
+            (blocker, direct, "blocks"),
+            (blocker, parent, "blocks"),
+            (parent, member, "parent-child"),
+        ):
+            assert (
+                _request(
+                    hub,
+                    "POST",
+                    "/work/edges",
+                    token=ADMIN_TOKEN,
+                    body={"source": source, "target": target, "type": kind},
+                )[0]
+                == 201
+            )
+
+        def take(node, stage):
+            nonce = urlsafe_b64encode((node[-1] * 32).encode()).decode().rstrip("=")
+            return _request(
+                hub,
+                "POST",
+                f"/work/items/{member}/ownership",
+                token=tokens[node],
+                body={"action": "take", "generation": 0},
+                extra_headers={"If-Match": "0", "Idempotency-Key": f"{stage}-{node}", "X-Worklore-Holder": nonce},
+            )
+
+        def durable_state():
+            with closing(fleet_hub.open_db(hub[2])) as conn:
+                return tuple(
+                    [tuple(row) for row in conn.execute(query)]
+                    for query in ("SELECT * FROM work_items ORDER BY work_id", "SELECT * FROM work_events ORDER BY seq")
+                )
+
+        blocked = clients(nodes[0])
+        before = durable_state()
+        rejected = [take(node, "blocked") for node in nodes]
+        assert [(status, payload["code"]) for status, payload in rejected] == [(409, "open-blockers")] * 2
+        assert durable_state() == before
+        assert (
+            _request(
+                hub,
+                "POST",
+                f"/work/items/{blocker}/completions",
+                token=ADMIN_TOKEN,
+                body={},
+                extra_headers={"If-Match": "2"},
+            )[0]
+            == 200
+        )
+
+        def ids(payload):
+            return {item["work_id"] for item in payload["items"]}
+
+        for node in nodes:
+            saw = clients(node)
+            assert all({member, direct} <= ids(saw[command]) for command in ("ready", "mcp", "burn"))
+            assert saw["next"]["work_id"] == member  # Both snapshots can become stale before take.
+
+        start = Barrier(2)
+
+        def compete(node):
+            start.wait(timeout=5)
+            return node, take(node, "race")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = dict(executor.map(compete, nodes))
+        assert sorted(status for status, _ in outcomes.values()) == [200, 409]
+        winner = next(node for node, (status, _) in outcomes.items() if status == 200)
+        loser = next(node for node in nodes if node != winner)
+        assert outcomes[loser][1]["code"] == "version-conflict"
+        owner = outcomes[winner][1]["ownership"]
+        assert (owner["owner_node"], owner["generation"]) == (winner, 1)
+        held = clients(loser)
+
+        with closing(fleet_hub.open_db(hub[2])) as conn:
+            fleet_hub.revoke_node(conn, winner)
+        assert take(winner, "revoked")[0] in (401, 403)
+        status, graph_item = _request(hub, "GET", f"/work/items/{member}", token=tokens[loser])
+        assert (status, graph_item["item"]["status"]) == (200, "ready")
+
+        candidate_ids = {member, direct}
+        assert {
+            "blocked_ready": ids(blocked["ready"]) & candidate_ids,
+            "blocked_mcp": ids(blocked["mcp"]) & candidate_ids,
+            "blocked_burn": ids(blocked["burn"]) & candidate_ids,
+            "blocked_next": blocked["next"]["work_id"],
+            "owned_ready": ids(held["ready"]) & candidate_ids,
+            "owned_mcp": ids(held["mcp"]) & candidate_ids,
+            "owned_burn": ids(held["burn"]) & candidate_ids,
+            "owned_next": held["next"]["work_id"],
+        } == {
+            "blocked_ready": set(),
+            "blocked_mcp": set(),
+            "blocked_burn": set(),
+            "blocked_next": None,
+            "owned_ready": {direct},
+            "owned_mcp": {direct},
+            "owned_burn": {direct},
+            "owned_next": direct,
+        }
+        assert all(
+            {"work_id": work_id, "bucket": "open-blockers"} in blocked["next"]["considered"]
+            for work_id in candidate_ids
+        )
+        assert {"work_id": member, "bucket": "ownership-conflict"} in held["next"]["considered"]
 
 
 def test_dependency_edge_batch_route_commits_all_or_none(tmp_path, monkeypatch):

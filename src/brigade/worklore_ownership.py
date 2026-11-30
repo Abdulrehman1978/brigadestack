@@ -427,6 +427,23 @@ def _authorize(
         raise store.WorkloreForbidden("ownership holder does not match", code="holder-mismatch")
 
 
+def _assert_event_capacity(conn: sqlite3.Connection, work_id: str, action: str) -> None:
+    count = conn.execute(
+        f"SELECT COUNT(*) FROM work_events WHERE work_id=? AND {_EVENT_PREDICATE}", (work_id, *EVENT_TYPES.values())
+    ).fetchone()[0]
+    maximum = (
+        OFFER_MAX_PRIOR_EVENTS
+        if action in {"offer", "handoff", "take"}
+        else ITEM_MAX_OWNERSHIP_TOTAL - 1
+        if action in {"release", "withdraw", "recover"}
+        else ITEM_MAX_OWNERSHIP_EVENTS - 1
+    )
+    if count > maximum:
+        raise store.WorkloreConflict(
+            "ownership event capacity exhausted; successor item required", code="ownership-capacity-exhausted"
+        )
+
+
 def expired(snapshot: Mapping[str, Any], now: str) -> bool:
     """Only a valid explicit campaign deadline expires. Legacy holders stay reserved."""
     deadline = snapshot.get("expires_at")
@@ -702,20 +719,7 @@ def ownership_action(
             raise store.WorkloreConflict("terminal work item refuses ownership progress", code="ownership-conflict")
         if "target_node" in body:
             _enrolled(conn, body["target_node"])
-        count = conn.execute(
-            f"SELECT COUNT(*) FROM work_events WHERE work_id=? AND {_EVENT_PREDICATE}", (work_id, *EVENT_TYPES.values())
-        ).fetchone()[0]
-        maximum = (
-            OFFER_MAX_PRIOR_EVENTS
-            if action in {"offer", "handoff", "take"}
-            else ITEM_MAX_OWNERSHIP_TOTAL - 1
-            if action in {"release", "withdraw", "recover"}
-            else ITEM_MAX_OWNERSHIP_EVENTS - 1
-        )
-        if count > maximum:
-            raise store.WorkloreConflict(
-                "ownership event capacity exhausted; successor item required", code="ownership-capacity-exhausted"
-            )
+        _assert_event_capacity(conn, work_id, action)
         if action in {"accept", "take"}:
             from .worklore_edges import assert_claimable
 

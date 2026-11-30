@@ -634,14 +634,14 @@ def _ack_payload(
     return {key: payload[key] for key in ACK_PUBLIC_KEYS}
 
 
-def _work_next(conn: Any, body: Mapping[str, Any]) -> dict[str, Any]:
+def _work_next(conn: Any, body: Mapping[str, Any], caller_node: str) -> dict[str, Any]:
     """Read-only next-burn-item lookup. Never reserves, persists, or dispatches."""
     unknown = sorted(set(body).difference({"action", "consumer", "workload"}))
     if unknown:
         raise _error("invalid-request", f"unknown work-next field(s): {', '.join(unknown)}")
     consumer = _text(body.get("consumer"), "consumer", required=False) or "brigade-run"
     workload = _text(body.get("workload"), "workload", required=False) or "general"
-    return fleet_hub_routing.work_next(conn, consumer=consumer, workload=workload)
+    return fleet_hub_routing.work_next(conn, consumer=consumer, workload=workload, caller_node=caller_node)
 
 
 def _place(conn: Any, body: Mapping[str, Any], caller_node: str) -> tuple[int, dict[str, Any]]:
@@ -680,6 +680,10 @@ def handle_policy(
     if action == "place":
         assert caller_node is not None
         return _place(conn, body, caller_node)
+    if action == "work-next":
+        if caller_node is None:
+            raise _error("auth-failed", "a node token is required to read the next burn item", status=403)
+        return 200, _work_next(conn, body, caller_node)
     opened = False
     if conn.in_transaction is False:
         conn.execute("BEGIN IMMEDIATE")
@@ -817,10 +821,6 @@ def handle_policy(
                 raise _error("auth-failed", "a node token is required to route", status=403)
             routed = {key: value for key, value in body.items() if key != "action"}
             status_payload = (200, fleet_hub_routing.public_route(fleet_hub_routing.route(conn, routed, caller_node)))
-        elif action == "work-next":
-            if caller_node is None:
-                raise _error("auth-failed", "a node token is required to read the next burn item", status=403)
-            status_payload = (200, _work_next(conn, body))
         elif action == "reservation-accept":
             assert caller_node is not None
             status_payload = (200, _accept_reservation(conn, body, caller_node))
