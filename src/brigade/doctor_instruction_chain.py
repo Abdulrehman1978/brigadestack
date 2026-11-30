@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import shlex
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import extras
 from .codex_user_config import read_user_base_cap
 from .station import CheckResult, DoctorContext
+
+if TYPE_CHECKING:
+    from .doctor import ScopedCheckResult
 
 CHECK_NAME = "instruction-chain: codex"
 _CODEX_CHAIN_VERSION = "0.160.0"
@@ -35,12 +39,16 @@ def station_checks(ctx: DoctorContext) -> list[CheckResult]:
 
 
 def print_condensed_footer(
-    visible: int, total: int, target: Path | None, cwd: Path | None, harness: str, operator: bool
+    checks: Sequence[ScopedCheckResult], total: int, target: Path | None, cwd: Path | None, harness: str, operator: bool
 ) -> None:
     """Show a full-report hint with the same instruction scope when checks are hidden."""
+    from .doctor import ACTIONABLE_STATUSES
+
+    visible = len(checks)
     if visible == total:
         return
-    kind = "checks" if cwd is not None else "actionable checks"
+    actionable = sum(check[0] in ACTIONABLE_STATUSES for check in checks)
+    shown = f"{visible} checks" if cwd is not None else f"{actionable} actionable checks"
     argv = ["brigade", "doctor", "--full"]
     if cwd is not None:
         argv.extend(["--harness", harness, "--target", str(target or Path(".")), f"--cwd={cwd}"])
@@ -51,7 +59,7 @@ def print_condensed_footer(
         if all(arg.isprintable() and "`" not in arg for arg in argv)
         else "rerun with --full"
     )
-    print(f"\nshowing {visible} {kind}; {hint} to show all checks")
+    print(f"\nshowing {shown}; {hint} to show all checks")
 
 
 def _bytes(value: int) -> str:

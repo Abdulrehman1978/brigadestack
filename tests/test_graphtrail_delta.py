@@ -85,6 +85,31 @@ def test_capture_before_still_fails_open_for_regular_exceptions(monkeypatch, tmp
     assert "OSError: graph unavailable" in result["summary"]
 
 
+def test_capture_before_preserves_completed_sync_when_snapshot_raises(monkeypatch, tmp_path):
+    db = engine_paths.code_graph_db(tmp_path).path
+    db.parent.mkdir(parents=True)
+    db.touch()
+    monkeypatch.setattr(code_graph_delta, _ENGINE_PATH_ATTR, lambda: "engine")
+    monkeypatch.setattr(code_graph_background, "windows_foreground_sync", lambda _binary: "enabled")
+    sync = {"returncode": 0, "timed_out": False}
+    monkeypatch.setattr(code_graph_delta, _ENGINE_RUN_ATTR, lambda *args, **kwargs: sync)
+
+    def fail_backup(*args, **kwargs):
+        raise OSError("snapshot could not be written")
+
+    monkeypatch.setattr(code_graph_delta, "_backup_sqlite", fail_backup)
+    run_dir = tmp_path / "receipt"
+    run_dir.mkdir()
+    before = code_graph_delta.capture_before(tmp_path, run_dir)
+    receipt = code_graph_delta.capture_after_and_diff(tmp_path, run_dir, before)
+
+    assert receipt["status"] == "capture_failed"
+    assert "OSError: snapshot could not be written" in receipt["summary"]
+    assert receipt["commands"]["before_sync"] == sync
+    assert receipt["snapshots"]["before"]["timed_out"] is False
+    assert receipt["windows_foreground_sync"] == "enabled"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="shebang stub engine")
 def test_capture_before_indexes_a_fresh_repo_at_the_canonical_path(monkeypatch, tmp_path):
     repo = tmp_path / "repo"
@@ -178,7 +203,8 @@ def fake_digest_engine(monkeypatch, tmp_path):
 
     monkeypatch.setattr(code_graph_delta, _ENGINE_PATH_ATTR, lambda: "fake-engine")
     monkeypatch.setattr(code_graph_delta, "_timed_snapshot", snapshot)
-    monkeypatch.setattr(code_graph_background, "may_run_killable_foreground_sync", lambda: True)
+    monkeypatch.setattr(code_graph_background, "windows_foreground_sync", lambda *args: None)
+    monkeypatch.setattr(code_graph_delta, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(subprocess, "run", engine)
     monkeypatch.delenv(engine_paths.CODE_GRAPH_DB_ENV, raising=False)
 
@@ -358,7 +384,7 @@ def test_digest_probes_share_spare_baseline_capture_budget(
 
 
 def test_background_only_graph_capture_does_not_probe_digest(fake_digest_engine, monkeypatch):
-    monkeypatch.setattr(code_graph_background, "may_run_killable_foreground_sync", lambda: False)
+    monkeypatch.setattr(code_graph_background, "windows_foreground_sync", lambda *args: "deferred_engine_unknown")
     monkeypatch.setattr(code_graph_background, "status_or_start", lambda *args, **kwargs: None)
     monkeypatch.setattr(code_graph_background, "index_ready", lambda db: True)
     monkeypatch.setattr(code_graph_background, "last_engine_lock_refusal", lambda *args: None)

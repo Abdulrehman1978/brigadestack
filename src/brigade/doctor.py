@@ -32,6 +32,7 @@ INFO = "INFO"
 SCOPE_TARGET = "target"
 SCOPE_OPERATOR = "operator"
 ACTIONABLE_STATUSES = frozenset({FAIL, WARN, MANUAL})
+WINDOWS_FOREGROUND_SYNC_CHECK = "Windows foreground graph sync"
 ADAPTER_CHECK_PREFIX = "adapter: "
 # Wired workspaces with no ledger append for this many days are dormant (#734).
 OUTCOME_LEDGER_STALE_DAYS = 7
@@ -1899,10 +1900,11 @@ def _report(
         f"{counts[FAIL]} failed, {counts[MANUAL]} manual, {counts[INFO]} info"
     )
 
+    visible_names = {WINDOWS_FOREGROUND_SYNC_CHECK}
+    if cwd is not None:
+        visible_names.add(codex_chain.CHECK_NAME)
     visible_checks = [
-        check
-        for check in scoped_checks
-        if full or check[0] in ACTIONABLE_STATUSES or (cwd is not None and check[1] == codex_chain.CHECK_NAME)
+        check for check in scoped_checks if full or check[0] in ACTIONABLE_STATUSES or check[1] in visible_names
     ]
     target_checks = [check for check in visible_checks if _check_scope(check) == SCOPE_TARGET]
     operator_checks = [check for check in visible_checks if _check_scope(check) == SCOPE_OPERATOR]
@@ -1933,7 +1935,7 @@ def _report(
         print(_OPERATOR_SECTION_HEADER)
         _emit_grouped(operator_checks)
 
-    codex_chain.print_condensed_footer(len(visible_checks), len(scoped_checks), target, cwd, harness, operator)
+    codex_chain.print_condensed_footer(visible_checks, len(scoped_checks), target, cwd, harness, operator)
 
     print()
     print(f"summary: {len(scoped_checks)} checks, {counts[FAIL]} failed, {counts[MANUAL]} manual")
