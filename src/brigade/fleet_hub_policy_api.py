@@ -680,15 +680,15 @@ def handle_policy(
     if action == "place":
         assert caller_node is not None
         return _place(conn, body, caller_node)
-    if action == "work-next":
-        if caller_node is None:
-            raise _error("auth-failed", "a node token is required to read the next burn item", status=403)
-        return 200, _work_next(conn, body, caller_node)
     opened = False
-    if conn.in_transaction is False:
-        conn.execute("BEGIN IMMEDIATE")
-        opened = True
     try:
+        if action == "work-next":
+            if caller_node is None:
+                raise _error("auth-failed", "a node token is required to read the next burn item", status=403)
+            return 200, _work_next(conn, body, caller_node)
+        if conn.in_transaction is False:
+            conn.execute("BEGIN IMMEDIATE")
+            opened = True
         if action == "preview":
             expected_version = _int(body.get("expected_version"), "expected_version")
             reason = _text(body.get("reason"), "reason")

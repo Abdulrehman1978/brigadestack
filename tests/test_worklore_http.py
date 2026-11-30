@@ -1800,6 +1800,121 @@ def test_candidate_surfaces_follow_hub_dependency_and_ownership(tmp_path, monkey
         assert {"work_id": member, "bucket": "ownership-conflict"} in held["next"]["considered"]
 
 
+@pytest.mark.parametrize("scenario", ["normal", "graph-capped", "no-campaign-tables"])
+def test_node_candidates_respect_noncampaign_reservations(tmp_path, monkeypatch, scenario):
+    from brigade import worklore_edges
+
+    monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
+    with _hub(tmp_path) as hub:
+        with closing(fleet_hub.open_db(hub[2])) as conn:
+            tokens = {node: fleet_hub.add_node(conn, node, node)[1] for node in ("node-a", "node-b")}
+
+            def seed(title, rank):
+                item = store.create_item(
+                    conn,
+                    {
+                        "title": title,
+                        "kind": "other",
+                        "acceptance": ["Done"],
+                        "burn_eligible": True,
+                        "execution_mode": "agent",
+                        "burn_rank": rank,
+                    },
+                    actor_id="admin",
+                )
+                work_id = item["work_id"]
+                store.transition(conn, work_id, to_status="ready", expected_version=1, actor_id="admin")
+                return work_id
+
+            held, offered, handoff, free = (
+                seed(title, rank) for rank, title in enumerate(("Held", "Offered", "Handoff", "Free"), 1)
+            )
+            nonce = urlsafe_b64encode(b"a" * 32).decode().rstrip("=")
+            for work_id, target in ((held, "node-a"), (offered, "node-b"), (handoff, "node-a")):
+                ownership.ownership_action(
+                    conn,
+                    work_id,
+                    {
+                        "action": "offer",
+                        "target_node": target,
+                        "exclusions": [],
+                        "authorization_ref": "fixture-grant",
+                        "attempt_budget": {"cap": 2, "source_ref": "fixture-budget"},
+                    },
+                    expected_revision=0,
+                    idempotency_key="offer",
+                    actor_id="admin",
+                    actor_type="operator",
+                    is_admin=True,
+                )
+                if work_id != offered:
+                    ownership.ownership_action(
+                        conn,
+                        work_id,
+                        {"action": "accept", "generation": 0},
+                        expected_revision=1,
+                        idempotency_key="accept",
+                        actor_id="node-a",
+                        actor_type="node",
+                        holder_nonce=nonce,
+                    )
+            ownership.ownership_action(
+                conn,
+                handoff,
+                {"action": "handoff", "generation": 1, "target_node": "node-b"},
+                expected_revision=2,
+                idempotency_key="handoff",
+                actor_id="node-a",
+                actor_type="node",
+                holder_nonce=nonce,
+            )
+            if scenario == "graph-capped":
+                prerequisite, linked = seed("Prerequisite", 5), seed("Linked", 6)
+                worklore_edges.add_edge(conn, {"source": prerequisite, "target": linked, "type": "blocks"})
+                monkeypatch.setattr(worklore_edges, "READY_MAX_ITEMS", 1)
+            elif scenario == "no-campaign-tables":
+                conn.execute("DROP TABLE work_campaign_members")
+                conn.execute("DROP TABLE work_campaigns")
+            before = conn.execute("SELECT COUNT(*) FROM work_events").fetchone()[0]
+
+        for node, expected in (("node-a", [free]), ("node-b", [offered, handoff, free])):
+            token = tokens[node]
+            status, ready = _request(hub, "GET", "/work/queue/ready", token=token)
+            if scenario == "graph-capped":
+                assert (status, ready["code"]) == (409, "ready-graph-too-large")
+            else:
+                assert status == 200
+                assert {item["work_id"] for item in ready["items"]} == set(expected)
+            status, burn = _request(hub, "GET", "/work/queue/burn", token=token)
+            assert status == 200
+            assert [item["work_id"] for item in burn["items"]] == expected
+            assert burn["exclusions"]["ownership-conflict"] == 4 - len(expected)
+            if scenario == "graph-capped":
+                assert burn["exclusions"]["ready-graph-too-large"] == 2
+            status, next_item = _request(hub, "POST", "/policy", token=token, body={"action": "work-next"})
+            assert status == 200
+            assert next_item["work_id"] == expected[0]
+            assert next_item["considered"] == [
+                {"work_id": work_id, "bucket": "ownership-conflict"}
+                for work_id in ([held, offered, handoff] if node == "node-a" else [held])
+            ]
+
+        status, admin_burn = _request(hub, "GET", "/work/queue/burn", token=ADMIN_TOKEN)
+        assert status == 200
+        assert [item["work_id"] for item in admin_burn["items"]] == [held, offered, handoff, free]
+        with closing(fleet_hub.open_db(hub[2])) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM work_events").fetchone()[0] == before
+
+
+def test_node_candidate_refuses_partial_campaign_schema(tmp_path):
+    from brigade.worklore_campaigns import CandidateAuthority
+
+    with closing(_http_conn(tmp_path)) as conn:
+        conn.execute("DROP TABLE work_campaign_members")
+        item = store.create_item(conn, {"title": "Fixture", "kind": "other"}, actor_id="admin")
+        assert CandidateAuthority(conn, "node-a", store._utc_now()).refusal(item["work_id"]) == "unreadable"
+
+
 def test_dependency_edge_batch_route_commits_all_or_none(tmp_path, monkeypatch):
     monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
     with _hub(tmp_path) as hub:

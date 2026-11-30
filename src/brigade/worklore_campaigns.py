@@ -609,7 +609,7 @@ def _at_capacity(conn: sqlite3.Connection, campaign_key: str, node: str, now: st
 
 
 class CandidateAuthority:
-    """Read campaign authority once per candidate and occupancy once per campaign."""
+    """Read shared ownership per candidate and occupancy once per campaign."""
 
     def __init__(self, conn: sqlite3.Connection, node: str | None, now: str) -> None:
         self.conn = conn
@@ -621,12 +621,30 @@ class CandidateAuthority:
         try:
             member = member_campaign(self.conn, work_id)
         except sqlite3.OperationalError as exc:
-            if str(exc).startswith("no such table"):
-                return None
-            raise
-        if member is None:
-            return None
+            if str(exc) not in {"no such table: work_campaign_members", "no such table: work_campaigns"}:
+                raise
+            if (
+                self.node is not None
+                and self.conn.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('work_campaign_members', 'work_campaigns')"
+                ).fetchone()
+            ):
+                return "unreadable"
+            member = None
         try:
+            if member is None:
+                if self.node is None:
+                    return None
+                current = ownership._current(self.conn, work_id)
+                if current["state"] == "unowned":
+                    return None
+                # An offer or pending handoff admits only its named recipient.
+                # Legacy reservations have no deadline that a read can expire.
+                if current["state"] not in {"offered", "handoff-pending"} or current["offered_to"] != self.node:
+                    return "ownership-conflict"
+                ownership._enrolled(self.conn, self.node)
+                ownership._assert_event_capacity(self.conn, work_id, "accept")
+                return None
             if self.node is not None:
                 ownership._enrolled(self.conn, self.node)
             item = store._loaded_item(self.conn, work_id) if item is None else item
@@ -645,6 +663,10 @@ class CandidateAuthority:
             return exc.code
         except (WorkloreValidationError, store.WorkloreNotFound, ValueError, TypeError, KeyError):
             return "unreadable"
+        except sqlite3.OperationalError as exc:
+            if str(exc) == "no such table: work_events":
+                return "unreadable"
+            raise
         return None
 
 

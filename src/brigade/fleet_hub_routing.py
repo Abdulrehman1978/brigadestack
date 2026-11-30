@@ -177,7 +177,7 @@ def _lookup_work(conn: sqlite3.Connection, work_id: str) -> Mapping[str, Any] | 
     return callback(conn, work_id)
 
 
-def evaluate_work_item(item: Mapping[str, Any] | None) -> dict[str, Any]:
+def evaluate_work_item(item: Mapping[str, Any] | None, *, now: datetime | None = None) -> dict[str, Any]:
     """Read-only ready/authorized check. Never transitions Worklore state."""
     if item is None:
         return {"ok": False, "reason": "work-missing"}
@@ -203,14 +203,17 @@ def evaluate_work_item(item: Mapping[str, Any] | None) -> dict[str, Any]:
         return {"ok": False, "reason": "work-held", "detail": "source-policy"}
     try:
         bucket = exclusion_bucket(
-            item, source_policies, now=_now(), campaign_excluded=item.get("campaign_excluded") is True
+            item,
+            source_policies,
+            now=_now() if now is None else now,
+            campaign_excluded=item.get("campaign_excluded") is True,
         )
     except Exception:
         return {"ok": False, "reason": "work-held", "detail": "worklore-unavailable"}
     if bucket is not None:
         return {"ok": False, "reason": "work-held", "detail": bucket}
     spend_by = _parse_stamp(item.get("spend_by") if isinstance(item.get("spend_by"), str) else None)
-    if spend_by is not None and spend_by <= _now():
+    if spend_by is not None and spend_by <= (_now() if now is None else now):
         return {"ok": False, "reason": "work-held", "detail": "spend-by"}
     return {"ok": True, "reason": None}
 
@@ -1501,6 +1504,7 @@ def _work_next_in_snapshot(
     from .worklore_store import BURN_SCAN_MAX, _BURN_ORDER_SQL
 
     checks = CandidateChecks(conn, caller_node)
+    now = datetime.fromisoformat(checks.now)
     try:
         rows = conn.execute(
             f"SELECT work_id FROM work_items ORDER BY {_BURN_ORDER_SQL} LIMIT ?",
@@ -1520,7 +1524,7 @@ def _work_next_in_snapshot(
             if len(considered) < WORK_NEXT_CONSIDERED_MAX:
                 considered.append({"work_id": work_id, "bucket": missing_bucket})
             continue
-        verdict = evaluate_work_item(item)
+        verdict = evaluate_work_item(item, now=now)
         bucket = (
             checks.refusal(work_id, item)
             if verdict["ok"]

@@ -254,6 +254,22 @@ def test_excluded_items_are_reported_as_buckets(conn):
     assert result["route"]["selected"] == {"machine": "worker-linux-1", "seat": "seat-grok"}
 
 
+def test_work_next_uses_snapshot_time_across_candidate_deadlines(conn, monkeypatch):
+    start = _now()
+    later = start + timedelta(seconds=1)
+    elapsed = _seed(conn, "Spend deadline reached", rank=1, spend_by=start.isoformat())
+    available = _seed(conn, "Spend deadline after snapshot", rank=2, spend_by=later.isoformat())
+    _seed(conn, "Fallback", rank=3)
+    monkeypatch.setattr(worklore_store, "_utc_now", start.isoformat)
+    ticks = iter((start, later))
+    monkeypatch.setattr(fleet_hub_routing, "_now", lambda: next(ticks, later))
+
+    result = fleet_hub_routing.work_next(conn)
+
+    assert result["work_id"] == available
+    assert result["considered"] == [{"work_id": elapsed, "bucket": "spend-by"}]
+
+
 def test_source_policy_exclusion_is_respected(conn):
     work_id = _seed(conn, "Imported item", rank=1)
     conn.execute(
@@ -412,6 +428,22 @@ def test_http_auth_node_token_ok_no_token_denied(tmp_path, monkeypatch):
         assert status == 200, payload
         assert payload["schema"] == fleet_hub_routing.WORK_NEXT_SCHEMA
         assert payload["route"]["reason"] == "no-eligible-work"
+
+
+def test_http_work_next_invalid_text_keeps_structured_policy_error(tmp_path):
+    with _hub(tmp_path) as hub:
+        with fleet_hub.open_db(hub[2]) as db:
+            _node, node_token = fleet_hub.add_node(db, CONTROLLER, "controller")
+        status, payload = _request(
+            hub, "POST", "/policy", token=node_token, body={"action": "work-next", "workload": "invalid\u0080text"}
+        )
+        assert status == 400, payload
+        assert payload == {
+            "error": {
+                "code": "invalid-request",
+                "message": "fleet routing field 'workload' must not contain control characters",
+            }
+        }
 
 
 def test_cli_json_reports_item_machine_seat_and_reason(monkeypatch, capsys):
