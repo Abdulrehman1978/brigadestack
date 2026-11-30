@@ -9,7 +9,7 @@ from typing import Any
 from . import memory_proposal_io as io
 from . import memory_proposals as legacy
 from .memory_reflect_candidates import _evidence_id
-from .memory_claim_blocks import ANCHOR_SUFFIX, claim_spans
+from .memory_claim_blocks import ANCHOR_SUFFIX, claim_spans, strip_hub_anchors
 
 ANCHOR = ANCHOR_SUFFIX
 ANCHOR_ID = re.compile(r"c-[0-9a-f]{6}\Z")
@@ -20,6 +20,8 @@ def claim_body(text: str) -> str:
     """Remove suffixes only from addressable claims; retain all other bytes."""
     offset = legacy._body_offset(text)
     body = text[offset:]
+    if "brigade:human-owned" in body:
+        return strip_hub_anchors(body)
     for span in reversed(claim_spans(text, offset)):
         match = ANCHOR.search(text[span.start : span.end])
         if match:

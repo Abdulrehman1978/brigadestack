@@ -64,6 +64,17 @@ CASES = [
     ("hard-break", "Claim.  \ncontinued.\t\n"),
     ("unicode", "Caf\u00e9.\n\nTwo.\n"),
     ("unicode-line-separator", "Caf\u00e9.\u2028continues.\n"),
+    (
+        "human-owned-crlf",
+        "Café. ^c-123456\r\n<!-- brigade:human-owned -->  \r\n"
+        "- Human notes\r\n  - Nested item. ^c-abcdef\r\n"
+        "<!-- /brigade:human-owned -->\t\r\nAfter.\r\n",
+    ),
+    (
+        "code-inside-human-owned",
+        "Before.\n\n<!-- brigade:human-owned -->\n```\nOwned.\n"
+        "```\n<!-- /brigade:human-owned -->\nAfter.\n",
+    ),
     ("non-white-control", "\u001cClaim.\n"),
 ]
 

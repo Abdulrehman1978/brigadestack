@@ -3,6 +3,12 @@
 use super::ids;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
+use std::ops::Range;
+
+const OWNED_OPEN: &str = "<!-- brigade:human-owned -->";
+const OWNED_CLOSE: &str = "<!-- /brigade:human-owned -->";
+pub(super) const OWNED_MARKERS_INVALID: &str = "memory_human_owned_markers_require_manual_edit";
+pub(super) const OWNED_BLOCK_MANUAL: &str = "memory_human_owned_block_requires_manual_edit";
 
 pub fn anchor(id: &str) -> bool {
     id.len() == 8
@@ -14,16 +20,119 @@ pub fn anchor(id: &str) -> bool {
 fn bullet(line: &str) -> bool {
     ["- ", "+ ", "* "].iter().any(|s| line.starts_with(s))
 }
+
+fn marker_line(line: &str) -> &str {
+    line.strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(line)
+        .trim_end_matches([' ', '\t'])
+}
+
+fn code_fence(line: &str, fence: &mut Option<(char, usize)>) -> bool {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
+    let width = marker
+        .map(|m| trimmed.chars().take_while(|c| *c == m).count())
+        .unwrap_or(0);
+    if let Some((m, n)) = *fence {
+        if marker == Some(m) && width >= n && trimmed[width..].trim().is_empty() {
+            *fence = None;
+        }
+        return true;
+    }
+    if width >= 3 {
+        *fence = Some((marker.unwrap(), width));
+        return true;
+    }
+    false
+}
+
+/// Fence lines and their terminators belong to the protected byte range.
+fn owned_ranges(text: &str) -> Result<Vec<Range<usize>>, &'static str> {
+    if !text.contains("brigade:human-owned") {
+        return Ok(Vec::new());
+    }
+    let header_len = super::proposal_metadata::front_bytes(text)
+        .map_err(|_| OWNED_MARKERS_INVALID)?
+        .map_or(0, |(header, _)| header.len());
+    let mut ranges = Vec::new();
+    let mut open = None;
+    let mut fence = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let end = offset + line.len();
+        let in_code = offset >= header_len && code_fence(line, &mut fence);
+        if line.contains("<!--") && line.contains("brigade:human-owned") {
+            if offset < header_len || in_code {
+                return Err(OWNED_MARKERS_INVALID);
+            }
+            match (marker_line(line), open) {
+                (OWNED_OPEN, None) => open = Some(offset),
+                (OWNED_CLOSE, Some(start)) => {
+                    ranges.push(start..end);
+                    open = None;
+                }
+                _ => return Err(OWNED_MARKERS_INVALID),
+            }
+        }
+        offset = end;
+    }
+    if open.is_some() {
+        return Err(OWNED_MARKERS_INVALID);
+    }
+    Ok(ranges)
+}
+
+/// Keep the normal write format for ordinary cards. Text transforms on marked
+/// cards already copy the body and must not normalize those stored bytes.
+pub(super) fn normalize_edit(text: String) -> String {
+    if owned_ranges(&text).is_ok_and(|ranges| !ranges.is_empty()) {
+        text
+    } else {
+        ids::normalize(&text)
+    }
+}
+
+pub(super) fn ownership_hold(
+    before: &str,
+    after: &str,
+    state_changed: bool,
+) -> Option<&'static str> {
+    let (before_ranges, after_ranges) = match (owned_ranges(before), owned_ranges(after)) {
+        (Ok(before), Ok(after)) => (before, after),
+        _ => return Some(OWNED_MARKERS_INVALID),
+    };
+    if (state_changed && (!before_ranges.is_empty() || !after_ranges.is_empty()))
+        || !before_ranges
+            .into_iter()
+            .map(|range| &before[range])
+            .eq(after_ranges.into_iter().map(|range| &after[range]))
+    {
+        return Some("human_owned_block_requires_review");
+    }
+    None
+}
+
 /// Exact byte ranges, excluding the final newline. Unknown containers, tables,
 /// HTML, references and code are deliberately refused rather than re-addressed.
 fn spans(text: &str) -> Vec<(usize, usize)> {
+    owned_ranges(text).map_or_else(|_| Vec::new(), |owned| addressable_spans(text, &owned))
+}
+
+fn addressable_spans(text: &str, owned: &[Range<usize>]) -> Vec<(usize, usize)> {
     // Raw HTML can span blank lines and nested containers. Until this bounded
-    // classifier can prove its extent, the entire card stays opaque.
-    if text.contains('<') {
+    // classifier can prove its extent, only ownership markers are exempt.
+    if text.contains('<')
+        && (owned.is_empty()
+            || text.split_inclusive('\n').any(|line| {
+                line.contains('<') && !matches!(marker_line(line), OWNED_OPEN | OWNED_CLOSE)
+            }))
+    {
         return Vec::new();
     }
 
     let mut result = Vec::new();
+    let mut owned = owned.iter().peekable();
     let mut offset = 0;
     let mut front = text.starts_with("---\n") || text.starts_with("---\r\n");
     let mut fence: Option<(char, usize)> = None;
@@ -41,18 +150,26 @@ fn spans(text: &str) -> Vec<(usize, usize)> {
             offset += line.len();
             continue;
         }
-        let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
-        let width = marker
-            .map(|m| trimmed.chars().take_while(|c| *c == m).count())
-            .unwrap_or(0);
-        if let Some((m, n)) = fence {
-            if marker == Some(m) && width >= n && trimmed[width..].trim().is_empty() {
-                fence = None;
+        if owned.peek().is_some_and(|range| range.contains(&offset)) {
+            if let Some(s) = start.take() {
+                if !opaque {
+                    result.push((s, end));
+                }
             }
+            opaque = false;
+            offset += line.len();
+            if owned.peek().is_some_and(|range| range.end == offset) {
+                owned.next();
+            }
+            continue;
+        }
+        let inside_code = fence.is_some();
+        let code = code_fence(raw, &mut fence);
+        if inside_code {
             offset += line.len();
             continue;
         }
-        if raw.is_empty() || bullet(raw) || width >= 3 {
+        if raw.is_empty() || bullet(raw) || code {
             if let Some(s) = start.take() {
                 if !opaque {
                     result.push((s, end));
@@ -60,9 +177,7 @@ fn spans(text: &str) -> Vec<(usize, usize)> {
             }
             opaque = false;
         }
-        if width >= 3 {
-            fence = Some((marker.unwrap(), width));
-        } else if !raw.is_empty() {
+        if !code && !raw.is_empty() {
             if start.is_none() {
                 start = Some(offset);
             }
@@ -108,6 +223,7 @@ fn id_counts(text: &str) -> std::collections::BTreeMap<String, usize> {
 /// Add only suffix bytes and the reservations for the ids this transform
 /// mints. Every anchor spelling stays reserved, even in opaque text.
 pub fn anchor_blocks(text: &str, card_id: &str) -> Result<String, &'static str> {
+    let owned = owned_ranges(text)?;
     let mut used = BTreeSet::new();
     for (i, _) in text.match_indices('^') {
         if let Some(id) = text.get(i + 1..i + 9).filter(|id| anchor(id)) {
@@ -123,7 +239,7 @@ pub fn anchor_blocks(text: &str, card_id: &str) -> Result<String, &'static str> 
     let mut result = text.to_string();
     let mut edits = Vec::new();
     let mut seen = BTreeSet::new();
-    for (position, (start, end)) in spans(text).into_iter().enumerate() {
+    for (position, (start, end)) in addressable_spans(text, &owned).into_iter().enumerate() {
         let block = &text[start..end];
         if let Some((_, _, id)) = suffix(block) {
             if !seen.insert(id) {
@@ -274,9 +390,19 @@ pub fn pin(text: &str, id: &str, hash: &str) -> Result<Json, &'static str> {
     if !anchor(id) {
         return Err("invalid block id");
     }
+    let owned = owned_ranges(text)?;
+    for range in &owned {
+        let slice = &text[range.clone()];
+        if slice
+            .match_indices('^')
+            .any(|(i, _)| slice.get(i + 1..i + 1 + id.len()) == Some(id))
+        {
+            return Err(OWNED_BLOCK_MANUAL);
+        }
+    }
     let mut seen = BTreeSet::new();
     let mut found = None;
-    for (start, end) in spans(text) {
+    for (start, end) in addressable_spans(text, &owned) {
         let block = &text[start..end];
         if let Some((_, _, name)) = suffix(block) {
             if !seen.insert(name) {
@@ -365,7 +491,7 @@ pub fn apply(text: &str, op: &Json) -> Result<(String, Json), &'static str> {
         }
         _ => return Err("unsupported typed block op"),
     }
-    let result = ids::normalize(&result);
+    let result = normalize_edit(result);
     if result.len() > ids::MAX_TEXT_BYTES {
         return Err("result exceeds card byte limit");
     }

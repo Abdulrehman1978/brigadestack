@@ -158,6 +158,123 @@ async fn fleet_verifier_correction_applies_with_current_admission() {
     );
 }
 
+const OWNED: &str = "<!-- brigade:human-owned -->\n- Human notes  \n  - Nested item. ^c-012345\n<!-- /brigade:human-owned -->\n";
+
+#[tokio::test]
+async fn verifier_correction_preserves_human_owned_bytes_and_keeps_cas() {
+    for concurrent_edit in [false, true] {
+        let h = compensation_hub().await;
+        let previous = card(&h, FIXTURE_SCOPE, "a").await;
+        let text = format!("{OLD}\n\n{OWNED}");
+        let put = h
+            .put(
+                ADMIN_TOKEN,
+                FIXTURE_SCOPE,
+                "a",
+                previous["revision"].as_i64(),
+                &text,
+            )
+            .await;
+        assert_eq!(put.status, 201, "{put:?}");
+        let id = verifier_correction(&h, "a", "agent:dot/workspace-a/manifest-a").await;
+        assert_eq!(publish(&h, ADMIN_TOKEN, "correct").await.status, 201);
+        if concurrent_edit {
+            let edited = format!("{text}\nHuman edit after submission.\n");
+            let put = h
+                .put(ADMIN_TOKEN, FIXTURE_SCOPE, "a", Some(rev(&put)), &edited)
+                .await;
+            assert_eq!(put.status, 201, "{put:?}");
+        }
+        let before = card(&h, FIXTURE_SCOPE, "a").await;
+        let events = h.events();
+        let applied = apply(&h, &id, json!(["replace_block", "append_evidence"])).await;
+        let after = card(&h, FIXTURE_SCOPE, "a").await;
+        if concurrent_edit {
+            assert_eq!(applied.status, 409, "{applied:?}");
+            assert_eq!(applied.body["error"], "memory_base_mismatch", "{applied:?}");
+            assert_eq!(after, before);
+            assert_eq!(h.events(), events);
+        } else {
+            assert_eq!(applied.body["state"], "applied", "{applied:?}");
+            assert_eq!(applied.body["decision_mode"], "automatic");
+            assert_ne!(after["revision"], before["revision"]);
+            assert!(after["text"].as_str().unwrap().contains(OWNED));
+            assert!(
+                after["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Use the scoped gate. ^c-abcdef")
+            );
+            let restored = compensate(&h, &id).await;
+            assert_eq!(restored.body["state"], "applied", "{restored:?}");
+            assert_eq!(restored.body["decision_mode"], "automatic");
+            assert_eq!(card(&h, FIXTURE_SCOPE, "a").await["text"], before["text"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn targeting_a_human_owned_anchor_refuses_the_entire_submission() {
+    let h = compensation_hub().await;
+    let previous = card(&h, FIXTURE_SCOPE, "a").await;
+    let text = format!("{OLD}\n\n{OWNED}");
+    let put = h
+        .put(
+            ADMIN_TOKEN,
+            FIXTURE_SCOPE,
+            "a",
+            previous["revision"].as_i64(),
+            &text,
+        )
+        .await;
+    assert_eq!(put.status, 201, "{put:?}");
+    let before = card(&h, FIXTURE_SCOPE, "a").await;
+    let events = h.events();
+    let surrounding = op(FIXTURE_SCOPE, "a", rev(&put));
+    let mut owned = surrounding.clone();
+    owned["block_id"] = json!("c-012345");
+    owned["expected_block_hash"] = json!(ids::sha256_hex(b"  - Nested item. ^c-012345"));
+    let refusal = submit(&h, AGENT_TOKEN, vec![surrounding, owned]).await;
+    assert_eq!(refusal.status, 422, "{refusal:?}");
+    assert_eq!(
+        code(&refusal),
+        "memory_human_owned_block_requires_manual_edit"
+    );
+    assert_eq!(refusal.body["ops"][0]["valid"], true);
+    assert_eq!(
+        refusal.body["ops"][1]["reason"],
+        "memory_human_owned_block_requires_manual_edit"
+    );
+    assert_eq!(card(&h, FIXTURE_SCOPE, "a").await, before);
+    assert_eq!(h.events(), events);
+}
+
+#[tokio::test]
+async fn retiring_a_human_owned_duplicate_requires_review() {
+    use super::{merge_drift_tests as merge, ranking_gate_tests::Real};
+    let text = format!("{OLD}\n\n{OWNED}");
+    let r = Real::new(&[(merge::KEEP, &text), (merge::GONE, &text)]).await;
+    let opened = merge::open(&r).await;
+    let before = [
+        card(&r.h, "fleet", merge::KEEP).await,
+        card(&r.h, "fleet", merge::GONE).await,
+    ];
+    let events = r.h.events();
+    let held = merge::auto(&r, &opened).await;
+    assert_eq!(held.body["state"], "pending", "{held:?}");
+    assert!(
+        merge::codes(&held).contains(&json!("human_owned_block_requires_review")),
+        "{held:?}"
+    );
+    assert_eq!(card(&r.h, "fleet", merge::KEEP).await, before[0]);
+    assert_eq!(card(&r.h, "fleet", merge::GONE).await, before[1]);
+    assert_eq!(r.h.events(), events);
+
+    let reviewed = decide(&r.h, ADMIN_TOKEN, &opened.body["proposal_id"]).await;
+    assert_eq!(reviewed.body["state"], "applied", "{reviewed:?}");
+    assert_eq!(card(&r.h, "fleet", merge::GONE).await["state"], "retired");
+}
+
 #[tokio::test]
 async fn fleet_exact_automatic_compensation_restores_bytes() {
     let (h, id, before) = fleet_verifier_proposal().await;
