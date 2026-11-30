@@ -685,8 +685,8 @@ An op names `type`, `scope`, `card_id`, `base_revision`, `block_id` and
 form. Its hash is the SHA-256 of the exact block bytes, including the anchor
 suffix and excluding the final newline. The proposal pins both bytes and
 hash. A missing, duplicate, opaque or changed anchor is refused. Unsupported
-Markdown stays opaque, including code, tables and quoted blocks. Cards
-containing HTML stay opaque as a whole.
+Markdown stays opaque, including code, tables and quoted blocks. Other than
+the ownership fences below, HTML makes the card opaque as a whole.
 Only card identities are accepted, never file paths, skills or policy targets.
 
 Supported typed ops are `replace_block` and `add_previously` with `text`,
@@ -702,12 +702,35 @@ merges compare the body bytes exactly after stripping addressable anchors,
 retire the other card and retain its content in revision history. Whitespace in
 opaque blocks, including Python code indentation, is preserved in comparison.
 
+To mark a person-owned section, put these case-sensitive comments on separate,
+unindented lines in the card body. Keep them outside code fences and front
+matter. The hub accepts trailing spaces or tabs on either marker.
+
+```markdown
+<!-- brigade:human-owned -->
+- First observation
+  - Follow-up details
+<!-- /brigade:human-owned -->
+```
+
+Hub reflection and verifier applies preserve the stored bytes from opening
+through closing line, including line endings, indentation and anchor
+spellings. A card can have multiple pairs in order. Nested, unmatched or
+misplaced markers require a manual card edit
+(`memory_human_owned_markers_require_manual_edit`). A typed op naming an
+anchor inside a pair is refused with
+`memory_human_owned_block_requires_manual_edit`. Edit the card directly with
+the normal card editor and sync the revision. When an automatic apply would
+change protected bytes or retire a card that contains them, the hub reports
+`human_owned_block_requires_review` and leaves the proposal pending for
+`decide`. Base revisions and pins still have to match the live card.
+
 A submission contains 1 to 64 ops over at most eight cards. The hub computes a
 unified diff against the base bytes, with `/@state` hunks for retirement or
 revival, and scans op text and resulting card text
 with the same current rules as `put`. Any invalid op refuses the whole request
-with `422 memory_proposal_invalid`, a top-level `reason` and indexed `ops`
-validation results. A malformed, empty or oversized ops packet has an empty
+with HTTP 422, a top-level `reason` and indexed `ops` validation results.
+The default code is `memory_proposal_invalid`. A malformed, empty or oversized ops packet has an empty
 `ops` result list. Nothing is stored. A valid submission returns `201` with `proposal_id`, `state: pending`,
 `diff`, `tier` and `log_epoch`. S19b computes the tier under the writer lock.
 Front matter JSON writes escape every shared reader line boundary as a
