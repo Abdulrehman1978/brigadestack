@@ -31,6 +31,14 @@ BrigadeStack helps coding agents pick up each other's work and keep that memory 
 
 The resources available depend on the integration. See [More agent tools](https://brigadestack.com/docs/getting-started/connect-your-tools) and [Orchestrators and hosted agents](https://brigadestack.com/docs/getting-started/connect-your-tools#orchestrators-and-hosted-agents).
 
+## What problem does BrigadeStack solve?
+
+| Challenge | How BrigadeStack helps |
+| --- | --- |
+| A new session starts without the last decision. | The next agent can search the project’s memory cards by topic. |
+| You switch agents halfway through a task. | A handoff tells the next agent where work stopped and what to pick up. |
+| Saved lessons go stale or pile up. | Reflection checks memory cards for duplicates, newer evidence, and conflicting claims. |
+
 Install with pipx (Python 3.11 or newer) or npm (Node.js 22 or newer). The command is `brigadestack`. `brigadestack` on PyPI is the Python package. The `brigade-cli` PyPI package (the same code under the old name) and the `@escoffier-labs/brigade` npm compatibility package install the same CLI as `brigade`, so existing users keep their command and `pipx upgrade brigade-cli` keeps working.
 
 ```bash
