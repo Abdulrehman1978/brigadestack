@@ -47,7 +47,7 @@ Install only one npm package globally. `brigadestack` and `@escoffier-labs/briga
 ```mermaid
 flowchart TD
   draft["Claude Code<br/>drafts handoff"] --> review["Memory owner<br/>reviews and files card"]
-  review --> search["Codex searches<br/>and reads card"]
+  review --> search["Codex finds<br/>the card"]
 
   accTitle: Shared handoff walkthrough
   accDescr: Claude Code drafts a handoff. The memory owner reviews and files the Markdown card. Codex searches memory and reads the filed card. Use the same checkout, or commit and share the card with another checkout.
