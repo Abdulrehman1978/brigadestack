@@ -1,0 +1,1 @@
+- Document the tested OpenClaw bundle configuration for repo-scoped recall and handoff drafts.
