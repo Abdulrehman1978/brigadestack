@@ -815,8 +815,8 @@ async fn a_lookup_burst_past_the_old_queue_depth_still_answers() {
     let lookups = fixture.lookups.clone();
     let probe = lookups.queue_probe();
     let lookup = admission::Lookup::new(lookups.clone(), ADMIN);
-    // Hold every lookup reader. The pool is at most `hub_threads()` wide, so
-    // that many gated jobs leave every reader busy and any rest in the queue.
+    // Hold every lookup reader. Wait for each gated job to start before
+    // sampling the queue so no queued hold can inflate the baseline.
     let started = Arc::new(AtomicUsize::new(0));
     let mut gates = Vec::new();
     let mut holds = Vec::new();
@@ -836,7 +836,7 @@ async fn a_lookup_burst_past_the_old_queue_depth_still_answers() {
         gates.push(gate);
     }
     let hold_deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while started.load(Ordering::SeqCst) + probe() != brigade_hub::read::hub_threads() {
+    while started.load(Ordering::SeqCst) != brigade_hub::read::hub_threads() {
         assert!(
             std::time::Instant::now() < hold_deadline,
             "every lookup reader is busy"
