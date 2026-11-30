@@ -422,6 +422,18 @@ def hub_suffix_id(block: str) -> str | None:
     return ident if all(char in "0123456789abcdef" for char in ident[2:]) else None
 
 
+def strip_hub_anchors(text: str) -> str:
+    """Remove only the suffixes the hub considers addressable."""
+    data = text.encode("utf-8")
+    for start, end in sorted(hub_spans(text), reverse=True):
+        block = data[start:end].decode("utf-8")
+        if hub_suffix_id(block) is not None:
+            trimmed_end = start + len(block.rstrip(" \t").encode("utf-8"))
+            # The suffix is exactly " ^c-xxxxxx", ten ASCII bytes.
+            data = data[: trimmed_end - 10] + data[trimmed_end:]
+    return data.decode("utf-8")
+
+
 def hub_pins(card_text: str) -> dict[str, str]:
     """Map each anchor id the hub can pin in this card to its exact block text.
 

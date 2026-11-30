@@ -275,6 +275,21 @@ def test_duplicate_comparison_preserves_opaque_whitespace(setup, capsys):
     assert {op["type"] for call in writes(hub) for op in call["ops"]} <= {"supersede_card"}
 
 
+def test_exact_merge_keeps_protected_anchor_spellings_in_duplicate_comparison(setup, capsys):
+    target, hub, _ = setup
+    for ident, anchor in (("a", "c-012345"), ("b", "c-543210")):
+        text = (
+            "Outside claim. ^c-abcdef\n"
+            "<!-- brigade:human-owned -->\n"
+            f"\nHuman claim. ^{anchor}\n"
+            "<!-- /brigade:human-owned -->\n"
+        )
+        hub._commit("card.put", "fleet", ident, text, "live", hubc.event_id())
+
+    assert run(target, capsys, "run")[0] == 0
+    assert all(op["type"] != "merge_exact_duplicates" for call in writes(hub) for op in call.get("ops", []))
+
+
 def test_revoked_read_does_not_fall_back_to_cached_cards(setup, capsys):
     target, hub, _ = setup
     assert run(target, capsys, "run", "--dry-run")[0] == 0
