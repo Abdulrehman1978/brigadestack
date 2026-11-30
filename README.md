@@ -50,7 +50,16 @@ Install only one npm package globally. `brigadestack` and `@escoffier-labs/briga
 
 ## Quick start with a shared handoff
 
-![Claude Code drafts the payments retry policy. A reviewer files the approved card, and Codex finds it with a memory search for payments retry.](docs/assets/readme-handoff-flow.svg)
+```mermaid
+flowchart TD
+  draft["Claude Code<br/>drafts handoff"] --> review["Memory owner<br/>reviews and files card"]
+  review --> search["Codex finds<br/>the card"]
+
+  accTitle: Shared handoff walkthrough
+  accDescr: Claude Code drafts a handoff. The memory owner reviews and files the Markdown card. Codex searches memory and reads the filed card. Use the same checkout, or commit and share the card with another checkout.
+```
+
+See the [detailed payments retry handoff](docs/assets/readme-handoff-flow.svg).
 
 Start in a scratch Git repository and set up the agent tools you use. Add `--dry-run` to preview the setup. This walkthrough skips installing the care schedule.
 
@@ -98,6 +107,20 @@ The search returns `memory/cards/payments-retry-policy.md`. Codex can read the c
 Memory care scans cards for issues that need review. Reflection compares cards with newer evidence, finds exact duplicates, proposes adding supporting evidence, and flags conflicting claims for review. Preview the candidates with `brigadestack memory reflect run --dry-run --target .`.
 
 When you install the daily reflection schedule, it runs those checks without a session prompting it. Local candidates stay as proposals. With a configured Hub and automatic application enabled, the Hub can add verified evidence to a card or merge exact duplicates after its policy checks pass. New workspaces start with that workspace policy enabled. Existing workspaces keep their policy. Use `brigadestack memory reflect auto-apply off --target .` to stop automatic application, or `on` to opt in. See [Memory Care](docs/memory-care.md) for scheduling, review, and rollback.
+
+```mermaid
+flowchart TD
+  inputs["Cards and cited evidence"] --> reflect["Run reflection"]
+  reflect --> proposal["Propose evidence or<br/>exact duplicate merge"]
+  proposal -->|"Approved"| applied["Apply card update"]
+  proposal -->|"Held"| unchanged["Card unchanged"]
+  applied --> search["Find updated card<br/>in memory search"]
+
+  accTitle: Memory reflection and review
+  accDescr: Reflection compares cited evidence with existing cards and finds conflicts, evidence additions, or exact duplicates. Conflicts go to manual review. Evidence additions and exact duplicates stay local proposals for owner review, or follow configured Hub auto-apply policy gates. Held proposals leave cards unchanged. Approved changes can be found by search. Reflection does not promote handoffs or rewrite claims.
+```
+
+The memory owner can review a proposal. When Hub auto-apply is enabled, eligible evidence additions and exact duplicate merges can apply after policy checks pass. Conflicts go to review.
 
 ## Tools that share memory
 
