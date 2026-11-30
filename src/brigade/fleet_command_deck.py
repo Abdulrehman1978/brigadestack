@@ -25,6 +25,7 @@ from .fleet_event_freshness import observation_state
 from .fleet_t3_unknown import t3_session_gaps, unused_label
 from . import fleet_deck_shell, ui_theme, fleet_live_routing
 from .fleet_deck_empty_copy import COPY
+from .worklore_store import EXCLUSION_BUCKETS
 
 CLAIM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -341,21 +342,11 @@ def _is_queue_exclusion(item: Mapping[str, object]) -> bool:
     count = item.get("count")
     reason = item.get("reason")
     return (
-        _cp_text(item.get("id")) == UNKNOWN
+        item.keys() == {"reason", "count"}
         and type(count) is int
         and count > 0
         and isinstance(reason, str)
-        and reason
-        in {
-            "acceptance-required",
-            "not-ready",
-            "not-eligible",
-            "manual-mode",
-            "blocker",
-            "attempt-limit",
-            "review-after",
-            "source-policy",
-        }
+        and reason in EXCLUSION_BUCKETS
     )
 
 
@@ -380,7 +371,9 @@ class QueueState:
     @property
     def actionable_exclusions(self) -> tuple[Mapping[str, object], ...]:
         """One counted alert per blocker or exhausted-attempt scan bucket."""
-        return tuple(item for item in self.exclusions if item.get("reason") in {"blocker", "attempt-limit"})
+        return tuple(
+            item for item in self.exclusions if item.get("reason") in {"blocker", "open-blockers", "attempt-limit"}
+        )
 
 
 @dataclass(frozen=True)

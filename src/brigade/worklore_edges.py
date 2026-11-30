@@ -7,8 +7,16 @@ from collections.abc import Iterable
 from itertools import islice
 from typing import Any, Mapping
 
+from . import worklore_store as store
 from .work_cmd import edges as graph
-from .worklore_store import WorkloreConflict, WorkloreNotFound, _in_transaction, _mint_id, _parse_limit, _utc_now
+from .worklore_store import (
+    WorkloreConflict,
+    WorkloreNotFound,
+    _in_transaction,
+    _mint_id,
+    _parse_limit,
+    _read_snapshot,
+)
 from .worklore_validate import TERMINAL_STATUSES, WorkloreValidationError
 
 READY_PAGE_DEFAULT = 50
@@ -58,22 +66,7 @@ def _graph_rows(conn: sqlite3.Connection, query: str, cap: int | None) -> Iterab
     return rows
 
 
-def _ledger(conn: sqlite3.Connection, *, bounded: bool = False) -> dict[str, Any]:
-    tasks = []
-    for work_id, title, status, priority, created_at in _graph_rows(
-        conn,
-        "SELECT work_id, title, status, priority, created_at FROM work_items",
-        READY_MAX_ITEMS if bounded else None,
-    ):
-        if status == "ready":
-            projected = "pending"
-        elif status in TERMINAL_STATUSES:
-            projected = "done"
-        else:
-            projected = "in_progress"
-        tasks.append(
-            {"id": work_id, "text": title, "status": projected, "priority": priority, "created_at": created_at}
-        )
+def _ledger(conn: sqlite3.Connection, *, bounded: bool = False, linked_only: bool = False) -> dict[str, Any]:
     edges = []
     if _has_edges_table(conn):
         edges = [
@@ -84,6 +77,22 @@ def _ledger(conn: sqlite3.Connection, *, bounded: bool = False) -> dict[str, Any
                 READY_MAX_EDGES if bounded else None,
             )
         ]
+    query = "SELECT work_id, title, status, priority, created_at FROM work_items"
+    if linked_only:
+        if not edges:
+            return {"version": graph.TASK_LEDGER_VERSION, "tasks": [], "edges": []}
+        query += " WHERE work_id IN (SELECT source_work_id FROM work_edges UNION SELECT target_work_id FROM work_edges)"
+    tasks = []
+    for work_id, title, status, priority, created_at in _graph_rows(conn, query, READY_MAX_ITEMS if bounded else None):
+        if status == "ready":
+            projected = "pending"
+        elif status in TERMINAL_STATUSES:
+            projected = "done"
+        else:
+            projected = "in_progress"
+        tasks.append(
+            {"id": work_id, "text": title, "status": projected, "priority": priority, "created_at": created_at}
+        )
     return {"version": graph.TASK_LEDGER_VERSION, "tasks": tasks, "edges": edges}
 
 
@@ -112,7 +121,7 @@ def add_edge(conn: sqlite3.Connection, raw: object) -> tuple[dict[str, Any], boo
             raise WorkloreValidationError(str(exc), code="field-bound") from None
         if not created:
             return edge, False
-        edge.update(id=_mint_id("wle-"), created_at=_utc_now())
+        edge.update(id=_mint_id("wle-"), created_at=store._utc_now())
         ensure_schema(conn)
         conn.execute(
             "INSERT INTO work_edges (edge_id, source_work_id, target_work_id, edge_type, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -163,7 +172,7 @@ def add_edges(conn: sqlite3.Connection, raw: object) -> dict[str, int]:
                 staged.append(edge)
 
         ensure_schema(conn)
-        now = _utc_now()
+        now = store._utc_now()
         for edge in staged:
             edge_id = _mint_id("wle-")
             conn.execute(
@@ -192,17 +201,27 @@ def remove_edge(conn: sqlite3.Connection, edge_id: str) -> dict[str, Any]:
 
 
 def ready(conn: sqlite3.Connection, *, limit: object = READY_PAGE_DEFAULT) -> dict[str, Any]:
-    """Read items and edges from one snapshot without initializing the edge table."""
+    """Read graph-ready items independent of campaign ownership."""
+    return _ready(conn, limit=limit, claimable=False, caller_node=None)
+
+
+def claimable_ready(
+    conn: sqlite3.Connection, *, limit: object = READY_PAGE_DEFAULT, caller_node: str | None = None
+) -> dict[str, Any]:
+    """Read graph-ready items that pass the campaign authority checks for this caller."""
+    return _ready(conn, limit=limit, claimable=True, caller_node=caller_node)
+
+
+def _ready(conn: sqlite3.Connection, *, limit: object, claimable: bool, caller_node: str | None) -> dict[str, Any]:
+    from .worklore_campaigns import CandidateAuthority
+
     page_size = _parse_limit(limit)
-    owns_snapshot = not conn.in_transaction
-    if owns_snapshot:
-        conn.execute("BEGIN")
-    try:
-        ledger = _ledger(conn, bounded=True)
-    finally:
-        if owns_snapshot:
-            conn.rollback()
-    claimable = list(islice(graph.iter_ready_tasks(ledger), page_size + 1))
+    with _read_snapshot(conn):
+        tasks = graph.iter_ready_tasks(_ledger(conn, bounded=True))
+        if claimable:
+            authority = CandidateAuthority(conn, caller_node, store._utc_now())
+            tasks = (task for task in tasks if authority.refusal(task["id"]) is None)
+        page = list(islice(tasks, page_size + 1))
     items = [
         {
             "work_id": item["id"],
@@ -211,26 +230,62 @@ def ready(conn: sqlite3.Connection, *, limit: object = READY_PAGE_DEFAULT) -> di
             "priority": item["priority"],
             "created_at": item["created_at"],
         }
-        for item in claimable[:page_size]
+        for item in page[:page_size]
     ]
-    return {"items": items, "ready_count": len(items), "truncated": len(claimable) > page_size}
+    return {"items": items, "ready_count": len(items), "truncated": len(page) > page_size}
+
+
+def _refusal_code(reason: str | None) -> str | None:
+    if reason == "parent_not_startable":
+        return "parent-not-startable"
+    if reason == "open_blockers":
+        return "open-blockers"
+    return None if reason is None else "dependency-conflict"
+
+
+def _has_incident_edge(conn: sqlite3.Connection, work_id: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM work_edges WHERE source_work_id = ? OR target_work_id = ? LIMIT 1",
+            (work_id, work_id),
+        ).fetchone()
+        is not None
+    )
+
+
+class CandidateChecks:
+    """Combined candidate checks for a burn scan in one read transaction."""
+
+    def __init__(self, conn: sqlite3.Connection, caller_node: str | None) -> None:
+        from .worklore_campaigns import CandidateAuthority
+
+        self.conn = conn
+        self.now = store._utc_now()
+        self.authority = CandidateAuthority(conn, caller_node, self.now)
+        self.dependencies: dict[str, str] | None = None
+        self.graph_limit: str | None = None
+
+    def refusal(self, work_id: str, item: Mapping[str, Any]) -> str | None:
+        if self.dependencies is None:
+            try:
+                self.dependencies = graph.dependency_refusals(_ledger(self.conn, bounded=True, linked_only=True))
+            except WorkloreConflict as exc:
+                self.dependencies = {}
+                self.graph_limit = exc.code
+        if self.graph_limit and _has_incident_edge(self.conn, work_id):
+            return self.graph_limit
+        return _refusal_code(self.dependencies.get(work_id)) or self.authority.refusal(work_id, item)
 
 
 def assert_claimable(conn: sqlite3.Connection, work_id: str) -> None:
     """Apply local ledger dependency rules before granting a new claim."""
-    if (
-        not _has_edges_table(conn)
-        or conn.execute(
-            "SELECT 1 FROM work_edges WHERE source_work_id = ? OR target_work_id = ? LIMIT 1",
-            (work_id, work_id),
-        ).fetchone()
-        is None
-    ):
+    if not _has_edges_table(conn) or not _has_incident_edge(conn, work_id):
         return
-    reason = graph.dependency_refusal(_ledger(conn), work_id)
-    if reason == "parent_not_startable":
-        raise WorkloreConflict("parent work item cannot be claimed", code="parent-not-startable")
-    if reason == "open_blockers":
-        raise WorkloreConflict("work item has open blockers", code="open-blockers")
-    if reason is not None:
-        raise WorkloreConflict("work item has invalid dependencies", code="dependency-conflict")
+    code = _refusal_code(graph.dependency_refusal(_ledger(conn), work_id))
+    if code is not None:
+        message = {
+            "parent-not-startable": "parent work item cannot be claimed",
+            "open-blockers": "work item has open blockers",
+            "dependency-conflict": "work item has invalid dependencies",
+        }[code]
+        raise WorkloreConflict(message, code=code)

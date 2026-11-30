@@ -226,6 +226,25 @@ def test_selects_first_eligible_in_burn_order(conn):
     assert result["considered"] == []
 
 
+def test_graph_bound_holds_linked_candidates_and_keeps_burn_order(conn, monkeypatch):
+    from brigade import worklore_edges
+
+    linked = _seed(conn, "Linked", rank=1)
+    blocker = _seed(conn, "Blocker", rank=2)
+    independent = _seed(conn, "Independent", rank=3)
+    worklore_edges.add_edge(conn, {"source": blocker, "target": linked, "type": "blocks"})
+    monkeypatch.setattr(worklore_edges, "READY_MAX_ITEMS", 1)
+
+    queue = worklore_store.burn_queue(conn, limit=1)
+    assert [item["work_id"] for item in queue["items"]] == [independent]
+    assert queue["exclusions"]["ready-graph-too-large"] == 2
+    result = fleet_hub_routing.work_next(conn)
+    assert result["work_id"] == independent
+    assert result["considered"] == [
+        {"work_id": work_id, "bucket": "ready-graph-too-large"} for work_id in (linked, blocker)
+    ]
+
+
 def test_excluded_items_are_reported_as_buckets(conn):
     blocked = _seed(conn, "Blocked item", rank=1, blocker="waiting on vendor")
     eligible = _seed(conn, "Eligible item", rank=2)
@@ -233,6 +252,22 @@ def test_excluded_items_are_reported_as_buckets(conn):
     assert result["work_id"] == eligible
     assert result["considered"] == [{"work_id": blocked, "bucket": "blocker"}]
     assert result["route"]["selected"] == {"machine": "worker-linux-1", "seat": "seat-grok"}
+
+
+def test_work_next_uses_snapshot_time_across_candidate_deadlines(conn, monkeypatch):
+    start = _now()
+    later = start + timedelta(seconds=1)
+    elapsed = _seed(conn, "Spend deadline reached", rank=1, spend_by=start.isoformat())
+    available = _seed(conn, "Spend deadline after snapshot", rank=2, spend_by=later.isoformat())
+    _seed(conn, "Fallback", rank=3)
+    monkeypatch.setattr(worklore_store, "_utc_now", start.isoformat)
+    ticks = iter((start, later))
+    monkeypatch.setattr(fleet_hub_routing, "_now", lambda: next(ticks, later))
+
+    result = fleet_hub_routing.work_next(conn)
+
+    assert result["work_id"] == available
+    assert result["considered"] == [{"work_id": elapsed, "bucket": "spend-by"}]
 
 
 def test_source_policy_exclusion_is_respected(conn):
@@ -314,6 +349,7 @@ def test_unenrolled_consumer_is_not_routed(conn):
 def test_work_next_persists_nothing(conn):
     _seed(conn, "Only item", rank=1)
     before = _counts(conn)
+    conn.execute("PRAGMA query_only=ON")
     fleet_hub_routing.work_next(conn, consumer="brigade-run", workload="general")
     fleet_hub_routing.preview_route_for_work(conn, consumer="brigade-run", workload="general")
     status, payload = fleet_hub_policy_api.handle_policy(
@@ -392,6 +428,22 @@ def test_http_auth_node_token_ok_no_token_denied(tmp_path, monkeypatch):
         assert status == 200, payload
         assert payload["schema"] == fleet_hub_routing.WORK_NEXT_SCHEMA
         assert payload["route"]["reason"] == "no-eligible-work"
+
+
+def test_http_work_next_invalid_text_keeps_structured_policy_error(tmp_path):
+    with _hub(tmp_path) as hub:
+        with fleet_hub.open_db(hub[2]) as db:
+            _node, node_token = fleet_hub.add_node(db, CONTROLLER, "controller")
+        status, payload = _request(
+            hub, "POST", "/policy", token=node_token, body={"action": "work-next", "workload": "invalid\u0080text"}
+        )
+        assert status == 400, payload
+        assert payload == {
+            "error": {
+                "code": "invalid-request",
+                "message": "fleet routing field 'workload' must not contain control characters",
+            }
+        }
 
 
 def test_cli_json_reports_item_machine_seat_and_reason(monkeypatch, capsys):

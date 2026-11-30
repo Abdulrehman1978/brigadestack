@@ -344,6 +344,33 @@ def test_malformed_aggregate_blocks_are_not_silently_cleared(count, reason):
     ]
 
 
+def test_dependency_exclusions_render_counted_alerts_alongside_item_alerts():
+    queue = deck.QueueState(
+        eligible_count="2",
+        queued_count="2",
+        blocked=(
+            {"reason": "open-blockers", "count": 3},
+            {"reason": "ownership-conflict", "count": 2},
+            {"id": "job-1", "reason": "open-blockers", "count": 8},
+        ),
+        blocked_known=True,
+        complete=True,
+    )
+    view = _view(plane=_plane(queue=queue))
+
+    assert _card_value(overview.render_summary(view), "not-ready") == "6"
+    assert deck.deck_verdict(view) == overview.verdict_text(view, NOW) == "NEEDS ATTENTION (2)"
+    assert [(alert.title, alert.detail) for alert in overview.page_alerts(view, NOW) if alert.kind == "blocked"] == [
+        ("job-1", "open-blockers"),
+        ("3 work items blocked", "open-blockers"),
+    ]
+    html = overview.render_ready_queue(view, worklore_enabled=True)
+    assert "Not ready: 6" in html
+    assert "5 excluded from ready queue" in html
+    alerts_html = render_alerts_page(view, NOW, nonce="fixture", worklore_enabled=True)
+    assert "3 work items blocked" in alerts_html and "job-1" in alerts_html
+
+
 @pytest.mark.parametrize("reason", ["unrecognized", " blocker ", "not-ready\n", None, [], {}])
 def test_unknown_aggregate_reason_is_not_silently_cleared(reason):
     queue = deck.QueueState(

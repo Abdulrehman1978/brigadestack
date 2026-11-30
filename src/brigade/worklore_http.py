@@ -254,13 +254,16 @@ def _dispatch(conn: sqlite3.Connection, request: Request) -> tuple[int, dict[str
             conn,
             limit=_bounded_limit(query.get("limit", store.BURN_PAGE_DEFAULT)),
             cursor=_bounded_cursor(query.get("cursor")),
+            caller_node=None if request.is_admin else request.node_id,
         )
     if rest == ["queue", "ready"] and method == "GET":
         _validate_query(query, {"limit"})
         from . import worklore_edges
 
-        return 200, worklore_edges.ready(
-            conn, limit=_bounded_limit(query.get("limit", worklore_edges.READY_PAGE_DEFAULT))
+        return 200, worklore_edges.claimable_ready(
+            conn,
+            limit=_bounded_limit(query.get("limit", worklore_edges.READY_PAGE_DEFAULT)),
+            caller_node=None if request.is_admin else request.node_id,
         )
     if rest == ["edges"] and method == "POST":
         _require_operator(request)

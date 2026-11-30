@@ -1094,6 +1094,33 @@ def make_members_selectable(conn, ids):
     conn.commit()
 
 
+def test_candidate_reads_share_caller_authority_capacity_and_expiry(ledger):
+    from brigade import worklore_edges
+
+    conn, _, clock = ledger
+    create(conn)
+    work_ids = members(conn)
+    first, second = work_ids["acme/one"], work_ids["acme/two"]
+    make_members_selectable(conn, [first, second])
+
+    def ready(node):
+        return {item["work_id"] for item in worklore_edges.claimable_ready(conn, caller_node=node)["items"]}
+
+    assert ready("node-a") == ready("node-b") == {first, second}
+    assert ready("node-c") == set()
+    assert act(conn, first)[0] == 200
+    assert ready("node-a") == set()
+    assert ready("node-b") == ready(None) == {second}
+    assert {item["work_id"] for item in worklore_edges.ready(conn)["items"]} == {first, second}
+    queue = store.burn_queue(conn, caller_node="node-a")
+    assert queue["exclusions"]["ownership-conflict"] == 1
+    assert queue["exclusions"]["campaign-concurrency-limit"] == 1
+    before = store.list_events(conn, first)
+    clock[0] = "2026-01-01T00:01:00+00:00"
+    assert ready("node-a") == ready("node-b") == {first, second}
+    assert store.list_events(conn, first) == before
+
+
 def test_burn_queue_never_selects_a_campaign_member_the_offer_excludes(ledger):
     conn, _, _ = ledger
     create(conn)

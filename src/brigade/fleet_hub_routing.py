@@ -177,7 +177,7 @@ def _lookup_work(conn: sqlite3.Connection, work_id: str) -> Mapping[str, Any] | 
     return callback(conn, work_id)
 
 
-def evaluate_work_item(item: Mapping[str, Any] | None) -> dict[str, Any]:
+def evaluate_work_item(item: Mapping[str, Any] | None, *, now: datetime | None = None) -> dict[str, Any]:
     """Read-only ready/authorized check. Never transitions Worklore state."""
     if item is None:
         return {"ok": False, "reason": "work-missing"}
@@ -203,14 +203,17 @@ def evaluate_work_item(item: Mapping[str, Any] | None) -> dict[str, Any]:
         return {"ok": False, "reason": "work-held", "detail": "source-policy"}
     try:
         bucket = exclusion_bucket(
-            item, source_policies, now=_now(), campaign_excluded=item.get("campaign_excluded") is True
+            item,
+            source_policies,
+            now=_now() if now is None else now,
+            campaign_excluded=item.get("campaign_excluded") is True,
         )
     except Exception:
         return {"ok": False, "reason": "work-held", "detail": "worklore-unavailable"}
     if bucket is not None:
         return {"ok": False, "reason": "work-held", "detail": bucket}
     spend_by = _parse_stamp(item.get("spend_by") if isinstance(item.get("spend_by"), str) else None)
-    if spend_by is not None and spend_by <= _now():
+    if spend_by is not None and spend_by <= (_now() if now is None else now):
         return {"ok": False, "reason": "work-held", "detail": "spend-by"}
     return {"ok": True, "reason": None}
 
@@ -1410,7 +1413,6 @@ def preview_route_for_work(
     Runs the same pair evaluation as :func:`route` but never writes: no
     ``fleet_reservations`` row, no persisted decision, no claim.
     """
-    ensure_schema(conn)
     consumer_name = _bounded(consumer, "consumer")
     workload_name = _bounded(workload, "workload")
     assert consumer_name is not None and workload_name is not None
@@ -1434,6 +1436,7 @@ def preview_route_for_work(
         requirements=requirements,
         resolution=resolution,
         now=now,
+        quota_read_only=True,
     )
     if denial is not None:
         return {"selected": None, "candidates": candidates, "reason": denial}
@@ -1477,7 +1480,7 @@ def work_next(
     *,
     consumer: str = "brigade-run",
     workload: str = "general",
-    caller_node: str = "",
+    caller_node: str | None = None,
 ) -> dict[str, Any]:
     """First eligible burn item in burn order with a dry-run route decision.
 
@@ -1485,14 +1488,23 @@ def work_next(
     and no Worklore transition. Items the lookup cannot produce are reported as
     the structured ``unknown``/``unreadable`` bucket, never invented as eligible.
     """
-    ensure_schema(conn)
+    from .worklore_store import _read_snapshot
+
     consumer_name = _bounded(consumer, "consumer")
     workload_name = _bounded(workload, "workload")
     assert consumer_name is not None and workload_name is not None
-    try:
-        from .worklore_store import BURN_SCAN_MAX, _BURN_ORDER_SQL
-    except Exception:
-        return _work_next_empty("worklore-unavailable")
+    with _read_snapshot(conn):
+        return _work_next_in_snapshot(conn, consumer_name, workload_name, caller_node)
+
+
+def _work_next_in_snapshot(
+    conn: sqlite3.Connection, consumer: str, workload: str, caller_node: str | None
+) -> dict[str, Any]:
+    from .worklore_edges import CandidateChecks
+    from .worklore_store import BURN_SCAN_MAX, _BURN_ORDER_SQL
+
+    checks = CandidateChecks(conn, caller_node)
+    now = datetime.fromisoformat(checks.now)
     try:
         rows = conn.execute(
             f"SELECT work_id FROM work_items ORDER BY {_BURN_ORDER_SQL} LIMIT ?",
@@ -1508,13 +1520,18 @@ def work_next(
         except Exception:
             item = None
         if item is None:
-            bucket = "unreadable" if _lookup_failed(conn, work_id) else "unknown"
+            missing_bucket = "unreadable" if _lookup_failed(conn, work_id) else "unknown"
             if len(considered) < WORK_NEXT_CONSIDERED_MAX:
-                considered.append({"work_id": work_id, "bucket": bucket})
+                considered.append({"work_id": work_id, "bucket": missing_bucket})
             continue
-        verdict = evaluate_work_item(item)
-        if verdict["ok"]:
-            preview = preview_route_for_work(conn, consumer=consumer_name, workload=workload_name)
+        verdict = evaluate_work_item(item, now=now)
+        bucket = (
+            checks.refusal(work_id, item)
+            if verdict["ok"]
+            else verdict.get("detail") or verdict.get("reason") or "work-held"
+        )
+        if bucket is None:
+            preview = preview_route_for_work(conn, consumer=consumer, workload=workload)
             return {
                 "schema": WORK_NEXT_SCHEMA,
                 "work_id": work_id,
@@ -1523,9 +1540,7 @@ def work_next(
                 "considered": considered,
             }
         if len(considered) < WORK_NEXT_CONSIDERED_MAX:
-            considered.append(
-                {"work_id": work_id, "bucket": str(verdict.get("detail") or verdict.get("reason") or "work-held")}
-            )
+            considered.append({"work_id": work_id, "bucket": str(bucket)})
     payload = _work_next_empty("no-eligible-work")
     payload["considered"] = considered
     return payload

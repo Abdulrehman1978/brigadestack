@@ -464,9 +464,14 @@ def _dependency_refusals(edges: list[dict[str, Any]], tasks: dict[str, dict[str,
     return refusals
 
 
+def dependency_refusals(ledger: dict[str, Any]) -> dict[str, str]:
+    """Calculate dependency eligibility for every affected task in one pass."""
+    return _dependency_refusals(normalize_edges(ledger.get("edges")), _task_map(ledger))
+
+
 def dependency_refusal(ledger: dict[str, Any], task_id: str) -> str | None:
     """Check dependency eligibility by ID, independent of title and lifecycle status."""
-    return _dependency_refusals(normalize_edges(ledger.get("edges")), _task_map(ledger)).get(task_id)
+    return dependency_refusals(ledger).get(task_id)
 
 
 def _is_ready_candidate(task: dict[str, Any]) -> bool:
