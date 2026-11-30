@@ -457,6 +457,29 @@ def test_fleet_work_list_all_pages_rejects_invalid_limit_before_fetching(monkeyp
     assert urls == []
 
 
+@pytest.mark.parametrize("format_flags", [[], ["--json"]])
+def test_fleet_work_list_all_pages_refuses_unusable_cursor_at_cap(monkeypatch, capsys, format_flags):
+    urls: list[str] = []
+    pages = [
+        {
+            "items": [{"work_id": f"wl-{index}"}],
+            "next_cursor": worklore_store._encode_cursor(
+                "items", {"created_at": "2026-11-29T00:00:00+00:00", "work_id": f"wl-{index}"}
+            ),
+        }
+        for index in range(19)
+    ]
+    pages.append({"items": [{"work_id": "wl-19"}], "next_cursor": "A"})
+    _paging_urlopen(monkeypatch, pages, urls)
+
+    argv = ["fleet", "work", "list", "--all-pages", "--limit", "1", *format_flags]
+    assert cli.main(argv) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "invalid next_cursor" in result.err
+    assert len(urls) == 20
+
+
 def test_list_items_all_follows_every_page(monkeypatch):
     urls: list[str] = []
     _paging_urlopen(

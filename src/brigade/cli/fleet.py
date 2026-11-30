@@ -1767,6 +1767,14 @@ def _list_work_pages(source: str | None, *, limit: int, cursor: str | None) -> d
         if cursor in seen_cursors:
             raise worklore_client.WorkloreListingError("fleet hub work failed: listing cursor did not advance")
         seen_cursors.add(cursor)
+    # At the cap there is no subsequent Hub request to reject an unusable cursor.
+    from ..worklore_store import _decode_cursor
+    from ..worklore_validate import WorkloreValidationError
+
+    try:
+        _decode_cursor(cursor, "items", ("created_at", "work_id"))
+    except WorkloreValidationError:
+        raise worklore_client.WorkloreListingError("fleet hub work failed: invalid next_cursor") from None
     return {"items": items, "next_cursor": cursor, "pages_read": _WORK_LIST_MAX_PAGES, "truncated": True}
 
 
