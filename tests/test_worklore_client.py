@@ -334,6 +334,152 @@ def _paging_urlopen(monkeypatch, pages: list[dict[str, object]], urls: list[str]
     monkeypatch.setattr(worklore_client, "_hub_open", fake_open)
 
 
+def test_fleet_work_list_all_pages_resumes_real_hub_cursor(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
+    db = tmp_path / "work.db"
+    server = fleet_hub.make_server(_LOOPBACK, 0, db, "admin-secret")
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        with contextlib.closing(fleet_hub.open_db(db)) as conn:
+            ids = [
+                worklore_store.create_item(conn, {"title": f"Task {i}", "kind": "fleet"}, actor_id="operator")[
+                    "work_id"
+                ]
+                for i in range(23)
+            ]
+            worklore_store.add_link(
+                conn, ids[0], {"link_type": "github", "external_key": "example/project#1"}, actor_id="operator"
+            )
+            # Force a shared timestamp so page boundaries depend on the work ID tie-break.
+            conn.execute("UPDATE work_items SET created_at = ?", ("2026-01-01T00:00:00Z",))
+            conn.commit()
+        expected_ids = sorted(ids[1:])
+        _settings(monkeypatch, f"http://{_LOOPBACK}:{server.server_address[1]}", node_token="")
+        requests = []
+        hub_open = worklore_client._hub_open
+
+        def record_open(request, *args, **kwargs):
+            requests.append(urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query))
+            return hub_open(request, *args, **kwargs)
+
+        monkeypatch.setattr(worklore_client, "_hub_open", record_open)
+        command = ["fleet", "work", "list", "--source", "native"]
+
+        assert cli.main([*command, "--json"]) == 0
+        single_page = json.loads(capsys.readouterr().out)
+        assert single_page.keys() == {"items", "next_cursor"}
+        assert single_page["next_cursor"] is None
+        assert [item["work_id"] for item in single_page["items"]] == expected_ids
+        assert requests == [{"source": ["native"]}]
+        requests.clear()
+
+        assert cli.main([*command, "--all-pages", "--limit", "1", "--json"]) == 0
+        first = json.loads(capsys.readouterr().out)
+        assert first["truncated"] is True and first["pages_read"] == 20
+        assert len(requests) == 20
+        assert all(query["source"] == ["native"] and query["limit"] == ["1"] for query in requests)
+        assert [item["work_id"] for item in first["items"]] == expected_ids[:20]
+        cursor = first["next_cursor"]
+        assert cursor and cursor not in {value for query in requests for value in query.get("cursor", [])}
+
+        assert cli.main([*command, "--all-pages", "--limit", "1"]) == 0
+        text = capsys.readouterr().out
+        assert "truncated after 20 pages" in text and f"--cursor={cursor}" in text
+        requests.clear()
+
+        assert cli.main([*command, "--cursor", cursor, "--limit", "1", "--json"]) == 0
+        single_resume = json.loads(capsys.readouterr().out)
+        assert single_resume.keys() == {"items", "next_cursor"}
+        assert [item["work_id"] for item in single_resume["items"]] == expected_ids[20:21]
+        assert requests == [{"source": ["native"], "limit": ["1"], "cursor": [cursor]}]
+        requests.clear()
+
+        assert cli.main([*command, "--all-pages", "--cursor", cursor, "--limit", "1", "--json"]) == 0
+        rest = json.loads(capsys.readouterr().out)
+        assert rest["truncated"] is False and rest["pages_read"] == 2
+        assert rest["next_cursor"] is None
+        assert [item["work_id"] for item in first["items"] + rest["items"]] == expected_ids
+        assert requests[0]["cursor"] == [cursor]
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def test_fleet_work_list_all_pages_follows_empty_filtered_page(monkeypatch, capsys):
+    urls: list[str] = []
+    pages = [
+        {"items": [], "next_cursor": "cursor-2"},
+        {"items": [{"work_id": "wl-one"}], "next_cursor": None},
+    ]
+    _paging_urlopen(monkeypatch, pages, urls)
+    assert cli.main(["fleet", "work", "list", "--all-pages", "--source", "github", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {**pages[1], "truncated": False, "pages_read": 2}
+    assert [urllib.parse.parse_qs(urllib.parse.urlsplit(url).query) for url in urls] == [
+        {"source": ["github"], "limit": ["100"]},
+        {"source": ["github"], "limit": ["100"], "cursor": ["cursor-2"]},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pages", "error"),
+    [
+        ([{"items": [], "next_cursor": False}], "invalid next_cursor"),
+        ([{"items": [], "next_cursor": ""}], "invalid next_cursor"),
+        ([{"items": [], "next_cursor": "bad\ncursor"}], "invalid next_cursor"),
+        ([{"items": []}], "invalid next_cursor"),
+        ([{"items": [], "next_cursor": "start"}], "cursor did not advance"),
+        (
+            [{"items": [], "next_cursor": "other"}, {"items": [], "next_cursor": "start"}],
+            "cursor did not advance",
+        ),
+        ([{"items": [{}, {}], "next_cursor": None}], "page exceeded the requested limit of 1"),
+    ],
+)
+def test_fleet_work_list_all_pages_rejects_invalid_response(monkeypatch, capsys, pages, error):
+    urls: list[str] = []
+    _paging_urlopen(monkeypatch, pages, urls)
+    argv = ["fleet", "work", "list", "--all-pages", "--cursor", "start", "--limit", "1", "--json"]
+    assert cli.main(argv) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert error in json.loads(result.err)["error"]
+    assert len(urls) == len(pages)
+
+
+@pytest.mark.parametrize("limit", ["0", "101"])
+def test_fleet_work_list_all_pages_rejects_invalid_limit_before_fetching(monkeypatch, capsys, limit):
+    urls: list[str] = []
+    _paging_urlopen(monkeypatch, [], urls)
+    assert cli.main(["fleet", "work", "list", "--all-pages", "--limit", limit, "--json"]) == 1
+    assert json.loads(capsys.readouterr().err)["code"] == "field-bound"
+    assert urls == []
+
+
+@pytest.mark.parametrize("format_flags", [[], ["--json"]])
+def test_fleet_work_list_all_pages_refuses_unusable_cursor_at_cap(monkeypatch, capsys, format_flags):
+    urls: list[str] = []
+    pages = [
+        {
+            "items": [{"work_id": f"wl-{index}"}],
+            "next_cursor": worklore_store._encode_cursor(
+                "items", {"created_at": "2026-11-29T00:00:00+00:00", "work_id": f"wl-{index}"}
+            ),
+        }
+        for index in range(19)
+    ]
+    pages.append({"items": [{"work_id": "wl-19"}], "next_cursor": "A"})
+    _paging_urlopen(monkeypatch, pages, urls)
+
+    argv = ["fleet", "work", "list", "--all-pages", "--limit", "1", *format_flags]
+    assert cli.main(argv) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "invalid next_cursor" in result.err
+    assert len(urls) == 20
+
+
 def test_list_items_all_follows_every_page(monkeypatch):
     urls: list[str] = []
     _paging_urlopen(
