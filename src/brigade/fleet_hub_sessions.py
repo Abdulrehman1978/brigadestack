@@ -124,22 +124,33 @@ def _casefold(value: object) -> str:
     return str(value).casefold() if value is not None else ""
 
 
-# Prefer the hook's dirty-path snapshot to the observer's checkout-only row.
 # The native resume identity is exact. Same-checkout sessions without a link
 # remain separate, including standalone sessions running beside a T3 thread.
-_VISIBLE_SESSION = """
+_PROVIDER_MATCH = """
+    observer.node_id = provider.node_id
+    AND CAST(json_extract(observer.provider_link_json, '$.harness') AS TEXT) = provider.harness
+    AND CAST(json_extract(observer.provider_link_json, '$.session_id') AS TEXT) = provider.session_id
+    AND provider.checkout_path = observer.checkout_path
+"""
+
+# Prefer the hook's dirty-path snapshot to the observer's checkout-only row.
+_VISIBLE_SESSION = f"""
 AND NOT (
-    interactive_sessions.harness = 't3' AND provider_link_json IS NOT NULL
-    AND interactive_sessions.state = 'active' AND interactive_sessions.expires_at > ?
+    observer.harness = 't3' AND provider_link_json IS NOT NULL
+    AND observer.state = 'active' AND observer.expires_at > ?
     AND EXISTS (
         SELECT 1 FROM interactive_sessions AS provider
-        WHERE provider.node_id = interactive_sessions.node_id
-        AND provider.harness = json_extract(interactive_sessions.provider_link_json, '$.harness')
-        AND provider.session_id = json_extract(interactive_sessions.provider_link_json, '$.session_id')
-        AND provider.checkout_path = interactive_sessions.checkout_path
+        WHERE {_PROVIDER_MATCH}
         AND provider.state = 'active' AND provider.expires_at > ?
     )
 )
+"""
+
+_LIVE_SESSION = """
+    state = 'active' AND expires_at > ?
+    AND NOT (coalesce(json_extract(cloud_context_json, '$.version'), 0) = 2
+    AND coalesce(json_extract(cloud_context_json, '$.reported_state'), '')
+    IN ('completed', 'failed', 'cancelled'))
 """
 
 
@@ -154,6 +165,9 @@ def list_sessions(
     recent_cloud_reports: bool = False,
     exclude_terminal_cloud_reports: bool = False,
     limit: int | None = None,
+    after_key: tuple[str, str, str, str] | None = None,
+    key_order: bool = False,
+    page_probe: bool = False,
 ) -> list[dict[str, object]]:
     """Active unexpired sessions, or history when ``include_all`` is set.
 
@@ -163,7 +177,8 @@ def list_sessions(
     """
     now = fleet_hub._now_epoch() if now_epoch is None else now_epoch
     cap = LIST_HISTORY_LIMIT if include_all else LIST_ACTIVE_LIMIT
-    limit = cap if limit is None else max(0, min(limit, cap))
+    maximum = cap + 1 if page_probe else cap
+    limit = cap if limit is None else max(0, min(limit, maximum))
     node_filter = ""
     params: list[Any] = [int(include_all), now, now, now]
     if node_ids is not None:
@@ -206,20 +221,30 @@ def list_sessions(
             + "), ?) > 0 "
         )
         params.append(text_filter.casefold())
+    if after_key is not None:
+        node_filter += "AND (node_id, harness, session_id, repo_identity) > (?, ?, ?, ?) "
+        params.extend(after_key)
     params.append(limit)
+    ordering = (
+        "node_id, harness, session_id, repo_identity"
+        if key_order
+        else "heartbeat_at DESC, started_at DESC, node_id, harness, session_id"
+    )
     rows = conn.execute(
-        f"SELECT {_SESSION_COLUMNS} FROM interactive_sessions "
+        f"SELECT {_SESSION_COLUMNS} FROM interactive_sessions AS observer "
         "WHERE (? = 1 OR (state = 'active' AND expires_at > ?)) "
         + _VISIBLE_SESSION
         + node_filter
         + text_clause
-        + "ORDER BY heartbeat_at DESC, started_at DESC, node_id, harness, session_id "
+        + f"ORDER BY {ordering} "
         "LIMIT ?",
         params,
     ).fetchall()
     return [_session_payload(row, now=now) for row in rows]
 
 
+# GROUP BY +node_id keeps SQLite from scanning a node-ordered index to avoid
+# sorting. The expiry index seeks to live rows before grouping them.
 def count_live_by_node(conn: sqlite3.Connection, *, now_epoch: float) -> dict[str, int]:
     """Live sessions per node with no row limit, for capacity views.
 
@@ -227,12 +252,52 @@ def count_live_by_node(conn: sqlite3.Connection, *, now_epoch: float) -> dict[st
     v2 cloud report. The Activity list itself stops at ``LIST_ACTIVE_LIMIT``.
     """
     rows = conn.execute(
-        "SELECT node_id, COUNT(*) FROM interactive_sessions "
-        "WHERE state = 'active' AND expires_at > ? "
-        "AND NOT (coalesce(json_extract(cloud_context_json, '$.version'), 0) = 2 "
-        "AND coalesce(json_extract(cloud_context_json, '$.reported_state'), '') "
-        "IN ('completed', 'failed', 'cancelled')) " + _VISIBLE_SESSION + "GROUP BY node_id",
+        f"SELECT node_id, COUNT(*) FROM interactive_sessions AS observer "
+        f"WHERE {_LIVE_SESSION} {_VISIBLE_SESSION} GROUP BY +node_id",
         (now_epoch, now_epoch, now_epoch),
+    ).fetchall()
+    return {str(node_id): int(count) for node_id, count in rows}
+
+
+def live_breakdown_by_node(
+    conn: sqlite3.Connection, *, now_epoch: float
+) -> dict[str, tuple[tuple[str, int, int, int], ...]]:
+    """Uncapped visible live counts by harness, including linked and cloud counts."""
+    rows = conn.execute(
+        f"""
+        WITH visible AS (
+            SELECT * FROM interactive_sessions AS observer WHERE {_LIVE_SESSION} {_VISIBLE_SESSION}
+        )
+        SELECT node_id, harness, COUNT(*), SUM(provider_link_json IS NOT NULL OR EXISTS (
+            SELECT 1 FROM interactive_sessions AS observer
+            WHERE observer.harness = 't3' AND observer.provider_link_json IS NOT NULL
+            AND observer.state = 'active' AND observer.expires_at > ? AND {_PROVIDER_MATCH}
+        )), SUM(cloud_context_json IS NOT NULL)
+        FROM visible AS provider GROUP BY node_id, harness ORDER BY node_id, harness
+        """,
+        (now_epoch, now_epoch, now_epoch, now_epoch),
+    ).fetchall()
+    by_node: dict[str, list[tuple[str, int, int, int]]] = {}
+    for node, harness, count, linked, cloud in rows:
+        by_node.setdefault(node, []).append((harness, count, linked, cloud))
+    return {node: tuple(groups) for node, groups in by_node.items()}
+
+
+def count_standalone_by_node(conn: sqlite3.Connection, *, now_epoch: float) -> dict[str, int]:
+    """Count live agent reports that have no live T3 thread representing them."""
+    rows = conn.execute(
+        f"""
+        SELECT node_id, COUNT(*) FROM interactive_sessions AS provider
+        WHERE {_LIVE_SESSION} AND harness != 't3'
+        AND NOT EXISTS (
+            SELECT 1 FROM interactive_sessions AS observer
+            WHERE observer.harness = 't3' AND observer.provider_link_json IS NOT NULL
+            AND observer.state = 'active' AND observer.expires_at > ?
+            AND {_PROVIDER_MATCH}
+        )
+        GROUP BY +node_id
+        """,
+        (now_epoch, now_epoch),
     ).fetchall()
     return {str(node_id): int(count) for node_id, count in rows}
 

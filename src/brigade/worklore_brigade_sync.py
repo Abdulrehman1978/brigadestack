@@ -58,9 +58,10 @@ FINGERPRINT_FIELDS = (
 class BrigadeSyncError(Exception):
     """A Brigade discovery step failed with a bounded message."""
 
-    def __init__(self, message: str, *, code: str) -> None:
+    def __init__(self, message: str, *, code: str, refused: int = 0) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
+        self.refused = _as_count(refused)
 
 
 @dataclass(frozen=True)
@@ -236,8 +237,8 @@ def _hub_error_code(exc: Exception) -> str:
     return HUB_CODE_BY_STATUS.get(status, "hub-rejected")
 
 
-def _hub_error(code: str) -> BrigadeSyncError:
-    return BrigadeSyncError(code, code=code)
+def _hub_error(code: str, *, refused: int = 0) -> BrigadeSyncError:
+    return BrigadeSyncError(code, code=code, refused=refused)
 
 
 def _receipt_write_failed() -> BrigadeSyncError:
@@ -407,18 +408,72 @@ def _add_hub_counts(totals: dict[str, int], response: object) -> None:
     totals["refused"] += _as_count(response.get("refused"))
 
 
+def _remember_hub_items(resolved: dict[str, str], response: object) -> None:
+    """Keep only the import contract's external-key to work-id projection."""
+    if not isinstance(response, Mapping) or not isinstance(response.get("items"), list):
+        return
+    for item in response["items"]:
+        if not isinstance(item, Mapping):
+            continue
+        external_key = item.get("external_key")
+        work_id = item.get("work_id")
+        if (
+            isinstance(external_key, str)
+            and isinstance(work_id, str)
+            and external_key
+            and work_id
+            and item.get("eligible") is True
+        ):
+            resolved[external_key] = work_id
+
+
+def _sync_edges(
+    identity: str, observations: Sequence[Mapping[str, Any]], resolved: Mapping[str, str]
+) -> tuple[list[dict[str, str]], int]:
+    """Collect readiness edges whose two source imports succeeded."""
+    refused = 0
+    proposed: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for observation in observations:
+        source = resolved.get(str(observation["external_key"]))
+        dependencies = observation.get("dependencies")
+        if not isinstance(dependencies, list):
+            continue
+        for dependency in dependencies:
+            if not isinstance(dependency, Mapping) or dependency.get("type") not in {"blocks", "parent-child"}:
+                continue
+            target = resolved.get(f"{identity}#{dependency.get('id')}")
+            if source is None or target is None:
+                refused += 1
+                continue
+            edge_type = str(dependency["type"])
+            edge = {"source": source, "target": target, "type": edge_type}
+            key = (source, target, edge_type)
+            if key not in seen:
+                seen.add(key)
+                proposed.append(edge)
+    return proposed, refused
+
+
 def sync_brigade(targets: object) -> dict[str, Any]:
-    """Read configured Brigade targets and post idempotent Worklore import batches."""
+    """Import Brigade tasks and add discovered edges; stale hub edges require manual removal."""
     parsed = _require_targets(targets)
     groups, skipped = _discover_groups(parsed)
     posted = 0
     observation_count = 0
     totals = {"created": 0, "updated": 0, "unchanged": 0, "refused": 0}
+    proposed_edges: list[dict[str, str]] = []
+    receipt_states: list[dict[str, Any]] = []
     for identity, observations, identity_skipped in groups:
         adapter_id = f"brigade:{identity}"
         identity_refused = 0
+        resolved: dict[str, str] = {}
+        last_idempotency_key = ""
+        last_chunk_count = 0
         for chunk in _chunks(observations, BATCH_SIZE):
             idempotency_key = _batch_idempotency_key(identity, chunk)
+            last_idempotency_key = idempotency_key
+            last_chunk_count = len(chunk)
             envelope = {
                 "adapter_id": adapter_id,
                 "source_type": "brigade",
@@ -441,6 +496,7 @@ def sync_brigade(targets: object) -> dict[str, Any]:
                 raise _hub_error(code) from None
             identity_refused += _as_count(response.get("refused")) if isinstance(response, Mapping) else 0
             _add_hub_counts(totals, response)
+            _remember_hub_items(resolved, response)
             try:
                 _write_receipt(
                     identity,
@@ -455,6 +511,63 @@ def sync_brigade(targets: object) -> dict[str, Any]:
                 raise _receipt_write_failed() from None
             posted += 1
             observation_count += len(chunk)
+        identity_edges, missing_edges = _sync_edges(identity, observations, resolved)
+        proposed_edges.extend(identity_edges)
+        receipt_states.append(
+            {
+                "identity": identity,
+                "adapter_id": adapter_id,
+                "idempotency_key": last_idempotency_key,
+                "observation_count": last_chunk_count,
+                "identity_refused": identity_refused,
+                "identity_skipped": identity_skipped,
+                "missing_edges": missing_edges,
+                "proposed_edge_count": len(identity_edges),
+            }
+        )
+
+    edge_error: BrigadeSyncError | None = None
+    if proposed_edges:
+        try:
+            worklore_client.add_edges(proposed_edges)
+        except worklore_client.FleetClientError as exc:
+            error_code = getattr(exc, "code", None)
+            code = error_code if error_code == "dependency-cycle" else _hub_error_code(exc)
+            edge_error = _hub_error(str(code or "hub-unavailable"), refused=len(proposed_edges))
+
+    for state in receipt_states:
+        missing_edges = int(state["missing_edges"])
+        rejected_edges = missing_edges + (int(state["proposed_edge_count"]) if edge_error is not None else 0)
+        identity_refused = int(state["identity_refused"])
+        identity_skipped = int(state["identity_skipped"])
+        totals["refused"] += rejected_edges
+        last_error_code = (
+            edge_error.code
+            if edge_error is not None
+            else "edge-endpoint-missing"
+            if missing_edges
+            else "hub-partial"
+            if identity_refused
+            else None
+        )
+        try:
+            _write_receipt(
+                str(state["identity"]),
+                adapter_id=str(state["adapter_id"]),
+                idempotency_key=str(state["idempotency_key"]),
+                observation_count=int(state["observation_count"]),
+                last_error_code=last_error_code,
+                refused=identity_refused + rejected_edges,
+                skipped=identity_skipped,
+            )
+        except OSError:
+            raise _receipt_write_failed() from None
+    if edge_error is not None:
+        totals["refused"] = sum(
+            int(state["missing_edges"]) + int(state["proposed_edge_count"]) + int(state["identity_refused"])
+            for state in receipt_states
+        )
+        raise edge_error
     return {
         "targets": len(parsed),
         "identities": len(groups),

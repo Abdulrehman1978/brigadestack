@@ -324,7 +324,12 @@ def _project(
             evidence.sources.append({"path": row["path"], "info": info, "sha256": sha256(raw).hexdigest()})
         else:
             raw = _read(fd, name, info, remaining) if remaining else b""
-        remaining = _account_project(row, raw[:remaining], remaining, info.st_size)
+        raw_prefix = raw[:remaining]
+        remaining = _account_project(row, raw_prefix, remaining, info.st_size)
+        # Codex warns before skipping whitespace. Keep this display annotation
+        # out of the versioned handoff, where the contribution is still empty.
+        if evidence is None and row["contribution"] == "empty" and info.st_size > len(raw_prefix):
+            row.update(contribution="truncated", truncated_prefix_bytes=len(raw_prefix))
     result["totals"]["project"] = _totals(result["files"], "project")
     return selections
 
@@ -389,6 +394,7 @@ def _invalidate(result: dict[str, Any], scope: str, exc: _Boundary) -> None:
                 cumulative_selected_bytes=None,
                 contribution="unknown",
             )
+            row.pop("truncated_prefix_bytes", None)
     result["totals"][scope] = dict.fromkeys(["selected_bytes", "consumed_raw_bytes", "rendered_utf8_bytes"])
 
 

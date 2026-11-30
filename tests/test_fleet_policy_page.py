@@ -1387,7 +1387,7 @@ class _RouteHub:
     def __enter__(self):
         import threading
 
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         return self
 

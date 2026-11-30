@@ -73,9 +73,32 @@ def register(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Mark the attempt terminal-unknown. The dispatch unit stays charged.",
     )
+    p_release = t3_sub.add_parser(
+        "release-claim",
+        help=(
+            "Release one uncorrelated claim after the operator confirms no delegate_task call happened. "
+            "Frees exactly that claim's native slot and records an audited journal fact."
+        ),
+    )
+    _run_arguments(p_release)
+    p_release.add_argument("--parent-thread", required=True, help="Same declared parent thread as the claim.")
+    p_release.add_argument(
+        "--evidence",
+        required=True,
+        type=Path,
+        help="Exported parent activity log as JSON or JSON Lines. Checked for a delegate_task call.",
+    )
+    p_release.add_argument(
+        "--confirm-no-delegate",
+        action="store_true",
+        help="Operator assertion that no delegate_task call happened for this claim.",
+    )
     p_observe = t3_sub.add_parser(
         "observe",
-        help="Record a status projection for an already-correlated task. Never creates a correlation.",
+        help=(
+            "Record a status projection for an already-correlated task. Never creates a correlation; "
+            "completed means the turn ended, not that the task was done."
+        ),
     )
     _run_arguments(p_observe)
     p_observe.add_argument("--parent-thread", required=True, help="Same declared parent thread as the claim.")
@@ -98,7 +121,11 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_ack.add_argument("--result-id", required=True, help="Terminal result identity from `t3 observe`.")
     p_finalize = t3_sub.add_parser(
         "finalize",
-        help="Explicitly close the run: completed only when every task completed and was acknowledged.",
+        help=(
+            "Explicitly close the run after acknowledgement. A completed status means each turn ended, "
+            "not that each task was done. `abort-t3` never finalizes: close an aborted run with this "
+            "command once status shows no live or held tasks."
+        ),
     )
     p_finalize.add_argument("run_id", help="Run identity reported by `brigade t3 open`.")
     p_finalize.add_argument("--target", "-t", type=Path, default=Path("."), help="Workspace that owns the run.")
@@ -123,6 +150,8 @@ def dispatch(args) -> int:
         return native_t3_dispatch.accepted_cli(args)
     if args.t3_command == "hold-resolve":
         return native_t3_dispatch.hold_resolve_cli(args)
+    if args.t3_command == "release-claim":
+        return native_t3_dispatch.release_claim_cli(args)
     if args.t3_command == "observe":
         return native_t3_lifecycle.observe_cli(args)
     if args.t3_command == "cancel":

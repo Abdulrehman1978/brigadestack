@@ -25,6 +25,7 @@ from .fleet_event_freshness import observation_state
 from .fleet_t3_unknown import t3_session_gaps, unused_label
 from . import fleet_deck_shell, ui_theme, fleet_live_routing
 from .fleet_deck_empty_copy import COPY
+from .worklore_store import EXCLUSION_BUCKETS
 
 CLAIM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -318,8 +319,6 @@ class MachineState:
     available_slots: str = UNKNOWN
     eligible_queued_work: str = UNKNOWN
     unused_reason: str = UNKNOWN
-    # The enrolled node this policy machine runs on. Additive: snapshots from
-    # before the key existed parse with ``unknown`` and join to no station.
     node_id: str = UNKNOWN
 
 
@@ -343,21 +342,11 @@ def _is_queue_exclusion(item: Mapping[str, object]) -> bool:
     count = item.get("count")
     reason = item.get("reason")
     return (
-        _cp_text(item.get("id")) == UNKNOWN
+        item.keys() == {"reason", "count"}
         and type(count) is int
         and count > 0
         and isinstance(reason, str)
-        and reason
-        in {
-            "acceptance-required",
-            "not-ready",
-            "not-eligible",
-            "manual-mode",
-            "blocker",
-            "attempt-limit",
-            "review-after",
-            "source-policy",
-        }
+        and reason in EXCLUSION_BUCKETS
     )
 
 
@@ -382,7 +371,9 @@ class QueueState:
     @property
     def actionable_exclusions(self) -> tuple[Mapping[str, object], ...]:
         """One counted alert per blocker or exhausted-attempt scan bucket."""
-        return tuple(item for item in self.exclusions if item.get("reason") in {"blocker", "attempt-limit"})
+        return tuple(
+            item for item in self.exclusions if item.get("reason") in {"blocker", "open-blockers", "attempt-limit"}
+        )
 
 
 @dataclass(frozen=True)
@@ -490,6 +481,8 @@ class DeckView:
     observed_work_groups: tuple[ObservedWorkGroup, ...] = ()
     stale_after_seconds: int = 1800
     octopool_observation: OctopoolObservation | Mapping[str, object] | None = None
+    session_breakdown: Mapping[str, tuple[tuple[str, int, int, int], ...]] = field(default_factory=dict)
+    machine_pressure: Mapping[str, tuple[float | None, float | None]] = field(default_factory=dict)
 
 
 def resolve_config_path(flag_value: str | Path | None, environ: Mapping[str, str]) -> Path | None:
@@ -1828,7 +1821,7 @@ def render_deck(
     routing: fleet_live_routing.Routing | None = None,
 ) -> str:
     # Imported here because fleet_deck_overview imports this module for its types.
-    from . import fleet_deck_overview, fleet_admin_explorer
+    from . import fleet_deck_overview, fleet_admin_explorer, fleet_deck_disclosure
 
     body = fleet_deck_overview.render_overview(
         view, now, worklore_enabled=worklore_enabled, action_sources=action_sources, routing=routing
@@ -1840,7 +1833,8 @@ def render_deck(
         active="overview",
         view=view,
         worklore_enabled=worklore_enabled,
-        extra_css=ui_theme.OVERVIEW_CSS + fleet_admin_explorer.CSS + fleet_live_routing.CSS,
+        extra_css=ui_theme.OVERVIEW_CSS + fleet_admin_explorer.CSS + fleet_live_routing.CSS + fleet_deck_disclosure.CSS,
+        script=fleet_deck_disclosure.SCRIPT,
     )
 
 

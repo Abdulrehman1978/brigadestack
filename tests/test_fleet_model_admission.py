@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._fifo import make_fifo
 from brigade import aboyeur
 from brigade import agents
 from brigade import cli
@@ -1569,7 +1570,7 @@ def _hub(tmp_path):
     server = fleet_hub.make_server(
         "127.0.0.1", 0, tmp_path / "fleet.db", ADMIN_TOKEN
     )  # content-guard: allow loopback-ipv4
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield "127.0.0.1", server.server_address[1], tmp_path / "fleet.db"  # content-guard: allow loopback-ipv4
@@ -1742,7 +1743,7 @@ def test_lkg_and_high_water_reject_unsafe_files(tmp_path, monkeypatch):
         assert decision.exit_code == 1
         assert victim.read_text(encoding="utf-8") == "do not touch\n"
         lkg.unlink()
-        os.mkfifo(lkg)
+        make_fifo(lkg)
         decision = fleet_model_admission.fetch_versioned_roster()
         assert decision.ok is False
         assert decision.exit_code == 1

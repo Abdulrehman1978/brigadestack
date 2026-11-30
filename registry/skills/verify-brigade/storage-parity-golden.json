@@ -2,7 +2,7 @@
  "parity_version": 1,
  "profiles": {
   "defaults": {
-   "digest": "571305a30463dede5c412185d1a62f7bd2c44fe91fb06c4e6cc70ae91a5c52d7",
+   "digest": "1dbe0984badf2226d369d850670f0c3bb5526b6d504766db9a89e0e0bd49fd54",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -118,6 +118,20 @@
       "reason",
       "received_at",
       "repo"
+     ],
+     "rows": []
+    },
+    "ci_local_gates": {
+     "columns": [
+      "command_digest",
+      "head_sha",
+      "node_id",
+      "observed_at",
+      "receipt_digest",
+      "repo",
+      "result",
+      "run_id",
+      "scoreable"
      ],
      "rows": []
     },
@@ -483,17 +497,47 @@
      ],
      "rows": []
     },
+    "fleet_latest_status": {
+     "columns": [
+      "digest",
+      "node_id",
+      "received_at",
+      "run_id",
+      "scope_key",
+      "sequence"
+     ],
+     "rows": [
+      [
+       "t:parity-run-live-1",
+       "t:parity-a",
+       "t:<T+5|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-live",
+       "t:node:parity-a",
+       "i:1"
+      ],
+      [
+       "t:parity-run-done-2",
+       "t:parity-a",
+       "t:<T+6|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-done",
+       "t:node:parity-a",
+       "i:2"
+      ]
+     ]
+    },
     "fleet_machine_telemetry": {
      "columns": [
       "active_claims",
       "credential_state",
       "load",
       "machine",
+      "memory_pressure",
       "node_id",
       "observed_at",
       "observed_id",
       "running",
       "status",
+      "swap_pressure",
       "ttl_seconds",
       "updated_at",
       "usable_seats"
@@ -1804,7 +1848,7 @@
    }
   },
   "migrated-v22": {
-   "digest": "4b39ba89535078cdaf6a80248888031883e8ba064dc464438cd7055434755658",
+   "digest": "d8cfc05e44c33684bd59d474c74e3e409db1fdc957083a4d2f886442e19dd097",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -1920,6 +1964,20 @@
       "reason",
       "received_at",
       "repo"
+     ],
+     "rows": []
+    },
+    "ci_local_gates": {
+     "columns": [
+      "command_digest",
+      "head_sha",
+      "node_id",
+      "observed_at",
+      "receipt_digest",
+      "repo",
+      "result",
+      "run_id",
+      "scoreable"
      ],
      "rows": []
     },
@@ -2285,17 +2343,47 @@
      ],
      "rows": []
     },
+    "fleet_latest_status": {
+     "columns": [
+      "digest",
+      "node_id",
+      "received_at",
+      "run_id",
+      "scope_key",
+      "sequence"
+     ],
+     "rows": [
+      [
+       "t:parity-run-live-1",
+       "t:parity-a",
+       "t:<T+5|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-live",
+       "t:node:parity-a",
+       "i:1"
+      ],
+      [
+       "t:parity-run-done-2",
+       "t:parity-a",
+       "t:<T+6|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-done",
+       "t:node:parity-a",
+       "i:2"
+      ]
+     ]
+    },
     "fleet_machine_telemetry": {
      "columns": [
       "active_claims",
       "credential_state",
       "load",
       "machine",
+      "memory_pressure",
       "node_id",
       "observed_at",
       "observed_id",
       "running",
       "status",
+      "swap_pressure",
       "ttl_seconds",
       "updated_at",
       "usable_seats"
@@ -3606,7 +3694,7 @@
    }
   },
   "migrated-v34": {
-   "digest": "4b39ba89535078cdaf6a80248888031883e8ba064dc464438cd7055434755658",
+   "digest": "d8cfc05e44c33684bd59d474c74e3e409db1fdc957083a4d2f886442e19dd097",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -3722,6 +3810,20 @@
       "reason",
       "received_at",
       "repo"
+     ],
+     "rows": []
+    },
+    "ci_local_gates": {
+     "columns": [
+      "command_digest",
+      "head_sha",
+      "node_id",
+      "observed_at",
+      "receipt_digest",
+      "repo",
+      "result",
+      "run_id",
+      "scoreable"
      ],
      "rows": []
     },
@@ -4087,17 +4189,47 @@
      ],
      "rows": []
     },
+    "fleet_latest_status": {
+     "columns": [
+      "digest",
+      "node_id",
+      "received_at",
+      "run_id",
+      "scope_key",
+      "sequence"
+     ],
+     "rows": [
+      [
+       "t:parity-run-live-1",
+       "t:parity-a",
+       "t:<T+5|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-live",
+       "t:node:parity-a",
+       "i:1"
+      ],
+      [
+       "t:parity-run-done-2",
+       "t:parity-a",
+       "t:<T+6|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-done",
+       "t:node:parity-a",
+       "i:2"
+      ]
+     ]
+    },
     "fleet_machine_telemetry": {
      "columns": [
       "active_claims",
       "credential_state",
       "load",
       "machine",
+      "memory_pressure",
       "node_id",
       "observed_at",
       "observed_id",
       "running",
       "status",
+      "swap_pressure",
       "ttl_seconds",
       "updated_at",
       "usable_seats"
@@ -5408,7 +5540,7 @@
    }
   },
   "outbox": {
-   "digest": "160814b354216963e875b18371595f521c11001634a569275883f8e59e029df6",
+   "digest": "f254d14957eca3ba23bebe9446df5a283cf39ddc5e9175d202e269eca0001d1e",
    "tables": {
     "action_broker_grants": {
      "columns": [
@@ -5524,6 +5656,20 @@
       "reason",
       "received_at",
       "repo"
+     ],
+     "rows": []
+    },
+    "ci_local_gates": {
+     "columns": [
+      "command_digest",
+      "head_sha",
+      "node_id",
+      "observed_at",
+      "receipt_digest",
+      "repo",
+      "result",
+      "run_id",
+      "scoreable"
      ],
      "rows": []
     },
@@ -5944,17 +6090,47 @@
      ],
      "rows": []
     },
+    "fleet_latest_status": {
+     "columns": [
+      "digest",
+      "node_id",
+      "received_at",
+      "run_id",
+      "scope_key",
+      "sequence"
+     ],
+     "rows": [
+      [
+       "t:parity-run-live-1",
+       "t:parity-a",
+       "t:<T+6|YYYY-MM-DDTHH:MM:SS+00:00>",
+       "t:parity-run-live",
+       "t:node:parity-a",
+       "i:1"
+      ],
+      [
+       "t:parity-run-done-2",
+       "t:parity-a",
+       "t:<T+6.25|YYYY-MM-DDTHH:MM:SS.ffffff+00:00>",
+       "t:parity-run-done",
+       "t:node:parity-a",
+       "i:2"
+      ]
+     ]
+    },
     "fleet_machine_telemetry": {
      "columns": [
       "active_claims",
       "credential_state",
       "load",
       "machine",
+      "memory_pressure",
       "node_id",
       "observed_at",
       "observed_id",
       "running",
       "status",
+      "swap_pressure",
       "ttl_seconds",
       "updated_at",
       "usable_seats"

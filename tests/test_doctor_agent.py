@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import shlex
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
+from brigade import component_report
 from brigade import doctor as doctor_mod
 from brigade import doctor_agent
 from brigade import outcome_cmd
@@ -19,7 +23,7 @@ def _expected_init_command(target: Path, *, selection: Selection | None = None) 
     return doctor_agent.init_command_for_target(target, selection=selection)
 
 
-def _wire(tmp_path: Path, *, harnesses: list[str] | None = None) -> Path:
+def _wire(tmp_path: Path, *, harnesses: list[str] | None = None, mode: str | None = None) -> Path:
     target = tmp_path / "ws"
     assert (
         install_selection(
@@ -30,13 +34,21 @@ def _wire(tmp_path: Path, *, harnesses: list[str] | None = None) -> Path:
                 owner=(harnesses or ["claude"])[0],
                 includes=[],
             ),
+            work_mode=mode,
         )
         == 0
     )
     return target
 
 
-def test_doctor_agent_healthy_target_prints_summary_only(tmp_path: Path, capsys, monkeypatch):
+@pytest.fixture(params=[False, True], ids=["without-component-info", "with-component-info"])
+def component_info_count(request, monkeypatch):
+    checks = [(doctor_mod.INFO, doctor_mod.WINDOWS_FOREGROUND_SYNC_CHECK, "enabled")] if request.param else []
+    monkeypatch.setattr(component_report, "outdated_doctor_checks", lambda: checks)
+    return len(checks)
+
+
+def test_doctor_agent_healthy_target_prints_summary_only(tmp_path: Path, capsys, monkeypatch, component_info_count):
     target = tmp_path / "healthy"
     target.mkdir()
     checks = [(doctor_mod.OK, f"check-{index}", "ready") for index in range(14)]
@@ -44,12 +56,14 @@ def test_doctor_agent_healthy_target_prints_summary_only(tmp_path: Path, capsys,
 
     assert doctor_mod.run(target=target, agent=True) == 0
     out = capsys.readouterr().out.strip()
-    assert out == "14 checks passed, 0 findings"
+    assert out == f"{14 + component_info_count} checks passed, 0 findings"
     assert "severity:" not in out
     assert "brigade doctor:" not in out
 
 
-def test_doctor_agent_findings_carry_structured_fields_text_and_json(tmp_path: Path, capsys, monkeypatch):
+def test_doctor_agent_findings_carry_structured_fields_text_and_json(
+    tmp_path: Path, capsys, monkeypatch, component_info_count
+):
     target = tmp_path / "findings"
     target.mkdir()
     checks = [
@@ -69,7 +83,8 @@ def test_doctor_agent_findings_carry_structured_fields_text_and_json(tmp_path: P
 
     assert doctor_mod.run(target=target, agent=True) == 1
     text = capsys.readouterr().out
-    assert "1 check passed, 2 findings" in text
+    summary = "2 checks passed, 2 findings" if component_info_count else "1 check passed, 2 findings"
+    assert text.splitlines()[0] == summary
     assert "severity: warn" in text
     assert "severity: error" in text
     assert "explanation:" in text
@@ -88,7 +103,7 @@ def test_doctor_agent_findings_carry_structured_fields_text_and_json(tmp_path: P
     assert doctor_mod.run(target=target, agent=True, json_output=True) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["mode"] == "agent"
-    assert payload["summary"]["passed"] == 1
+    assert payload["summary"]["passed"] == 1 + component_info_count
     assert payload["summary"]["findings"] == 2
     assert "checks" not in payload
     finding = next(item for item in payload["findings"] if item["name"] == "security: config")
@@ -102,7 +117,7 @@ def test_doctor_agent_findings_carry_structured_fields_text_and_json(tmp_path: P
 
 
 def test_doctor_agent_dormant_loop_clears_after_verify(tmp_path: Path, capsys):
-    target = _wire(tmp_path)
+    target = _wire(tmp_path, mode="strict")
     capsys.readouterr()
 
     assert doctor_mod.run(target=target, agent=True, json_output=True) == 0
@@ -114,7 +129,7 @@ def test_doctor_agent_dormant_loop_clears_after_verify(tmp_path: Path, capsys):
     # A verify run feeds the loop and clears the dormant finding.
     from brigade.work_cmd import verification as verify_mod
 
-    assert verify_mod.verify_run(target=target, commands=["python3 -c \"print('ok')\""]) == 0
+    assert verify_mod.verify_run(target=target, commands=[[sys.executable, "-c", "print('ok')"]]) == 0
     capsys.readouterr()
 
     assert doctor_mod.run(target=target, agent=True, json_output=True) == 0
@@ -259,8 +274,109 @@ def test_doctor_agent_corrupt_hooks_is_error_severity(tmp_path: Path, capsys):
     assert "parse failure" in finding["observed"]
 
 
-def test_doctor_agent_ledger_stale_finding(tmp_path: Path, monkeypatch):
+def test_doctor_agent_separates_corrupt_hooks_and_integrity_refusal(tmp_path: Path, capsys):
     target = _wire(tmp_path)
+    (target / ".claude" / "settings.json").write_text("{not-json\n")
+    sessions = target / ".brigade" / "work" / "claude-hooks" / "sessions"
+    sessions.parent.mkdir(parents=True, exist_ok=True)
+    sessions.write_text("not a directory")
+    capsys.readouterr()
+
+    assert doctor_mod.run(target=target, agent=True, json_output=True) == 1
+    payload = json.loads(capsys.readouterr().out)
+    findings = [item for item in payload["findings"] if item["name"] == "claude work loop"]
+
+    assert len(findings) == 2
+    settings, refusal = findings
+    assert "JSONDecodeError" in settings["observed"]
+    assert "session directory integrity refused" not in settings["observed"]
+    assert settings["expected"] == "readable, valid JSON settings"
+    assert refusal["observed"].startswith("session directory integrity refused:")
+    assert refusal["expected"] == "check status OK"
+
+
+def test_doctor_agent_keeps_pending_stale_skill_hint_out_of_refusal(tmp_path: Path, capsys):
+    target = _wire(tmp_path)
+    (target / ".claude" / "skills" / "brigade-work" / "SKILL.md").write_text("custom skill text\n")
+    assert install_selection(target, Selection(depth="workspace", harnesses=["claude"], owner="claude")) == 0
+    (target / ".claude" / "settings.json").write_text("{not-json\n")
+    sessions = target / ".brigade" / "work" / "claude-hooks" / "sessions"
+    sessions.parent.mkdir(parents=True, exist_ok=True)
+    sessions.write_text("not a directory")
+    capsys.readouterr()
+
+    assert doctor_mod.run(target=target, agent=True, json_output=True) == 1
+    payload = json.loads(capsys.readouterr().out)
+    skill, settings, refusal = [item for item in payload["findings"] if item["name"] == "claude work loop"]
+    assert "stale skill" in skill["observed"]
+    assert "parse failure" in settings["observed"]
+    inbox_command = f"brigade skills inbox list --target {target}"
+    assert inbox_command in skill["commands"]
+    assert inbox_command not in refusal["commands"]
+    assert "bundled brigade-work skill differs" not in refusal["observed"]
+    assert "session directory integrity refused" not in settings["observed"]
+
+
+def test_doctor_agent_separates_missing_import_unreadable_settings_and_refusal(tmp_path: Path, capsys, monkeypatch):
+    target = _wire(tmp_path)
+    (target / "CLAUDE.md").write_text("Custom instructions without the managed import\n")
+    settings_path = target / ".claude" / "settings.json"
+    original_read_text = Path.read_text
+
+    def unreadable_settings(path, *args, **kwargs):
+        if path == settings_path:
+            raise PermissionError("settings access denied")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable_settings)
+    sessions = target / ".brigade" / "work" / "claude-hooks" / "sessions"
+    sessions.parent.mkdir(parents=True, exist_ok=True)
+    sessions.write_text("not a directory")
+    capsys.readouterr()
+
+    assert doctor_mod.run(target=target, agent=True, json_output=True) == 1
+    payload = json.loads(capsys.readouterr().out)
+    instruction, settings, refusal = [item for item in payload["findings"] if item["name"] == "claude work loop"]
+    assert instruction["observed"] == "missing: instruction import @AGENTS.md"
+    assert settings["observed"] == "parse failure: PermissionError: settings access denied"
+    assert settings["expected"] == "readable, valid JSON settings"
+    assert "session directory integrity refused" in refusal["observed"]
+    assert "settings access denied" not in instruction["observed"]
+    assert "settings access denied" not in refusal["observed"]
+
+
+def test_doctor_agent_split_findings_preserve_suppressed_check_counts(
+    tmp_path: Path, capsys, monkeypatch, component_info_count
+):
+    target = tmp_path / "ws"
+    (target / ".claude").mkdir(parents=True)
+    checks = [
+        (doctor_mod.OK, "healthy", "ready"),
+        (doctor_mod.INFO, "information", "optional"),
+        (doctor_mod.FAIL, "hermes: workspace handoff inbox", "missing inbox"),
+        (
+            doctor_mod.FAIL,
+            "claude work loop",
+            "state=error; hook settings error: unable to read settings: JSONDecodeError; "
+            "session directory integrity refused: not a directory",
+        ),
+    ]
+    # Identical checks are distinct sources, even when their finding names and scopes match.
+    checks.append(checks[-1])
+    monkeypatch.setattr(doctor_mod, "_gather_checks", lambda _ctx: checks)
+
+    assert doctor_mod.run(target=target, agent=True) == 1
+    assert capsys.readouterr().out.splitlines()[0] == f"{3 + component_info_count} checks passed, 4 findings"
+    assert doctor_mod.run(target=target, agent=True, json_output=True) == 1
+    summary = json.loads(capsys.readouterr().out)["summary"]
+    assert summary["passed"] == 3 + component_info_count
+    assert summary["suppressed"] == 1
+    assert summary["findings"] == 4
+    assert summary["total"] == 5 + component_info_count
+
+
+def test_doctor_agent_ledger_stale_finding(tmp_path: Path, monkeypatch):
+    target = _wire(tmp_path, mode="strict")
     stale_ts = (datetime.now(timezone.utc) - timedelta(days=doctor_mod.OUTCOME_LEDGER_STALE_DAYS + 2)).isoformat()
 
     class _Record:

@@ -6,6 +6,9 @@ The target can be a code repo, an OpenClaw or Hermes memory workspace, a VPS ope
 
 For the shortest path, see [`first-10-minutes.md`](first-10-minutes.md). This page keeps the fuller setup and troubleshooting detail.
 
+Running interactive agents in Rex on Linux? See [Running Brigade with Rex](brigade-in-rex.md).
+For Herdr and Agent Deck, see [Shared memory tested](shared-memory-hosts.md).
+
 ## Install
 
 Brigade supports Linux, macOS, and Windows with Python 3.11 or newer. Follow the [per-OS install steps](../QUICKSTART.md#1-install) if `pipx` is not already available.
@@ -100,6 +103,8 @@ Quickstart runs these local-only steps:
 - prints next commands
 
 It does not start daemons, install hooks, publish, push, tag, or mutate remotes.
+
+After applying, quickstart reports the work mode. Fresh workspaces start in `off`, with optional receipts through `brigade work verify run`. To enable verification enforcement, run `brigade work mode set strict --target ./my-repo`.
 
 ## What To Commit
 

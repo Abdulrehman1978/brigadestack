@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from brigade import cli, localio, work_cmd
+from brigade.work_cmd import verify_ci
 from tests.work_cmd_test_helpers import _init_git_repo
 
 _GITHUB_HOST = "github.com"
+_FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def _git(target, *args):
@@ -50,6 +54,7 @@ def _check(head, *, run_id=101, name="ci-gate", status="completed", conclusion="
         "status": status,
         "conclusion": conclusion,
         "html_url": "https://example.invalid/check",
+        "app": {"slug": "github-actions"},
     }
 
 
@@ -153,6 +158,61 @@ def test_ci_selects_newest_named_run_across_pages(checkout, monkeypatch, capsys)
     assert json.loads(capsys.readouterr().out)["check_run_id"] == 103
 
 
+def _recorded_check_runs(head):
+    payload = json.loads((_FIXTURES / "verify_ci_check_runs.json").read_text())
+    for run in payload["check_runs"]:
+        run["head_sha"] = head
+    return payload["check_runs"]
+
+
+def test_ci_accepts_recorded_actions_gate(checkout, monkeypatch, capsys):
+    target, head, _ = checkout
+    actions, _ = _recorded_check_runs(head)
+    _fake_gh(monkeypatch, head, actions)
+
+    assert _ci(target) == 0
+    assert json.loads(capsys.readouterr().out)["check_run_id"] == actions["id"]
+
+
+def test_ci_refuses_recorded_gate_from_another_app(checkout, monkeypatch, capsys):
+    target, head, _ = checkout
+    _, other = _recorded_check_runs(head)
+    _fake_gh(monkeypatch, head, other)
+
+    assert _ci(target) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["state"] == "unknown"
+    assert payload["reason"] == (
+        "The ci-gate check runs for HEAD are untrusted: none came from the GitHub Actions app."
+    )
+
+
+@pytest.mark.parametrize("app", [None, "github-actions", {}, {"slug": "example-ci"}])
+def test_ci_refuses_gate_without_actions_app_identity(checkout, monkeypatch, capsys, app):
+    target, head, _ = checkout
+    run = _check(head)
+    if app is None:
+        run.pop("app")
+    else:
+        run["app"] = app
+    _fake_gh(monkeypatch, head, run)
+
+    assert _ci(target) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["state"] == "unknown"
+    assert "none came from the GitHub Actions app." in payload["reason"]
+
+
+def test_ci_prefers_older_recorded_actions_gate(checkout, monkeypatch, capsys):
+    target, head, _ = checkout
+    actions, other = _recorded_check_runs(head)
+    assert actions["id"] < other["id"]
+    _fake_gh(monkeypatch, head, actions, other)
+
+    assert _ci(target) == 0
+    assert json.loads(capsys.readouterr().out)["check_run_id"] == actions["id"]
+
+
 @pytest.mark.parametrize(
     ("case", "reason"),
     [
@@ -191,9 +251,185 @@ def test_ci_records_unknown(checkout, monkeypatch, capsys, case, reason):
     assert json.loads(_record(target, head).read_text()) == payload
 
 
+def test_ci_advises_how_to_rename_existing_remote(checkout, capsys):
+    target, _, _ = checkout
+    _git(target, "remote", "rename", "origin", "upstream")
+
+    assert _ci(target) == 2
+    reason = json.loads(capsys.readouterr().out)["reason"]
+    assert "Existing remotes: upstream" in reason
+    assert "git remote rename upstream origin" in reason
+    command = shlex.split(reason.partition("with: ")[2])
+    subprocess.run(command, cwd=target, check=True)
+    assert _git(target, "remote") == "origin"
+
+
+def test_ci_advises_how_to_add_origin_when_no_remotes_exist(checkout, capsys):
+    target, _, _ = checkout
+    _git(target, "remote", "remove", "origin")
+
+    assert _ci(target) == 2
+    reason = json.loads(capsys.readouterr().out)["reason"]
+    assert "Add one with: git remote add origin" in reason
+
+
+@pytest.mark.parametrize("has_origin", [False, True])
+def test_ci_advises_using_first_github_remote(checkout, capsys, has_origin):
+    target, _, _ = checkout
+    url = f"https://{_GITHUB_HOST}/example-org/example-repo.git"
+    _git(target, "remote", "rename", "origin", "upstream")
+    first = "origin" if has_origin else "archive"
+    _git(target, "remote", "add", first, "https://example.invalid/example-org/example-repo.git")
+    assert _git(target, "remote").splitlines() == [first, "upstream"]
+
+    assert _ci(target) == 2
+    reason = json.loads(capsys.readouterr().out)["reason"]
+    advice = (
+        f"Point origin at GitHub with: git remote set-url origin {url}"
+        if has_origin
+        else "Rename upstream to origin with: git remote rename upstream origin"
+    )
+    assert reason == f"No GitHub origin remote was found. Existing remotes: {first}, upstream. {advice}"
+    subprocess.run(shlex.split(reason.partition("with: ")[2]), cwd=target, check=True)
+    assert _git(target, "remote", "get-url", "origin") == url
+
+
+@pytest.mark.parametrize(
+    ("remotes", "advice"),
+    [
+        (("archive", "upstream"), "Add one with: git remote add origin"),
+        (("origin", "upstream"), "Point origin at GitHub with: git remote set-url origin"),
+    ],
+)
+def test_ci_advises_a_runnable_command_when_no_remote_qualifies(checkout, capsys, remotes, advice):
+    target, _, _ = checkout
+    _git(target, "remote", "remove", "origin")
+    for name in remotes:
+        _git(target, "remote", "add", name, "https://example.invalid/example-org/example-repo.git")
+
+    assert _ci(target) == 2
+    reason = json.loads(capsys.readouterr().out)["reason"]
+    assert reason == (
+        f"No GitHub origin remote was found. Existing remotes: {', '.join(remotes)}. "
+        f"{advice} https://github.com/OWNER/REPOSITORY.git"
+    )
+    command = reason.split("with: ", 1)[1].replace("OWNER/REPOSITORY", "example-org/example-repo")
+    subprocess.run(shlex.split(command), cwd=target, check=True)
+    url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=target, check=True, capture_output=True, text=True)
+    assert url.stdout.strip() == "https://github.com/example-org/example-repo.git"
+
+
 def test_ci_refuses_dirty_tree_without_query_or_record(checkout, capsys):
     target, head, _ = checkout
     (target / "untracked.txt").write_text("dirty")
+    assert _ci(target) == 2
+    assert "commit and push" in capsys.readouterr().err.lower()
+    assert not _record(target, head).exists()
+
+
+@pytest.mark.parametrize("dirty_location", [None, "inside", "outside"])
+def test_ci_checks_entire_repository_when_target_is_subdirectory(checkout, monkeypatch, capsys, dirty_location):
+    repository, _, _ = checkout
+    target = repository / "component"
+    target.mkdir()
+    (target / "inside.txt").write_text("clean\n", encoding="utf-8")
+    (repository / "outside.txt").write_text("clean\n", encoding="utf-8")
+    _git(repository, "add", ".")
+    _git(
+        repository,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "add component",
+    )
+    head = _git(repository, "rev-parse", "HEAD")
+    _fake_gh(monkeypatch, head, _check(head))
+    localio.write_json(repository / ".brigade/work/runtime.json", {"state": "test"})
+    if dirty_location == "inside":
+        (target / "inside.txt").write_text("dirty\n", encoding="utf-8")
+    elif dirty_location == "outside":
+        (repository / "outside.txt").write_text("dirty\n", encoding="utf-8")
+
+    expected = 0 if dirty_location is None else 2
+    for _ in range(2):
+        assert _ci(target) == expected
+    captured = capsys.readouterr()
+    if dirty_location == "outside":
+        assert "outside --target" in captured.err
+    elif dirty_location == "inside":
+        assert "working tree differs from HEAD" in captured.err
+
+
+def test_subdirectory_closeout_reports_changes_outside_target(checkout, monkeypatch, capsys):
+    repository, head, _ = checkout
+    target = repository / "component"
+    target.mkdir()
+    _fake_gh(monkeypatch, head, _check(head))
+    assert _ci(target) == 0
+    capsys.readouterr()
+    monkeypatch.chdir(repository)
+    assert verify_ci.closeout_evidence(Path("component"))["state"] == "passed"
+
+    (repository / "outside.txt").write_text("changed\n", encoding="utf-8")
+    evidence = _closeout_ci(Path("component"), capsys)
+    assert evidence["state"] == "unknown"
+    assert "outside --target" in evidence["reason"]
+    assert "could not be read" not in evidence["reason"]
+
+
+def test_ci_rejects_target_outside_reported_repository(checkout, monkeypatch, capsys):
+    target, head, _ = checkout
+    real_git_value = verify_ci.helpers._git_value
+
+    def git_value(path, *args):
+        if args == ("rev-parse", "--show-toplevel"):
+            return str(target / "other-repository")
+        return real_git_value(path, *args)
+
+    monkeypatch.setattr(verify_ci.helpers, "_git_value", git_value)
+    assert _ci(target) == 2
+    assert "could not read the working tree state" in capsys.readouterr().err
+    assert not _record(target, head).exists()
+
+
+def test_ci_reuses_root_target_fingerprint(checkout, monkeypatch, capsys):
+    target, head, _ = checkout
+    _fake_gh(monkeypatch, head, _check(head))
+    real_fingerprint = localio.tree_fingerprint_with_head
+    calls = []
+
+    def fingerprint(path, **kwargs):
+        calls.append(path)
+        return real_fingerprint(path, **kwargs)
+
+    monkeypatch.setattr(localio, "tree_fingerprint_with_head", fingerprint)
+    assert _ci(target) == 0
+    assert calls == [target]
+
+
+def test_ci_ignores_untracked_brigade_work_state(checkout, monkeypatch, capsys):
+    target, head, _ = checkout
+    state = target / ".brigade" / "work" / "runtime.json"
+    state.parent.mkdir(parents=True)
+    state.write_text("untracked\n")
+    _fake_gh(monkeypatch, head, _check(head))
+
+    assert _ci(target) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "passed"
+
+
+def test_ci_rejects_modified_tracked_brigade_work_state(checkout, capsys):
+    target, head, _ = checkout
+    state = target / ".brigade" / "work" / "tracked.txt"
+    state.parent.mkdir(parents=True)
+    state.write_text("committed\n")
+    _git(target, "add", "-f", ".brigade/work/tracked.txt")
+    _git(target, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "track state")
+    state.write_text("modified\n")
+
     assert _ci(target) == 2
     assert "commit and push" in capsys.readouterr().err.lower()
     assert not _record(target, head).exists()
@@ -296,6 +532,61 @@ def test_closeout_does_not_apply_passed_ci_to_uncommitted_changes(checkout, monk
     assert evidence["state"] == "unknown"
     assert "differs from HEAD" in evidence["reason"]
     assert evidence["head_sha"] == head
+
+
+@pytest.mark.parametrize(
+    ("dirty", "expected_state", "expected_note"),
+    [
+        (True, "failed", "Local changes are not covered"),
+        (False, "failed", None),
+    ],
+)
+def test_closeout_keeps_failed_ci_for_recorded_head(
+    checkout, monkeypatch, capsys, dirty, expected_state, expected_note
+):
+    target, head, _ = checkout
+    _fake_gh(monkeypatch, head, _check(head, conclusion="failure"))
+    assert _ci(target) == 1
+    capsys.readouterr()
+    if dirty:
+        (target / "uncommitted.txt").write_text("changed after CI ran")
+
+    evidence = _closeout_ci(target, capsys)
+    assert evidence["state"] == expected_state
+    assert evidence["head_sha"] == head
+    if expected_note is None:
+        assert "reason" not in evidence
+    else:
+        assert expected_note in evidence["reason"]
+
+
+def test_closeout_ignores_untracked_brigade_work_state(checkout, monkeypatch, capsys):
+    target, head, _ = checkout
+    _fake_gh(monkeypatch, head, _check(head))
+    assert _ci(target) == 0
+    capsys.readouterr()
+    state = target / ".brigade" / "work" / "runtime.json"
+    state.write_text("untracked\n")
+
+    assert _closeout_ci(target, capsys)["state"] == "passed"
+
+
+def test_closeout_rejects_modified_tracked_brigade_work_state(checkout, monkeypatch, capsys):
+    target, _, _ = checkout
+    state = target / ".brigade" / "work" / "tracked.txt"
+    state.parent.mkdir(parents=True)
+    state.write_text("committed\n")
+    _git(target, "add", "-f", ".brigade/work/tracked.txt")
+    _git(target, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "track state")
+    head = _git(target, "rev-parse", "HEAD")
+    _fake_gh(monkeypatch, head, _check(head))
+    assert _ci(target) == 0
+    capsys.readouterr()
+    state.write_text("modified\n")
+
+    evidence = _closeout_ci(target, capsys)
+    assert evidence["state"] == "unknown"
+    assert "differs from HEAD" in evidence["reason"]
 
 
 def test_ci_treats_pathologically_nested_json_as_unknown(checkout, monkeypatch, capsys):

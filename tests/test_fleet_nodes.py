@@ -671,9 +671,9 @@ class TestServerStartupMigration:
             init_calls.append(str(path))
             return real_init_db(path, **kwargs)
 
-        def counting_open(path):
+        def counting_open(path, **kwargs):
             open_calls.append(str(path))
-            return real_open_db(path)
+            return real_open_db(path, **kwargs)
 
         monkeypatch.setattr(fleet_hub, "init_db", counting_init)
         monkeypatch.setattr(fleet_hub, "open_db", counting_open)

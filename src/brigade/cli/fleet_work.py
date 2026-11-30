@@ -39,6 +39,9 @@ def register(
     )
     p_work_list.add_argument("--limit", type=int, default=None, help="Items per page (1-100).")
     p_work_list.add_argument("--cursor", default=None, help="Page cursor from a previous Worklore listing.")
+    p_work_list.add_argument(
+        "--all-pages", action="store_true", help="Read up to 20 pages (100 items per page unless --limit is supplied)."
+    )
     p_work_list.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
     p_work_list.set_defaults(func=handlers["list"])
     p_work_burn = work_sub.add_parser("burn", help="Show one page of the current burn queue.")
@@ -46,6 +49,22 @@ def register(
     p_work_burn.add_argument("--cursor", default=None, help="Page cursor from a previous burn read.")
     p_work_burn.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
     p_work_burn.set_defaults(func=handlers["burn"])
+    p_work_ready = work_sub.add_parser("ready", help="List claimable Worklore items (read-only).")
+    p_work_ready.add_argument("--limit", type=int, help="Maximum items to show (1 to 100, default 50).")
+    p_work_ready.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
+    p_work_ready.set_defaults(func=handlers["ready"])
+    p_work_edge = work_sub.add_parser("edge", help="Add or remove blocked-by dependency edges.")
+    edge_sub = p_work_edge.add_subparsers(dest="fleet_work_edge_command", metavar="<edge-command>", required=True)
+    p_edge_add = edge_sub.add_parser("add", help="Add a dependency edge.")
+    p_edge_add.add_argument("source", help="Blocking or parent work id.")
+    p_edge_add.add_argument("target", help="Blocked or child work id.")
+    p_edge_add.add_argument("--type", dest="edge_type", choices=("blocks", "parent-child"), default="blocks")
+    p_edge_add.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
+    p_edge_add.set_defaults(func=handlers["edge_add"])
+    p_edge_remove = edge_sub.add_parser("remove", help="Remove a dependency edge.")
+    p_edge_remove.add_argument("edge_id", help="Edge id.")
+    p_edge_remove.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
+    p_edge_remove.set_defaults(func=handlers["edge_remove"])
     p_work_next = work_sub.add_parser(
         "next", help="Show the first eligible burn item with a dry-run route (read-only, never reserves)."
     )
@@ -129,7 +148,11 @@ def register(
     p_work_sync_github.set_defaults(func=handlers["sync_github"])
     p_work_sync_brigade = work_sub.add_parser(
         "sync-brigade",
-        help="Import configured Brigade ledgers into Worklore.",
+        description="Sync is add-only. Remove stale hub edges with brigade fleet work edge remove <edge_id>.",
+        help=(
+            "Import configured Brigade ledgers and add discovered edges. Sync is add-only; remove stale edges with "
+            "`brigade fleet work edge remove <edge_id>`."
+        ),
     )
     p_work_sync_brigade.add_argument("--json", action="store_true", help="Emit JSON instead of text.")
     p_work_sync_brigade.set_defaults(func=handlers["sync_brigade"])

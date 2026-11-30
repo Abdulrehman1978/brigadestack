@@ -26,6 +26,8 @@ class RouteDecisionArtifact(TypedDict, total=False):
     chosen_route: list[str] | None
     confidence: str | None
     template_version: str | None
+    risk_band: str | None
+    risk_signals: list[dict[str, str] | str] | None
     admissible_seats: list[str]
     decided_at: str
     policy_version: str
@@ -73,19 +75,36 @@ def route_decision_payload(
             confidence = str(raw_confidence) if raw_confidence is not None else None
             raw_template_version = route.get("template_version")
             template_version = str(raw_template_version) if raw_template_version is not None else None
+            raw_risk_band = route.get("risk_band")
+            risk_band = str(raw_risk_band) if raw_risk_band is not None else None
+            raw_risk_signals = route.get("risk_signals")
+            risk_signals = (
+                [
+                    {str(key): str(value) for key, value in signal.items()} if isinstance(signal, dict) else str(signal)
+                    for signal in raw_risk_signals
+                ]
+                if isinstance(raw_risk_signals, list)
+                else None
+            )
         else:
             chosen_route = None
             confidence = None
             template_version = None
+            risk_band = None
+            risk_signals = None
     else:
         chosen_route = None
         confidence = None
         template_version = None
+        risk_band = None
+        risk_signals = None
     payload: RouteDecisionArtifact = {
         "schema_version": ROUTE_DECISION_SCHEMA_VERSION,
         "chosen_route": chosen_route,
         "confidence": confidence,
         "template_version": template_version,
+        "risk_band": risk_band,
+        "risk_signals": risk_signals,
         "admissible_seats": admissible_seats(roster),
     }
     if policy_extensions:
@@ -164,6 +183,8 @@ def write_route_decision(
         "chosen_route",
         "confidence",
         "template_version",
+        "risk_band",
+        "risk_signals",
         "admissible_seats",
         "decided_at",
         "policy_version",

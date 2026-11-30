@@ -446,10 +446,20 @@ def test_lesson_contention_preserves_existing_capture(target, monkeypatch, tool)
 
 @pytest.mark.parametrize("mode", ["observe", "off"])
 def test_unclassified_capture_has_an_explicit_marker(target, monkeypatch, capsys, mode):
+    from brigade import lesson_activity
+
+    monkeypatch.setattr(observed_checks, "_capture_clock", lambda: 0.0)
     _set_mode(target, mode, capsys)
+    lessons = []
+    monkeypatch.setattr(lesson_activity, "on_event", lambda _target, event, _payload: lessons.append(event))
     command = "echo " + "x" * 70_000
     assert run(monkeypatch, "codex", payload(target, "codex", tool_input={"command": command})) == 0
-    (record,) = observed_checks.read_checks(target)[0]
+    assert lessons == ["PostToolUse"]
+    records = observed_checks.read_checks(target)[0]
+    if mode == "off":
+        assert records == []
+        return
+    (record,) = records
     assert record.tool == "unclassified"
     assert observed_checks.check_kind(record.tool) == "unclassified"
     assert record.status == "unknown"

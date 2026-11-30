@@ -85,6 +85,31 @@ def test_capture_before_still_fails_open_for_regular_exceptions(monkeypatch, tmp
     assert "OSError: graph unavailable" in result["summary"]
 
 
+def test_capture_before_preserves_completed_sync_when_snapshot_raises(monkeypatch, tmp_path):
+    db = engine_paths.code_graph_db(tmp_path).path
+    db.parent.mkdir(parents=True)
+    db.touch()
+    monkeypatch.setattr(code_graph_delta, _ENGINE_PATH_ATTR, lambda: "engine")
+    monkeypatch.setattr(code_graph_background, "windows_foreground_sync", lambda _binary: "enabled")
+    sync = {"returncode": 0, "timed_out": False}
+    monkeypatch.setattr(code_graph_delta, _ENGINE_RUN_ATTR, lambda *args, **kwargs: sync)
+
+    def fail_backup(*args, **kwargs):
+        raise OSError("snapshot could not be written")
+
+    monkeypatch.setattr(code_graph_delta, "_backup_sqlite", fail_backup)
+    run_dir = tmp_path / "receipt"
+    run_dir.mkdir()
+    before = code_graph_delta.capture_before(tmp_path, run_dir)
+    receipt = code_graph_delta.capture_after_and_diff(tmp_path, run_dir, before)
+
+    assert receipt["status"] == "capture_failed"
+    assert "OSError: snapshot could not be written" in receipt["summary"]
+    assert receipt["commands"]["before_sync"] == sync
+    assert receipt["snapshots"]["before"]["timed_out"] is False
+    assert receipt["windows_foreground_sync"] == "enabled"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="shebang stub engine")
 def test_capture_before_indexes_a_fresh_repo_at_the_canonical_path(monkeypatch, tmp_path):
     repo = tmp_path / "repo"

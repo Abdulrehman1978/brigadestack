@@ -1,1 +1,2 @@
 - Restore foreground code graph sync and fresh verification deltas on Windows when the managed engine includes the v0.32.1 writer lock fix.
+- Preserve completed code graph sync results and snapshot timings when baseline capture fails.

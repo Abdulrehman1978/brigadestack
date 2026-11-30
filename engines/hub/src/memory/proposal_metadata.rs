@@ -1,6 +1,6 @@
 //! Bounded metadata edits for proposal v2 ops. Complex YAML is refused.
 //! Evidence references remain unverified citations, never attested proof (S19e).
-use super::{ids, proposal_blocks, text};
+use super::{proposal_blocks, text};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 
@@ -379,7 +379,7 @@ pub fn set(text: &str, updates: &[(&str, Json)]) -> Result<String, &'static str>
     for (key, value) in updates {
         lines.push(format!("{key}: {}", front_json(value)));
     }
-    Ok(ids::normalize(&format!(
+    Ok(proposal_blocks::normalize_edit(format!(
         "---\n{}\n---\n{body}",
         lines.join("\n")
     )))

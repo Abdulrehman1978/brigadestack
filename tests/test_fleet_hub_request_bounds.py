@@ -22,7 +22,7 @@ def hub(tmp_path):
     db = tmp_path / "hub" / "fleet.db"
     token = "test-token-12345"
     server = fleet_hub.make_server("localhost", 0, db, token, allow_admin_writes=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://{server.server_address[0]}:{server.server_address[1]}", token, db

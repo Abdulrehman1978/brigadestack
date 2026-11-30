@@ -11,6 +11,7 @@ import shutil
 
 import pytest
 
+from tests._fifo import make_fifo
 from brigade import proc
 
 from brigade import budgets
@@ -3824,7 +3825,9 @@ def test_doctor_codex_zero_cap_does_not_inspect_instructions(tmp_path: Path, cod
 
 
 @_requires_nonblocking_config
-def test_doctor_codex_over_ceiling_cap_has_no_unusable_remedy(tmp_path: Path, codex_user_config: Path, monkeypatch):
+def test_doctor_codex_over_ceiling_cap_suggests_lowering_or_removing_setting(
+    tmp_path: Path, codex_user_config: Path, monkeypatch
+):
     pytest.importorskip("tomllib")
     from brigade import doctor_agent
 
@@ -3838,6 +3841,8 @@ def test_doctor_codex_over_ceiling_cap_has_no_unusable_remedy(tmp_path: Path, co
     assert status == doctor_mod.MANUAL
     assert "1,048,577 bytes" in detail
     assert "Brigade resource ceiling" in detail
+    assert "lower project_doc_max_bytes to 1,048,576 bytes or less" in detail
+    assert "remove the setting to use the default" in detail
     assert "Codex limit" not in detail
     assert doctor_agent.extract_commands(detail) == []
 
@@ -3849,7 +3854,7 @@ def test_doctor_codex_nonregular_config_is_unevaluated(tmp_path: Path, codex_use
     elif kind == "fifo":
         if not hasattr(os, "mkfifo"):
             pytest.skip("FIFO unavailable")
-        os.mkfifo(codex_user_config)
+        make_fifo(codex_user_config)
     else:
         try:
             codex_user_config.symlink_to(codex_user_config if kind == "symlink-loop" else "absent.toml")

@@ -2,7 +2,7 @@
 
 The two settings are independent and live in different places:
 
-- ``work.mode`` in ``.brigade/config.json``: ``strict`` (default) keeps the
+- ``work.mode`` in ``.brigade/config.json``: ``strict`` keeps the
   verification loop: hooks route raw checks through ``brigade work verify run``
   and the Stop gate wants a receipt. ``off`` keeps shared context (brief,
   recall, Fleet Hub messages, Memory Handoffs for durable knowledge) and drops verification
@@ -386,11 +386,11 @@ def doctor_checks(target: Path) -> list[tuple[str, str, str]]:
     if mode == MODE_OFF:
         mode_detail = (
             "off: shared context stays on (brief, recall, Fleet Hub, Memory Handoffs for durable knowledge); "
-            "verification is not enforced and missing receipts are not reported; "
-            "`brigade work mode set strict` restores the loop"
+            "checks can run directly, with optional manual receipts; "
+            "`brigade work mode set strict` enables verification enforcement"
         )
     elif mode == MODE_OBSERVE:
-        mode_detail = "observe: checks are not enforced. Recording requires `brigade work verify run`"
+        mode_detail = "observe: supported hooks record check observations. `brigade work verify run` creates a receipt"
     else:
         mode_detail = "strict: checks route through `brigade work verify run` and the Stop gate wants a receipt"
     checks = [("INFO", "work mode", mode_detail)]

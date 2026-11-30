@@ -332,9 +332,14 @@ pub(super) fn run(
         let mut replayed = false;
         let mut broken = false;
         let mut aborted = false;
+        let mut has_durable = false;
         while let Some(e) = next.take() {
             if !batch.is_empty()
                 && (batch.len() >= 256
+                    // An interrupted write can roll back the outer transaction,
+                    // even across a savepoint. Commit durable work before taking
+                    // another ordinary command with its own deadline.
+                    || (has_durable && !e.budget.durable)
                     || events + e.budget.events > 4096
                     || bytes + e.budget.bytes > 8 * 1024 * 1024
                     || started.elapsed() >= Duration::from_millis(50))
@@ -344,6 +349,7 @@ pub(super) fn run(
             }
             events += e.budget.events;
             bytes += e.budget.bytes;
+            has_durable |= e.budget.durable;
             let result = apply(&db, &e);
             if db.is_autocommit() {
                 aborted = true;

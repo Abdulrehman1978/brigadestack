@@ -26,6 +26,13 @@ def register(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Use the configured admin bearer for private policy inventory discovery.",
     )
+    gate = commands.add_parser("gate", help="Publish a local focused-gate verify receipt by digest.")
+    gate_commands = gate.add_subparsers(dest="fleet_ci_action", required=True)
+    publish = gate_commands.add_parser("publish", help="Publish one receipt for the clean current head SHA.")
+    publish.add_argument("--target", type=Path, default=Path.cwd(), help="Repository containing the verify receipt.")
+    publish.add_argument("--run-id", required=True, help="Exact `brigade work verify run` receipt id.")
+    publish.add_argument("--json", action="store_true")
+    publish.set_defaults(func=_dispatch)
     for parser in (pull, reconcile):
         parser.add_argument("--state", type=Path, help="Private local cache path (default Brigade home / ci-node.db).")
         parser.add_argument("--json", action="store_true")
@@ -37,19 +44,23 @@ def _dispatch(args: argparse.Namespace) -> int:
         settings = fleet_client.load_fleet_settings()
         if not settings["hub_url"] or not settings["node_token"]:
             raise ValueError("CI observation commands require a Hub URL and this node token")
-        state = node.NodeState(args.state or fleet_home_guard.fleet_home() / "ci-node.db")
         common = dict(hub_url=settings["hub_url"], node_token=settings["node_token"])
         if args.fleet_ci_command == "pull":
+            state = node.NodeState(args.state or fleet_home_guard.fleet_home() / "ci-node.db")
             relay_url = os.environ.get("BRIGADE_CI_RELAY_URL", "")
             relay_token = os.environ.get("BRIGADE_CI_RELAY_TOKEN", "")
             if not relay_url or not relay_token:
                 raise ValueError("configure BRIGADE_CI_RELAY_URL and BRIGADE_CI_RELAY_TOKEN")
             result = node.pull(state, relay_url=relay_url, relay_token=relay_token, limit=args.limit, **common)
         else:
-            admin = settings["admin_token"] if args.operator_plan else None
-            if args.operator_plan and not admin:
-                raise ValueError("operator plan discovery requires the configured admin bearer")
-            result = node.reconcile(state, target=args.target, admin_token=admin, **common)
+            if args.fleet_ci_command == "reconcile":
+                state = node.NodeState(args.state or fleet_home_guard.fleet_home() / "ci-node.db")
+                admin = settings["admin_token"] if args.operator_plan else None
+                if args.operator_plan and not admin:
+                    raise ValueError("operator plan discovery requires the configured admin bearer")
+                result = node.reconcile(state, target=args.target, admin_token=admin, **common)
+            else:
+                result = node.publish_gate(args.target, run_id=args.run_id, **common)
         print(
             json.dumps(result, sort_keys=True)
             if args.json

@@ -42,17 +42,12 @@ from brigade.model_trial_claude import (
 )
 from brigade.model_trial_paired import TOOLS, _pairs, digest
 from tests._child_publish import PUBLISH_SOURCE, process_is_running, wait_for_text
+from tests._home import set_home
 from tests._posix import requires_process_groups
 from tests.paired_live_fake import GOOD_STEPS, make_fake, records, render_script
 from tests.thread_sync import join_thread, start_thread
 
-pytestmark = [
-    pytest.mark.allow_agent_cli,  # launches only the fake claude from tests/paired_live_fake.py
-    pytest.mark.skipif(
-        os.name == "nt",
-        reason="native Windows: the fake CLI waits on its MCP server and never exits (issue #2793)",
-    ),
-]
+pytestmark = pytest.mark.allow_agent_cli  # launches only the fake claude from tests/paired_live_fake.py
 
 FIXTURES = Path(__file__).parents[1] / "src/brigade/fixtures/paired-brigade-work"
 LIVE = FIXTURES / "live-claude.json"
@@ -62,10 +57,11 @@ LIVE_TEST_TIMEOUT = 20 if os.name == "nt" else 60
 WINDOWS_BASICS = {
     k: os.environ[k] for k in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT") if k in os.environ
 }
+WINDOWS_GIT = shutil.which("git") if os.name == "nt" else None
 ENVIRON = {
     **WINDOWS_BASICS,
-    # The Boundary's `work brief` and `outcome capture` call git by name, so the arm PATH must reach it.
-    "PATH": os.environ["PATH"] if os.name == "nt" else "/usr/bin:/bin",
+    # The Boundary needs Git. Keep Windows host CLIs out of the fake arm's PATH.
+    "PATH": str(Path(WINDOWS_GIT).parent) if WINDOWS_GIT else "/usr/bin:/bin",
     "CLAUDE_CODE_OAUTH_TOKEN": SECRET_TOKEN,
     "ANTHROPIC_API_KEY": "sentinel-api-key",
     "ANTHROPIC_AUTH_TOKEN": "sentinel-auth",
@@ -820,15 +816,23 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
 ):
     released = threading.Event()
     reading = threading.Event()
+    stdin_ready = threading.Event()
+    stdout_ready = threading.Event()
+    stderr_ready = threading.Event()
     actions = []
     code = None
     workers = []
     outcomes = []
 
     class HeldPipe(io.BytesIO):
+        def __init__(self, content, ready):
+            super().__init__(content)
+            self.ready = ready
+
         def readline(self, size=-1):
             if line := super().readline(size):
                 return line
+            self.ready.set()
             reading.set()
             released.wait(2)
             return b""
@@ -842,9 +846,14 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
         returncode = None
 
         def __init__(self):
-            self.stdin = io.BytesIO()
-            self.stdout = HeldPipe(b" \n")
-            self.stderr = HeldPipe(b"diagnostic\n")
+            class TrackedStdin(io.BytesIO):
+                def close(self):
+                    stdin_ready.set()
+                    super().close()
+
+            self.stdin = TrackedStdin()
+            self.stdout = HeldPipe(b" \n", stdout_ready)
+            self.stderr = HeldPipe(b"diagnostic\n", stderr_ready)
 
         def poll(self):
             nonlocal code
@@ -865,6 +874,9 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
 
     class Job:
         def active_processes(self):
+            assert stdin_ready.wait(1)
+            assert stdout_ready.wait(1)
+            assert stderr_ready.wait(1)
             if leader_exited:
                 return None
             assert code is None  # Query before terminating the leader and descendant.
@@ -896,6 +908,9 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
         nonlocal code
         code = None
         reading.clear()
+        stdin_ready.clear()
+        stdout_ready.clear()
+        stderr_ready.clear()
         released.clear()
         actions.append(("launch", kwargs.get("creationflags")))
         child = Child()
@@ -920,7 +935,7 @@ def test_windows_arm_has_a_deadline_even_when_a_descendant_holds_the_pipes(
 
     exe = make_fake(tmp_path / "fake")
     work_dirs = _track_work_dirs(monkeypatch)
-    monkeypatch.setattr(model_trial_claude, "os", types.SimpleNamespace(name="nt", path=os.path))
+    monkeypatch.setattr(model_trial_claude, "os", types.SimpleNamespace(name="nt", path=os.path, lstat=os.lstat))
     monkeypatch.setattr(
         model_trial_claude, "threading", types.SimpleNamespace(Thread=TrackedThread, Event=threading.Event)
     )
@@ -971,12 +986,18 @@ def test_windows_paired_tool_captures_output_when_its_cli_leaves_a_pipe_writer(m
         "print('brief diagnostic', file=sys.stderr, flush=True)\n"
     )
     command = [sys.executable, "-c", script]
-    real_run = subprocess.run
-    monkeypatch.setattr(model_trial_paired, "os", types.SimpleNamespace(name="nt", environ=ENVIRON))
+
+    def run_with_pipe_writer(_args, **kwargs):
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        return subprocess.run(command, **{**kwargs, "timeout": 2})
+
     monkeypatch.setattr(
         model_trial_paired,
-        "subprocess",
-        types.SimpleNamespace(run=lambda _args, **kwargs: real_run(command, **{**kwargs, "timeout": 2})),
+        "os",
+        types.SimpleNamespace(name="nt", environ=ENVIRON, pathsep=os.pathsep),
+    )
+    monkeypatch.setattr(
+        model_trial_paired, "subprocess", types.SimpleNamespace(run=run_with_pipe_writer, DEVNULL=subprocess.DEVNULL)
     )
     boundary = model_trial_paired.Boundary(tmp_path, "passing-verify", {("SKILL.md",): b"# fake skill"})
     assert boundary.call("brief", {}) == {
@@ -984,6 +1005,44 @@ def test_windows_paired_tool_captures_output_when_its_cli_leaves_a_pipe_writer(m
         "stdout": "brief output\n",
         "stderr": "brief diagnostic\n",
     }
+
+
+def test_paired_boundary_refuses_git_ceiling_parent_with_path_separator(monkeypatch, tmp_path):
+    if os.name != "posix":
+        pytest.skip("colon path-list separator behavior is POSIX-specific")
+    from tests._home import set_home
+
+    set_home(monkeypatch, tmp_path / "home")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    parent = tmp_path / "cache:trial"
+    parent.mkdir()
+    target = parent / "target"
+    target.mkdir()
+    boundary = model_trial_paired.Boundary(target, "passing-verify", {("SKILL.md",): b"# fake skill"})
+    with pytest.raises(RuntimeError, match="Git path-list separator"):
+        boundary._cli(["work", "brief"])
+
+
+def test_paired_boundary_does_not_inherit_git_directory_overrides(monkeypatch, tmp_path):
+    from tests._home import set_home
+
+    set_home(monkeypatch, tmp_path / "home")
+    env = dict(os.environ)
+    env["GIT_DIR"] = str(tmp_path / "host-repo" / ".git")
+    monkeypatch.setattr(model_trial_paired.os, "environ", env)
+    observed = {}
+
+    def run(_command, **kwargs):
+        observed.update(kwargs["env"])
+        return subprocess.CompletedProcess([], 0, "ok", "")
+
+    monkeypatch.setattr(model_trial_paired.subprocess, "run", run)
+    target = tmp_path / "target"
+    target.mkdir()
+    boundary = model_trial_paired.Boundary(target, "passing-verify", {("SKILL.md",): b"# fake skill"})
+    boundary._cli(["work", "brief"])
+    assert "GIT_DIR" not in observed
+    assert observed["GIT_CEILING_DIRECTORIES"] == str(tmp_path.resolve())
 
 
 def test_windows_arm_declares_all_win32_job_and_thread_prototypes(monkeypatch, tmp_path):
@@ -1106,6 +1165,98 @@ def test_windows_job_stops_a_descendant_that_inherits_both_arm_output_pipes(tmp_
     assert run.stream.strip() == b"" and run.stream
     assert run.stderr.splitlines() == [b"diagnostic"]
     assert (run.code, run.timed_out, run.cleanup_failed) == (0, False, False)
+
+
+def _stderr_holder_script(pid_file, output, *, keep_writing=False):
+    # keep_writing makes the escaped child stream stderr nonstop instead of idling on the pipe.
+    hold = (
+        "    end = time.monotonic() + 30\n"
+        "    while time.monotonic() < end:\n"
+        "        sys.stderr.write('x' * 256)\n"
+        "        sys.stderr.flush()\n"
+        "        time.sleep(0.002)\n"
+        if keep_writing
+        else "    time.sleep(30)\n"
+    )
+    return (
+        "import os, pathlib, sys, time\n"
+        "if os.fork() == 0:\n"
+        "    os.setsid()\n"
+        "    sys.stdout.close()\n"
+        "    print('diagnostic', file=sys.stderr, flush=True)\n"
+        f"    pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n" + hold + "    os._exit(0)\n"
+        "ready_deadline = time.monotonic() + 1\n"
+        f"while not pathlib.Path({str(pid_file)!r}).exists():\n"
+        "    if time.monotonic() >= ready_deadline:\n"
+        "        raise RuntimeError('child setup timed out')\n"
+        "    time.sleep(0.01)\n"
+        f"print({output!r}, flush=True)\n"
+    )
+
+
+@pytest.mark.skipif(not hasattr(os, "setsid"), reason="requires os.setsid")
+def test_stderr_reader_stops_at_the_cell_deadline_when_a_setsid_child_holds_the_pipe(tmp_path):
+    pid_file = tmp_path / "holder.pid"
+    # Whitespace keeps the observer reading until the deadline; malformed output starts teardown.
+    script = _stderr_holder_script(pid_file, "  ")
+    observer = _Observer(expected_model="m", session_id="s", version="v", cwd=tmp_path)
+    env = {key: os.environ[key] for key in ENV_PASSTHROUGH if key in os.environ}
+    started = time.monotonic()
+    try:
+        run = _run_process([sys.executable, "-c", script], env, tmp_path, "", 1.2, observer, "tok")
+        assert time.monotonic() - started < 2
+        assert run.stream == b"  \n"
+        assert run.stderr == b"diagnostic\n"
+        assert run.held_pipes and not run.timed_out
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except OSError:
+                pass
+
+
+@pytest.mark.skipif(not hasattr(os, "setsid"), reason="requires os.setsid")
+def test_teardown_drain_is_bounded_while_a_descendant_keeps_writing_stderr(tmp_path):
+    pid_file = tmp_path / "writer.pid"
+    script = _stderr_holder_script(pid_file, "complete output", keep_writing=True)
+    observer = _Observer(expected_model="m", session_id="s", version="v", cwd=tmp_path)
+    env = {key: os.environ[key] for key in ENV_PASSTHROUGH if key in os.environ}
+    started = time.monotonic()
+    try:
+        run = _run_process([sys.executable, "-c", script], env, tmp_path, "", 30, observer, "tok")
+        # Well under EXIT_GRACE: the bounded drain stops even though stderr never goes quiet.
+        assert time.monotonic() - started < 3
+        assert observer.failure == "malformed_stream"
+        assert not run.timed_out and run.held_pipes
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except OSError:
+                pass
+
+
+@pytest.mark.skipif(not hasattr(os, "setsid"), reason="requires os.setsid")
+def test_stderr_reader_stops_promptly_on_early_teardown_with_an_inherited_pipe(tmp_path):
+    pid_file = tmp_path / "holder.pid"
+    script = _stderr_holder_script(pid_file, "complete output")
+    observer = _Observer(expected_model="m", session_id="s", version="v", cwd=tmp_path)
+    env = {key: os.environ[key] for key in ENV_PASSTHROUGH if key in os.environ}
+    started = time.monotonic()
+    try:
+        run = _run_process([sys.executable, "-c", script], env, tmp_path, "", 30, observer, "tok")
+        assert time.monotonic() - started < 2
+        assert observer.failure == "malformed_stream"
+        assert run.stderr == b"diagnostic\n"
+        # Teardown stopped the reader while a descendant still held stderr: that must not pass.
+        assert not run.timed_out and not run.cleanup_failed and run.held_pipes
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except OSError:
+                pass
 
 
 @requires_process_groups
@@ -1329,6 +1480,124 @@ def test_stderr_keeps_only_a_bounded_redacted_tail_and_flags_overflow(monkeypatc
     capture = _StderrCapture("tok")
     capture.drain(_Pipe([b"a" * 600, b"b" * 600]), lambda: flagged.append(1))
     assert capture.overflow and flagged == [1] and len(capture.tail) == 100 and capture.tail.endswith(b"b" * 100)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX poll and descriptor duplication")
+def test_stderr_deadline_supports_descriptors_above_select_limit():
+    import fcntl
+
+    read_fd, write_fd = os.pipe()
+    try:
+        high_fd = fcntl.fcntl(read_fd, fcntl.F_DUPFD, 1024)
+        with os.fdopen(high_fd, "rb") as pipe:
+            os.write(write_fd, b"diagnostic")
+            capture = _StderrCapture("tok")
+            capture.deadline = time.monotonic() + 0.1
+            capture.drain(pipe, lambda: None)
+        assert bytes(capture.tail) == b"diagnostic"
+        assert capture.expired and not capture.failed
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX poll")
+@pytest.mark.parametrize("operation", ["register", "poll"])
+@pytest.mark.parametrize("error", [OSError, ValueError])
+def test_stderr_wait_failures_are_distinct_from_expiry(monkeypatch, operation, error):
+    class FailedPoll:
+        def register(self, *args):
+            if operation == "register":
+                raise error("wait failed")
+
+        def poll(self, *args):
+            raise error("wait failed")
+
+    monkeypatch.setattr(model_trial_claude.select, "poll", FailedPoll)
+    with tempfile.TemporaryFile() as pipe:
+        capture = _StderrCapture("tok")
+        capture.deadline = time.monotonic() + 30
+        capture.drain(pipe, lambda: None)
+    assert capture.failed and not capture.expired
+
+
+def test_stderr_deadline_does_not_poll_on_windows(monkeypatch):
+    monkeypatch.setattr(model_trial_claude, "os", types.SimpleNamespace(name="nt"))
+    capture = _StderrCapture("tok")
+    capture.deadline = time.monotonic() - 1
+    capture.drain(_Pipe([b"diagnostic"]), lambda: None)
+    assert bytes(capture.tail) == b"diagnostic"
+    assert not capture.expired and not capture.failed
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX poll")
+def test_stderr_teardown_interrupts_poll_and_flushes_final_redacted_carry(monkeypatch):
+    read_fd, write_fd = os.pipe()
+    capture = _StderrCapture(SECRET_TOKEN)
+    capture.deadline = time.monotonic() + 30
+    kept = threading.Event()
+    real_keep = capture._keep
+
+    def keep(data):
+        real_keep(data)
+        kept.set()
+
+    monkeypatch.setattr(capture, "_keep", keep)
+    with os.fdopen(read_fd, "rb") as pipe:
+        worker = start_thread(lambda: capture.drain(pipe, lambda: None))
+        try:
+            os.write(write_fd, f"before {SECRET_TOKEN} after".encode())
+            assert kept.wait(2)
+            started = time.monotonic()
+            capture.stopping.set()
+            join_thread(worker, description="stderr teardown", hard_timeout=2)
+            assert time.monotonic() - started < 1
+            assert bytes(capture.tail) == b"before [redacted] after"
+            assert not capture.expired and not capture.failed
+        finally:
+            capture.stopping.set()
+            os.close(write_fd)
+            join_thread(worker, description="stderr cleanup")
+
+
+@requires_process_groups
+def test_stderr_wait_failure_fails_the_cell_through_the_cli_entry_point(tmp_path, monkeypatch, capsys, cli_launcher):
+    class FailedCapture(_StderrCapture):
+        def drain(self, pipe, on_overflow):
+            pipe.close()
+            super().drain(pipe, on_overflow)
+
+    monkeypatch.setattr(model_trial_claude, "_StderrCapture", FailedCapture)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", SECRET_TOKEN)
+    exe = make_fake(tmp_path / "fake", steps=GOOD_STEPS)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "brigade",
+            "model",
+            "trial",
+            "paired-live",
+            str(LIVE),
+            "--output-dir",
+            str(tmp_path / "output"),
+            "--claude-bin",
+            str(exe),
+            "--timeout",
+            str(LIVE_TEST_TIMEOUT),
+        ],
+    )
+    work_dirs = _track_work_dirs(monkeypatch)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            cli.process_main()
+        assert exited.value.code == 0
+        result = json.loads(capsys.readouterr().out)
+        assert _failures(result) == ["process_group_drain_failed"]
+        assert len(work_dirs) == 2 and all(path.is_dir() for path in work_dirs)
+    finally:
+        for path in work_dirs:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 # ---- Daybreak review: size caps before buffering ----------------------------------------------
@@ -1621,6 +1890,47 @@ def test_a_same_user_process_in_the_work_dir_without_the_token_is_not_a_stray(tm
 
 @requires_process_groups
 @pytest.mark.skipif(not drain_supported(), reason="the leftover scan needs /proc")
+def test_a_preexisting_pipe_holder_fails_the_cell_without_a_signal(tmp_path, monkeypatch):
+    set_home(monkeypatch, tmp_path)
+    sent = []
+    monkeypatch.setattr(model_trial_claude, "kill_strays", lambda records, *_args, **_kwargs: sent.extend(records))
+    monkeypatch.setattr(model_trial_claude, "STRAY_DRAIN_SECONDS", 0)
+    work_dirs = _track_work_dirs(monkeypatch)
+    exe = make_fake(tmp_path / "fake", steps=GOOD_STEPS)
+    with subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdout=subprocess.PIPE,
+    ) as holder:
+        try:
+            assert holder.stdout is not None
+            inode = os.fstat(holder.stdout.fileno()).st_ino
+            started = proc_group.process_start_time(holder.pid)
+            assert started is not None
+            comm = Path(f"/proc/{holder.pid}/comm").read_text().removesuffix("\n")
+            monkeypatch.setattr(model_trial_claude, "_pipe_inodes", lambda _child: frozenset({inode}))
+            result = execute_live(LIVE, tmp_path / "output", claude_bin=str(exe), environ=ENVIRON, timeout=60)
+
+            assert _failures(result) == ["untracked_pipe_holder"]
+            for attempt in result["attempts"]:
+                reports = [
+                    json.loads(row.removeprefix("untracked_pipe_holder:"))
+                    for row in attempt["live"]["diagnostics"]
+                    if row.startswith("untracked_pipe_holder:")
+                ]
+                assert reports == [{"pid": holder.pid, "start_time": started, "comm": comm}]
+            assert sent == []
+            os.kill(holder.pid, 0)
+            assert holder.poll() is None
+            assert len(work_dirs) == 2 and all(path.is_dir() for path in work_dirs)
+        finally:
+            holder.terminate()
+            holder.wait(timeout=10)
+            for path in work_dirs:
+                shutil.rmtree(path, ignore_errors=True)
+
+
+@requires_process_groups
+@pytest.mark.skipif(not drain_supported(), reason="the leftover scan needs /proc")
 def test_a_descendant_that_leaves_the_session_cannot_stretch_the_cell_deadline(tmp_path, monkeypatch):
     """A setsid holder keeps the arm's stdout open, so EOF never arrives and the cell must time out.
 
@@ -1792,6 +2102,10 @@ def test_a_leader_that_never_reports_exit_is_not_waited_on_forever(monkeypatch, 
             super().__init__(*args, **kwargs)
             children.append(self)
 
+        def poll(self):
+            # The Windows arm checks poll() in place of the POSIX reap helper.
+            return None if os.name == "nt" else super().poll()
+
     def blocked_wait(self, timeout=None):
         if timeout is None:
             raise AssertionError("unbounded wait on a leader that will not exit")
@@ -1809,7 +2123,8 @@ def test_a_leader_that_never_reports_exit_is_not_waited_on_forever(monkeypatch, 
     env = {key: os.environ[key] for key in ENV_PASSTHROUGH if key in os.environ}
     try:
         started = time.monotonic()
-        run = _run_process([sys.executable, "-c", "pass"], env, tmp_path, "", 30, observer, "tok")
+        timeout = 0.25 if os.name == "nt" else 30
+        run = _run_process([sys.executable, "-c", "pass"], env, tmp_path, "", timeout, observer, "tok")
         elapsed = time.monotonic() - started
     finally:
         for child in children:
@@ -1822,6 +2137,7 @@ def test_the_bounded_drain_re_signals_members_on_every_poll(monkeypatch):
     calls = []
     alive = [True, True, False]
 
+    monkeypatch.setattr(model_trial_claude.signal, "SIGKILL", 9, raising=False)
     monkeypatch.setattr(model_trial_claude, "drain_supported", lambda: True, raising=False)
     monkeypatch.setattr(model_trial_claude, "kill_group_members", lambda pgid, sig: calls.append(pgid), raising=False)
     monkeypatch.setattr(
@@ -1878,10 +2194,14 @@ def test_a_drainer_that_outlives_the_join_keeps_the_work_dir(tmp_path, monkeypat
 
     class BlockedCapture:
         overflow = False
+        expired = False
+        failed = False
+        eof = False
+        deadline = None
         tail = b""
 
         def __init__(self, token):
-            pass
+            self.stopping = threading.Event()
 
         def drain(self, pipe, on_overflow):
             release.wait(30)

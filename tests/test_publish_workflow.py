@@ -245,7 +245,6 @@ def test_publish_acceptance_covers_native_arm64_and_rosetta_without_self_hosted_
     assert "softwareupdate --install-rosetta --agree-to-license" in rosetta
     assert "self-hosted" not in section
     script = (ROOT / "scripts/windows-native-acceptance.ps1").read_text()
-    assert "pypi.org/pypi/brigadestack/json" in script
     assert "Get-BrigadeCliVersion" in script
     assert r"if ($line -match '^brigade\s+(.+)$')" in script
     assert "Assert-BrigadeVersionMatches" in script
@@ -261,6 +260,32 @@ def test_publish_acceptance_covers_native_arm64_and_rosetta_without_self_hosted_
     pypi_function = script[
         script.index("function Install-BrigadeFromPyPI") : script.index("function Set-AcceptancePath")
     ]
+    assert (
+        'Invoke-RestMethod -Uri "https://pypi.org/simple/brigadestack/" -Method Get -Headers $headers'
+    ) in pypi_function
+    assert (
+        'if ($file.filename -like "*-${Version}-*" -or $file.filename -like "*-$Version.tar.gz") {'
+    ) in pypi_function
+    assert 'Accept = "application/vnd.pypi.simple.v1+json"' in pypi_function
+    assert '"Cache-Control" = "no-cache"' in pypi_function
+    install_scope = pypi_function.split("$pipxExitCode = & {", 1)[1]
+    install_try, install_finally = install_scope.split("finally {", 1)
+    assert "$env:PIP_CONFIG_FILE = 'NUL'" in install_try
+    snapshot = install_scope.split("$pipEnv = Save-EnvSnapshot -Names @(", 1)[1].split(")", 1)[0]
+    assert '"PIP_CONFIG_FILE"' in snapshot
+    pipx_install = install_try.index("Invoke-Pipx ")
+    for name in ("PIP_EXTRA_INDEX_URL", "PIP_INDEX_URL", "PIP_FIND_LINKS"):
+        assert f'"{name}"' in snapshot
+        assert f"Remove-Item -Path Env:{name} " in install_try[:pipx_install]
+    assert (
+        'install "brigadestack==$Version" "--pip-args=--isolated --no-cache-dir --index-url https://pypi.org/simple" *> $null'
+    ) in install_try
+    assert "$LASTEXITCODE" in install_try
+    assert "Restore-EnvSnapshot -Snapshot $pipEnv" in install_finally
+    assert 'Write-Host "pipx install failed 20 times"' in pypi_function
+    assert "PIPX_LOG_DIR" not in pypi_function
+    assert "pip_errors.log" not in pypi_function
+    assert "Get-BoundedStderr" not in pypi_function
     assert "Assert-BrigadeVersionMatches" not in pypi_function
     main = script[script.index("$acceptRoot = $null") :]
     assert main.index("Set-AcceptancePath") < main.index("Install-BrigadeFromPyPI")
@@ -742,7 +767,7 @@ def test_npm_release_workflow_has_dispatch_source_oidc_and_native_gates():
     assert 'test "$GITHUB_REF" = refs/heads/main' in publish
     assert 'test "$GITHUB_SHA" = "$EXPECTED_SHA"' in publish
     assert 'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"' in publish
-    assert 'test "$RELEASE_TAG" = v0.32.1' in publish
+    assert 'test "$RELEASE_TAG" = v0.33.0' in publish
     guard = next(step for step in jobs["publish"]["steps"] if "EXPECTED_SHA" in step.get("env", {}))
     assert guard["env"]["EXPECTED_SHA"] == "${{ inputs.expected_sha }}"
     assert guard["env"]["RELEASE_TAG"] == "${{ inputs.release_tag }}"
@@ -751,7 +776,7 @@ def test_npm_release_workflow_has_dispatch_source_oidc_and_native_gates():
     argv = next(
         step["run"] for step in jobs["registry-acceptance"]["steps"] if "--registry-spec" in step.get("run", "")
     )
-    assert '"--registry-spec","brigadestack@0.32.1"' in argv
+    assert '"--registry-spec","brigadestack@0.33.0"' in argv
 
 
 def revalidation_python(step_name):

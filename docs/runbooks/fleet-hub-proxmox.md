@@ -571,7 +571,34 @@ Fourteen days is a starting horizon, not a required policy. Keep at least the de
 
 ## Upgrade and rollback
 
-Before changing the Brigade ref, run a backup and save the current ref. The current hub uses schema 32, which adds `events.context` and `model_policy.t3_model`. Startup also repairs either missing additive column on a database already marked schema 32. Upgrade the hub before enabling T3 lifecycle reporting or native T3 launch models. See [T3 lifecycle reporting](../fleet-t3-events.md) for rollback constraints. The section 8 backup precedes the rollout:
+### Deploying the v51 latest-status projection
+
+For an installation with a Rust front, upgrade the Rust hub binary first
+while continuing to run the previous Python package. Confirm the Rust front
+is healthy against that database, then upgrade Python and restart. Python
+backfills the projection during startup without bumping `user_version`.
+Previous Rust builds reject the new objects, so keep every Rust process that
+opens the shared database on the updated binary before starting updated Python.
+
+To roll back both components, stop the hub, its managed Python upstream, and
+any other processes using the database. Take an offline backup of the **current**
+database. Run the rollback script from the upgraded source checkout against
+the hub database, then start the previous Rust and Python versions. Keep updated
+Python stopped until you are ready to roll forward, since it recreates the
+projection on startup.
+
+```bash
+sqlite3 -bail /var/lib/brigade/fleet-hub.db < engines/hub/schema/drop-status-projection.sql
+```
+
+The script runs in one transaction and removes only derived schema objects.
+The journal and all writes committed since the upgrade stay in the database.
+Verify `/health` and `/status` after restarting. To roll forward again, use the
+same Rust-first order.
+
+### Earlier upgrade steps
+
+Before changing the Brigade ref, run a backup and save the current ref. The schema 32 upgrade added `events.context` and `model_policy.t3_model`. Startup repairs either missing additive column on a database already marked schema 32. Upgrade the hub before enabling T3 lifecycle reporting or native T3 launch models. See [T3 lifecycle reporting](../fleet-t3-events.md) for rollback constraints. The section 8 backup precedes the rollout:
 
 ```bash
 systemctl start brigade-fleet-backup.service

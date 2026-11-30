@@ -66,27 +66,26 @@ def capture_before(
     digest_shortcut: bool = False,
 ) -> dict[str, Any]:
     """Sync and snapshot the index, retaining a stale baseline when possible."""
-    platform_details: dict[str, str] = {}
+    details: dict[str, Any] = {}
     try:
         target = target.expanduser().resolve()
         run_dir = run_dir.expanduser().resolve()
         binary = _graphtrail_bin()
         policy = code_graph_background.windows_foreground_sync(binary)
         if policy is not None:
-            platform_details["windows_foreground_sync"] = policy
+            details["windows_foreground_sync"] = policy
         if binary is None:
-            return _status(
-                "unavailable", "code graph delta unavailable: graphtrail binary not found", **platform_details
-            )
+            return _status("unavailable", "code graph delta unavailable: graphtrail binary not found", **details)
         db_path = engine_paths.code_graph_db(target).path
         backup_budget = timeout if snapshot_timeout is None else snapshot_timeout
-        details: dict[str, Any] = {
-            "binary": binary,
-            "db_path": str(db_path),
-            "graphtrail_timeout_seconds": backup_budget,
-            "snapshots": {},
-            **platform_details,
-        }
+        details.update(
+            {
+                "binary": binary,
+                "db_path": str(db_path),
+                "graphtrail_timeout_seconds": backup_budget,
+                "snapshots": {},
+            }
+        )
         defer_windows = policy not in (None, "enabled")
         sync_budget = timeout
         if defer_windows:
@@ -134,13 +133,12 @@ def capture_before(
             sync = _run_graphtrail(
                 binary, db_path, "sync", timeout=sync_budget, stage=stage, cwd=target, killable_sync=True
             )
+            details["sync"] = sync
             if sync["returncode"] != 0 and not sync.get("timed_out"):
                 refresh = code_graph_background.status_or_start(target, db_path) if defer_sync else None
                 busy = bool(refresh and refresh["status"] == "busy")
                 if not busy:
-                    return _status(
-                        "sync_failed", f"code graph sync failed ({sync['returncode']})", sync=sync, **details
-                    )
+                    return _status("sync_failed", f"code graph sync failed ({sync['returncode']})", **details)
         if busy:
             details["background_refresh"] = refresh
             ready = ready or code_graph_background.index_ready(db_path)
@@ -195,9 +193,7 @@ def capture_before(
             "stale_graph_used": stale,
         }
     except Exception as exc:
-        return _status(
-            "capture_failed", f"code graph delta unavailable: {type(exc).__name__}: {exc}", **platform_details
-        )
+        return _status("capture_failed", f"code graph delta unavailable: {type(exc).__name__}: {exc}", **details)
 
 
 def _snapshot_signature(path: Path) -> tuple[int, ...] | None:

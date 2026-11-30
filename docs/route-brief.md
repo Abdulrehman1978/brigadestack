@@ -28,8 +28,14 @@ plans it.
    `plan-attempts.json` (`coverage_missing`), never fatal: the constraint is
    advisory-but-checked, and a run the orchestrator can finish is not bricked by
    the checker.
-4. **Telemetry.** The composed route (signals, stages, waves, holds, size) lands in
-   `run.json` under `route`.
+4. **Risk telemetry.** Independently of size, the brief classifies risk as
+   `routine`, `raised`, or `critical` from existing signals and auth,
+   credentials, crypto, timeout, rate-limit, migration, and destructive path
+   classes. The band and the evidence that selected it are shadow telemetry:
+   they do not change stages, holds, approvals, or dispatch.
+5. **Telemetry.** The composed route (signals, stages, waves, holds, size,
+   `risk_band`, and `risk_signals`) lands in `run.json` under `route` and in the
+   route-decision receipt.
 
 ## Holds
 
@@ -59,6 +65,7 @@ Sample output:
 ```
 signals: code, auth-surface, needs-tests
 size: M (6 stages)
+risk: raised (auth via task (login); shadow only)
   wave 1: test-author  (#needs-tests)
   wave 2: implement  (#code)
   wave 3: correctness-review  (#code)

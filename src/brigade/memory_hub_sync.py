@@ -12,6 +12,7 @@ refuses an admin credential (`memory_hub_client.refuse_admin`).
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 import time
 from datetime import datetime, timezone
@@ -22,16 +23,20 @@ from . import memory_hub_client as hubc
 from . import memory_hub_store as store
 from .inbox_lock import InboxLockTimeout
 
+_LOG = logging.getLogger(__name__)
+
 SPOOL_MAX_AGE_MS = 28 * 24 * 3600 * 1000
 CLOCK_SKEW_WARN_SECONDS = 60
 LOG_PAGE = 500
 SAVE_EVERY_PAGES = 50
 # A push holds the state lock for its whole run, one `put` after another (each
 # up to 10s), so a pull's state writes wait it out instead of failing the pull
-# after the ordinary deadline. One deadline covers the whole wait, below the 90
-# second start timeout a sync oneshot gets; each attempt is shorter so the wait
-# is re-checked, and the busy lock is still reported when the deadline passes.
-PULL_STATE_LOCK_WAIT_SECONDS = 60.0
+# after the ordinary deadline. One budget covers accumulated state-lock waits,
+# below the 90 second start timeout a sync oneshot gets. Network calls and
+# protected writes do not consume it.
+SYNC_ONESHOT_START_TIMEOUT_SECONDS = 90.0
+PULL_STATE_LOCK_SAFETY_MARGIN_SECONDS = 30.0
+PULL_STATE_LOCK_WAIT_SECONDS = SYNC_ONESHOT_START_TIMEOUT_SECONDS - PULL_STATE_LOCK_SAFETY_MARGIN_SECONDS
 PULL_STATE_LOCK_ATTEMPT_SECONDS = 30.0
 PULL_STATE_LOCK_PAUSE_SECONDS = 0.5
 # Refusals that mean "this exact write can never apply": review it as a proposal.
@@ -74,37 +79,41 @@ def _state_lock_pause(seconds: float) -> None:
     time.sleep(seconds)
 
 
-@contextlib.contextmanager
-def _state_lock(target: Path) -> Iterator[None]:
-    """`store.locked` for a pull's state writes, waiting out a concurrent push.
+class _StateLockBudget:
+    def __init__(self) -> None:
+        self.remaining = PULL_STATE_LOCK_WAIT_SECONDS
 
-    One deadline bounds the whole wait, and each attempt re-checks it, so a
-    busy lock is still reported as `InboxLockTimeout` after a bounded wait and
-    the pull can simply be run again. The retry only covers acquiring the
-    lock; an error inside the protected write is never retried.
+
+@contextlib.contextmanager
+def _state_lock(target: Path, *, budget: _StateLockBudget | None = None) -> Iterator[None]:
+    """Share acquisition wait time, excluding network calls and protected writes.
+
+    Always try without blocking, including after the budget is spent. Retry
+    only acquisition failures, never an error inside the protected write.
     """
-    deadline = time.monotonic() + PULL_STATE_LOCK_WAIT_SECONDS
-    last: InboxLockTimeout | None = None
+    budget = budget if budget is not None else _StateLockBudget()
     with contextlib.ExitStack() as stack:
-        acquired = False
-        while not acquired:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            try:
-                stack.enter_context(
-                    store.locked(target, deadline_seconds=min(remaining, PULL_STATE_LOCK_ATTEMPT_SECONDS))
-                )
-                acquired = True
-            except InboxLockTimeout as exc:
-                last = exc
-                pause = min(PULL_STATE_LOCK_PAUSE_SECONDS, deadline - time.monotonic())
-                if pause > 0:
-                    _state_lock_pause(pause)
-        if not acquired:
-            raise last or InboxLockTimeout(
-                f"hub state lock stayed busy for {PULL_STATE_LOCK_WAIT_SECONDS:g}s: {store.root(target) / store.LOCK}"
-            )
+        try:
+            stack.enter_context(store.locked(target, deadline_seconds=0))
+        except InboxLockTimeout as exc:
+            last = exc
+            while budget.remaining > 0:
+                started = time.monotonic()
+                try:
+                    stack.enter_context(
+                        store.locked(target, deadline_seconds=min(budget.remaining, PULL_STATE_LOCK_ATTEMPT_SECONDS))
+                    )
+                    break
+                except InboxLockTimeout as exc:
+                    last = exc
+                finally:
+                    budget.remaining -= max(0.0, time.monotonic() - started)
+                started = time.monotonic()
+                if budget.remaining > 0:
+                    _state_lock_pause(min(PULL_STATE_LOCK_PAUSE_SECONDS, budget.remaining))
+                budget.remaining -= max(0.0, time.monotonic() - started)
+            else:
+                raise last
         yield
 
 
@@ -130,9 +139,9 @@ def forget_other_principal(target: Path, hub: str, principal: object) -> bool:
     return False
 
 
-def forget_hub_replica(target: Path, hub: str) -> None:
+def forget_hub_replica(target: Path, hub: str, *, lock_budget: _StateLockBudget | None = None) -> None:
     """Discard the live replica and any rebuild pulled from `hub`. Takes the state lock."""
-    with _state_lock(target):
+    with _state_lock(target, budget=lock_budget):
         if store.replica(target).meta.get("hub") == hub:
             store.discard_replica(target)
         if store.building(target).meta.get("hub") == hub:
@@ -184,32 +193,48 @@ def pull(target: Path, client: hubc.MemoryHubClient, settings: hubc.HubSettings)
     the network calls of a long pull.
     """
     with store.pulling(target):
+        lock_budget = _StateLockBudget()
         try:
-            return _pull(target, client, settings)
+            return _pull(target, client, settings, lock_budget=lock_budget)
         except hubc.HubRefusal as exc:
             if exc.status == 403 and exc.code == "memory_grant_missing":
                 # A `status` or `log` refusal at any point of the pull means this
                 # credential can read no scope on this hub now: nothing pulled
                 # from it may be served by fallback search later. (A `card`
                 # refusal is scope-wide only and is handled inside the pull.)
-                forget_hub_replica(target, client.identity)
+                try:
+                    forget_hub_replica(target, client.identity, lock_budget=lock_budget)
+                except OSError as cleanup_error:
+                    raise exc from cleanup_error
             raise
 
 
-def _forget_search_refusals(target: Path, readable: set[str]) -> None:
+def _forget_search_refusals(target: Path, readable: set[str], *, lock_budget: _StateLockBudget | None = None) -> None:
     """A successful pull read these scopes, so a search no longer leaves them out.
 
     A cache write never fails the pull; the next search just keeps the memory.
     """
     if not readable:
         return
+    now = time.time()
+    if not readable.intersection(store.refused_scopes(target, now=now)):
+        return
     try:
-        store.forget_refused_scopes(target, tuple(sorted(readable)), now=time.time())
+        with _state_lock(target, budget=lock_budget):
+            store.forget_refused_scopes(target, tuple(sorted(readable)), now=time.time())
+    except InboxLockTimeout:
+        _LOG.debug("hub state lock timed out; skipped forgetting refused scopes")
     except OSError:
         pass
 
 
-def _pull(target: Path, client: hubc.MemoryHubClient, settings: hubc.HubSettings) -> dict[str, Any]:
+def _pull(
+    target: Path,
+    client: hubc.MemoryHubClient,
+    settings: hubc.HubSettings,
+    *,
+    lock_budget: _StateLockBudget,
+) -> dict[str, Any]:
     status = read_status(client, settings)
     epoch = str(status.get("log_epoch") or "")
     principal = str(status["principal"])
@@ -223,7 +248,7 @@ def _pull(target: Path, client: hubc.MemoryHubClient, settings: hubc.HubSettings
         "applied": 0,
         "warnings": [],
     }
-    with _state_lock(target):
+    with _state_lock(target, budget=lock_budget):
         swap, replica = _prepare(target, hub, epoch, principal, readable, report)
 
     def save_held() -> None:
@@ -236,7 +261,7 @@ def _pull(target: Path, client: hubc.MemoryHubClient, settings: hubc.HubSettings
         replica.save()
 
     def save() -> None:
-        with _state_lock(target):
+        with _state_lock(target, budget=lock_budget):
             save_held()
 
     try:
@@ -244,13 +269,13 @@ def _pull(target: Path, client: hubc.MemoryHubClient, settings: hubc.HubSettings
         if str(client.call("status").get("log_epoch") or "") != epoch:
             raise _EpochMoved
         replica.meta["read_scopes"] = sorted(readable)
-        with _state_lock(target):
+        with _state_lock(target, budget=lock_budget):
             save_held()
             if swap:
                 replica = store.finish_building(target)
     except _EpochMoved:
         # Heads pulled so far belong to the old epoch: never serve them.
-        with _state_lock(target):
+        with _state_lock(target, budget=lock_budget):
             store.discard_replica(target)
             store.discard_building(target)
         report["warnings"].append("the hub's log_epoch changed during the pull; run pull again to rebuild")
@@ -266,7 +291,7 @@ def _pull(target: Path, client: hubc.MemoryHubClient, settings: hubc.HubSettings
             f"{len(replica.missing)} card(s) are not replicated yet"
         )
     report.update(seq=replica.meta.get("seq"), cards=len(replica.heads), bytes=replica.bytes())
-    _forget_search_refusals(target, readable)
+    _forget_search_refusals(target, readable, lock_budget=lock_budget)
     return report
 
 
@@ -377,6 +402,10 @@ def _drop_revoked_scope(target: Path, hub: str, principal: object, epoch: str, s
         kept = {name for name in live.meta.get("read_scopes") or [] if name != scope}
         live.retain_scopes(kept)
         live.meta["read_scopes"] = sorted(kept)
+        watermarks = live.meta.get("backfill_watermarks")
+        if isinstance(watermarks, dict):
+            # Its heads are gone, so a restored grant must replay this scope from 0.
+            watermarks.pop(scope, None)
         live.save()
 
 
@@ -415,7 +444,17 @@ def _prepare(
     # arrive for its heads: drop them now.
     dropped = replica.retain_scopes(readable)
     covered = sorted(set(replica.meta.get("read_scopes") or []) & readable)
-    if dropped or covered != sorted(replica.meta.get("read_scopes") or []):
+    stored = replica.meta.get("backfill_watermarks")
+    watermarks_changed = False
+    if isinstance(stored, dict):
+        kept_watermarks = {
+            scope: value
+            for scope, value in stored.items()
+            if scope in readable and isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        }
+        watermarks_changed = kept_watermarks != stored
+        replica.set_backfill_watermarks(kept_watermarks)
+    if dropped or watermarks_changed or covered != sorted(replica.meta.get("read_scopes") or []):
         # Saved now, so fallback search stops serving those scopes even if
         # the rest of this pull fails.
         replica.meta["read_scopes"] = covered
@@ -447,8 +486,9 @@ def _follow(
     any full body is read, and the watermark moves only after the bodies land.
     """
     watermark = int(replica.meta.get("seq") or 0)
-    new_scopes = readable - set(replica.meta.get("read_scopes") or [])
-    after = 0 if new_scopes else watermark
+    covered = set(replica.meta.get("read_scopes") or [])
+    scope_watermarks = {scope: replica.backfill_watermark(scope, covered=scope in covered) for scope in readable}
+    after = min(scope_watermarks.values(), default=watermark)
     used = replica.bytes()
     pages = 0
     deferred = _Deferred(replica) if store.limits.active() else None
@@ -469,7 +509,7 @@ def _follow(
             ):
                 continue
             seq = event.get("seq")
-            if event["scope"] in new_scopes or not isinstance(seq, int) or seq > watermark:
+            if not isinstance(seq, int) or seq > scope_watermarks[event["scope"]]:
                 latest[store.Replica.key(event["scope"], event["card_id"])] = event
         for key, event in latest.items():
             if event["scope"] not in readable:
@@ -498,6 +538,11 @@ def _follow(
         if deferred is not None:
             continue  # no watermark or save until the deferred bodies are applied
         replica.meta["seq"] = max(after, watermark)
+        for scope in readable:
+            scope_watermarks[scope] = max(after, scope_watermarks[scope])
+        replica.set_backfill_watermarks(
+            {scope: value for scope, value in scope_watermarks.items() if scope in readable}
+        )
         if pages % SAVE_EVERY_PAGES == 0:
             # Bounded progress for a long rebuild; the full write happens once at the end.
             save()
@@ -520,6 +565,11 @@ def _follow(
             )
         if pages:
             replica.meta["seq"] = max(after, watermark)
+            for scope in readable:
+                scope_watermarks[scope] = max(after, scope_watermarks[scope])
+            replica.set_backfill_watermarks(
+                {scope: value for scope, value in scope_watermarks.items() if scope in readable}
+            )
     _refill(client, replica, settings, epoch=epoch, used=used, readable=readable, report=report, save=save)
 
 
@@ -625,6 +675,9 @@ def _refuse_scope(
     """Take a scope the hub refused out of `readable` and drop its heads, saving the narrowed replica at once."""
     readable.discard(scope)
     replica.retain_scopes(readable)
+    watermarks = replica.meta.get("backfill_watermarks")
+    if isinstance(watermarks, dict):
+        watermarks.pop(scope, None)
     replica.meta["read_scopes"] = sorted(set(replica.meta.get("read_scopes") or []) & readable)
     save()
     report["warnings"].append(
@@ -723,6 +776,7 @@ def _refill(
 
 VISIBILITY_PRIVATE = "visibility-private"
 VISIBILITY_UNRECOGNIZED = "visibility-unrecognized"
+_VISIBILITY_KEY = re.compile(r"""^\s*(?:[?{]\s*|[&!][^\s{}?]+\s+)*(['"]?)visibility\1(?=\s|:|$|[},])""", re.IGNORECASE)
 _VISIBILITY_LINE = re.compile(r"""^\s*(['"]?)visibility\1\s*:(.*)$""", re.IGNORECASE)
 
 
@@ -733,6 +787,8 @@ def withheld(text: str) -> str | None:
     counts, whatever its case and whether or not the key is quoted, and the first word of its value decides: no
     such line or `public` publishes, `private` is `visibility-private`, and
     anything else, an empty value included, is `visibility-unrecognized`. A
+    leading metadata line with visibility in key position after optional anchors,
+    tags, `?` or `{` but without that key form is also `visibility-unrecognized`. A
     `visibility:` line in a leading block that does not parse as frontmatter
     (no closing fence, a malformed fence, no fence at all) is
     `visibility-unrecognized` too. Push, spool replay and import all ask this.
@@ -753,7 +809,10 @@ def withheld(text: str) -> str | None:
     else:
         end = next((index for index, line in enumerate(lines[start:]) if not line.strip()), None)
         block, parsed = lines[start : start + end if end is not None else None], False
-    values = [match.group(2) for match in map(_VISIBILITY_LINE.match, block) if match]
+    matches = [_VISIBILITY_LINE.match(line) for line in block]
+    values = [match.group(2) for match in matches if match]
+    if any(_VISIBILITY_KEY.match(line) and match is None for line, match in zip(block, matches, strict=True)):
+        return VISIBILITY_UNRECOGNIZED
     if not values:
         return None
     if not parsed:
@@ -917,6 +976,7 @@ def _publishable(
             # Published under another log_epoch: the restored hub may not hold
             # this card, so the old base proves nothing. Adopt a current head
             # or send the card again; a base the hub rejects becomes a proposal.
+            card["published_in_other_epoch"] = True
             last = None
         if isinstance(last, dict) and last.get("content_hash") == card["content_hash"]:
             continue
@@ -965,7 +1025,9 @@ def _replay_refusal(target: Path, entry: dict[str, Any], local: list[dict[str, A
     return "card-gone"
 
 
-def _record_published(target: Path, hub: str, entry: dict[str, Any], event: dict[str, Any], epoch: str) -> None:
+def _record_published(
+    target: Path, hub: str, entry: dict[str, Any], event: dict[str, Any], epoch: str, *, written: bool = True
+) -> None:
     """Read-modify-write of published.json. Callers hold `store.locked`."""
     state = store.published(target)
     cards = state.setdefault(hub, {}).setdefault(entry["scope"], {})
@@ -975,7 +1037,7 @@ def _record_published(target: Path, hub: str, entry: dict[str, Any], event: dict
         "log_epoch": epoch,
         "path": entry.get("path"),
         # Adopted and rebased heads do not prove an acknowledged local write.
-        "written": True,
+        "written": written,
     }
     store.save_published(target, state)
 
@@ -993,6 +1055,7 @@ def _entry(scope: str, card: dict[str, Any], hub: str) -> dict[str, Any]:
         "origin": "interactive",
         "path": card["rel"],
         "derived_id": card.get("derived_id", False),
+        "published_in_other_epoch": card.get("published_in_other_epoch", False),
     }
     if base:
         entry["base_epoch"] = base.get("log_epoch")
@@ -1005,6 +1068,23 @@ def _request(entry: dict[str, Any]) -> dict[str, Any]:
     if entry.get("base_revision") is not None:
         body["base_epoch"] = entry.get("base_epoch")
     return body
+
+
+def _matching_live_head(client: hubc.MemoryHubClient, entry: dict[str, Any], head: dict[str, Any], epoch: str) -> bool:
+    """A matching conflict hash can still belong to a retired or superseded head."""
+    try:
+        body = client.call("card", scope=entry["scope"], card_id=entry["card_id"], offset=0)
+    except (hubc.HubConfigError, hubc.HubRefusal, hubc.HubUnavailable):
+        return False
+    card = hubc.obj(body.get("card"))
+    return (
+        body.get("log_epoch") == epoch
+        and card.get("scope") == entry["scope"]
+        and card.get("card_id") == entry["card_id"]
+        and card.get("state") == "live"
+        and card.get("revision") == head["revision"]
+        and card.get("content_hash") == head["content_hash"]
+    )
 
 
 class _Push:
@@ -1051,13 +1131,35 @@ class _Push:
                 self._spool(entry, spooled=spooled)
                 return
             reason = exc.code or f"http-{exc.status}"
+            current_revision = exc.body.get("current_revision")
+            current_hash = exc.body.get("current_hash")
+            sent_hash = hubc.content_hash(entry["text"])
+            if (
+                exc.code == "memory_base_mismatch"
+                and entry.get("published_in_other_epoch") is True
+                and isinstance(current_hash, str)
+                and current_hash == sent_hash
+                and isinstance(current_revision, int)
+                and not isinstance(current_revision, bool)
+                and current_revision > 0
+                and isinstance(self.epoch, str)
+                and bool(self.epoch)
+                and _matching_live_head(
+                    self.client, entry, {"revision": current_revision, "content_hash": current_hash}, self.epoch
+                )
+            ):
+                event = {"revision": current_revision, "content_hash": current_hash}
+                _record_published(self.target, self.client.identity, entry, event, self.epoch, written=False)
+                store.spool_remove(self.target, entry["hub"], entry["client_event_id"])
+                self.report["published"].append({"card_id": entry["card_id"], "revision": current_revision})
+                return
             # A new derived key must never replace a hub card that already
             # owns it. CAS is authoritative even without a readable replica.
             if (
                 entry.get("derived_id")
                 and entry.get("base_revision") is None
                 and exc.code == "memory_base_mismatch"
-                and exc.body.get("current_hash") != hubc.content_hash(entry["text"])
+                and current_hash != sent_hash
             ):
                 reason = "card-id-collision"
             if exc.code not in CONFLICT_CODES or reason == "card-id-collision":

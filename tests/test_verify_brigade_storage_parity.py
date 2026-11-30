@@ -133,12 +133,14 @@ def test_storage_parity_dumps_every_table_and_trigger_output(sp, tmp_path):
     conn = sqlite3.connect(db)
     try:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        triggers = conn.execute("SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger'").fetchone()[0]
+        triggers = {row[0] for row in conn.execute("SELECT name FROM sqlite_schema WHERE type='trigger'")}
     finally:
         conn.close()
     golden = sp.load_golden()["profiles"]["defaults"]["tables"]
     assert set(golden) == tables
-    assert triggers == 15
+    assert len(triggers) == 18
+    assert {"fleet_latest_status_insert", "fleet_latest_status_update", "fleet_latest_status_delete"} <= triggers
+    assert golden["fleet_latest_status"]["rows"]
     questions = golden["fleet_questions"]
     status = questions["columns"].index("status")
     # One question answered through the reply trigger, one answered after its deadline.

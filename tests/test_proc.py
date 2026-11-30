@@ -2406,21 +2406,30 @@ def test_windows_verify_reaps_a_managed_graph_writer(tmp_path, monkeypatch, caps
     seeded = proc.run(argv, cwd=tmp_path, timeout=30)
     assert seeded.code == 0, seeded.stderr
     source.write_text("def second_function(): pass\n", encoding="utf-8")
+    # Give the real writer work after it takes the lock. A SQLite blocker can
+    # instead make some engine builds fail while opening the database.
+    extra_source = "".join(f"def function_{index}(): pass\n" for index in range(16))
+    for index in range(256):
+        (tmp_path / f"extra_{index}.py").write_text(extra_source, encoding="utf-8")
     lock = code_graph_background.engine_lock_path(db)
 
     collect = proc._collect_process_output
     writers = []
+    writer_observations = []
+
+    def lock_listed():
+        # Python 3.12 can report False from is_file() for an open Windows
+        # delete-on-close file. Enumerate the parent without opening the lock.
+        return lock.name in os.listdir(lock.parent)
 
     def observe_writer(process, **kwargs):
         if process.args == argv:
             writers.append(process)
-            assert kwargs["child_job"] is not None
-            # Let the real writer acquire its engine lock before the tiny
-            # collection budget begins. The held SQLite writer keeps it busy.
+            # Observe a live lock before starting the tiny collection budget.
             deadline = time.monotonic() + 10
-            while not lock.is_file() and process.poll() is None and time.monotonic() < deadline:
+            while not lock_listed() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.01)
-            assert lock.is_file()
+            writer_observations.append((kwargs["child_job"] is not None, lock_listed(), process.poll()))
         return collect(process, **kwargs)
 
     verify_options = {
@@ -2433,26 +2442,34 @@ def test_windows_verify_reaps_a_managed_graph_writer(tmp_path, monkeypatch, caps
 
     def observe_refresh(target, database, candidate=None, **kwargs):
         if candidate is not None:
-            assert writers and all(writer.poll() is not None for writer in writers)
-            assert not lock.exists()
-            refreshes.append(candidate)
+            refreshes.append((candidate, [writer.poll() for writer in writers], lock_listed()))
         return None
 
-    with monkeypatch.context() as scoped, closing(sqlite3.connect(db)) as blocker:
-        blocker.execute("BEGIN IMMEDIATE")
+    with monkeypatch.context() as scoped:
         scoped.setattr(proc, "_collect_process_output", observe_writer)
         scoped.setattr(code_graph_background, "status_or_start", observe_refresh)
         assert work_cmd.verify_run(**verify_options, code_graph_timeout=0.001) == 0
     receipt = json.loads(capsys.readouterr().out)["code_graph_delta"]
-    assert receipt["commands"]["before_sync"]["timed_out"]
-    assert refreshes == [engine]
-    assert writers and all(writer.poll() is not None for writer in writers)
-    assert not lock.exists()
+    assert writer_observations and all(observation == (True, True, None) for observation in writer_observations), (
+        receipt
+    )
+    before_sync = receipt.get("commands", {}).get("before_sync")
+    assert before_sync is not None and before_sync["timed_out"], receipt
+    writer_exits = [writer.poll() for writer in writers]
+    assert all(exit_code is not None for exit_code in writer_exits)
+    assert refreshes == [(engine, writer_exits[:1], False)]
+    assert not lock_listed()
     assert not code_graph_background._lock_path(tmp_path).exists()
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT name FROM symbols WHERE file_path = 'source.py'").fetchall() == [("first",)]
 
     assert work_cmd.verify_run(**verify_options, code_graph_timeout=10.0) == 0
     receipt = json.loads(capsys.readouterr().out)["code_graph_delta"]
-    assert receipt["commands"]["before_sync"]["returncode"] == 0
-    assert receipt["commands"]["after_sync"]["returncode"] == 0
-    assert not receipt["stale_graph_used"]
-    assert not lock.exists()
+    assert receipt["commands"]["before_sync"]["returncode"] == 0, receipt
+    assert receipt["commands"]["after_sync"]["returncode"] == 0, receipt
+    assert not receipt["stale_graph_used"], receipt
+    assert not lock_listed()
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT name FROM symbols WHERE file_path = 'source.py'").fetchall() == [
+            ("second_function",)
+        ]

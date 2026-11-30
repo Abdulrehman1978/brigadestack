@@ -237,6 +237,38 @@ def test_kill_strays_rechecks_the_token_after_the_pidfd_open(monkeypatch):
         process.wait(timeout=10)
 
 
+@requires_pidfd
+def test_a_preexisting_pipe_holder_is_reported_without_signal_authority(monkeypatch):
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdout=subprocess.PIPE,
+        env={},
+    )
+    try:
+        assert process.stdout is not None
+        pipe_inode = os.fstat(process.stdout.fileno()).st_ino
+        started = proc_group.process_start_time(process.pid)
+        assert started is not None
+        comm = Path(f"/proc/{process.pid}/comm").read_bytes().removesuffix(b"\n")
+        _only_proc(monkeypatch, process.pid)
+
+        pipe_holders = set()
+        records = proc_group.stray_processes(
+            TOKEN_KEY, "t0ken", not_before=started + 1, pipes={pipe_inode}, pipe_holders=pipe_holders
+        )
+        assert records == []
+        assert pipe_holders == {proc_group.PipeHolder(process.pid, started, comm)}
+        sent = []
+        monkeypatch.setattr(proc_group.signal, "pidfd_send_signal", lambda fd, sig: sent.append(sig))
+        assert proc_group.kill_strays([(process.pid, started)], signal.SIGKILL, TOKEN_KEY, "t0ken") == 0
+        assert sent == []
+        os.kill(process.pid, 0)
+    finally:
+        _stop(process)
+        if process.stdout is not None:
+            process.stdout.close()
+
+
 def _only_proc(monkeypatch, pid):
     """Point the scan at one pid, so an unrelated process on the host cannot decide the result."""
     real_listdir = os.listdir

@@ -6,6 +6,7 @@ nothing.
 """
 
 from __future__ import annotations
+from tests._fifo import make_fifo
 
 import argparse
 import importlib.util
@@ -515,7 +516,7 @@ def test_setup_refuses_a_non_regular_operator_copy(project, tmp_path, capsys, ki
     operator = project / "secrets" / setup.OPERATOR_TOKEN
     operator.unlink()
     if kind == "fifo":
-        os.mkfifo(operator, 0o600)
+        make_fifo(operator, 0o600)
     else:
         operator.mkdir()
     capsys.readouterr()
@@ -1507,7 +1508,7 @@ def _http_listener(answer):
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     return server
 
 
@@ -2361,8 +2362,8 @@ def test_containerfile_stage_defaults_match_the_compose_pin():
         assert f"ARG BRIGADE_REF={pins['BRIGADE_REF']}\n" in body, stage
         assert f"ARG BRIGADE_SHA256={pins['BRIGADE_SHA256']}\n" in body, stage
     assert f"ARG BRIGADE_VERSION={pins['BRIGADE_VERSION']}\n" in _stage_body(text, "python-hub")
-    assert pins["BRIGADE_REF"] == "a7746b6da2eec257890674de30635ca5036a2115"
-    assert pins["BRIGADE_SHA256"] == "886090adadf2ad00870d9c535f820ec468655573851da56fd09159ede242d2b2"
+    assert pins["BRIGADE_REF"] == "088da09cb0561c62e5121156b07dfdffe6807f9c"
+    assert pins["BRIGADE_SHA256"] == "9058eab940c46c9f9cae349be1bd852b3738e7862daa6c4aa18fc62817714d28"
 
 
 backup_job = _load("brigade_hub_backup_job", RECIPE / "hub" / "backup.py")

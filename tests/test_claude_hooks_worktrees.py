@@ -45,7 +45,10 @@ def worktrees(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
     git("worktree", "add", "-qb", "other", str(second))
     for target in (first, second):
         assert (
-            install_selection(target, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[])) == 0
+            install_selection(
+                target, Selection(depth="repo", harnesses=["claude"], owner="claude", includes=[]), work_mode="strict"
+            )
+            == 0
         )
     event(first, "SessionStart", source="startup")
     state = runtime.read_session_state(first, SESSION)

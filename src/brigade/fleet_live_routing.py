@@ -8,7 +8,11 @@ from datetime import datetime
 from html import escape
 from typing import TYPE_CHECKING
 
-from . import fleet_admin_explorer as explorer, fleet_investigation as investigation
+from . import (
+    fleet_admin_explorer as explorer,
+    fleet_deck_disclosure as disclosure,
+    fleet_investigation as investigation,
+)
 
 if TYPE_CHECKING:
     from .fleet_hub_roster_page import RosterView, SeatRow, PolicySeat
@@ -38,16 +42,21 @@ CSS = """
 _APPROVED_MODELS = (
     (
         "Worker",
-        "GPT 6.2 Sol (medium), GPT 6 Luna, DeepSeek V4.1 Flash (opencode Go), Claude Sonnet 5.5 (Claude builds)",
-        "gpt-6.2-sol, gpt-6-luna, opencode-go/deepseek-v4.1-flash, claude-sonnet-5-5",
+        "GPT 6.2 Sol (medium), GPT 6 Luna, Claude Sonnet 5.5 (Claude builds), free opencode routes for small public tasks",
+        "gpt-6.2-sol, gpt-6-luna, claude-sonnet-5-5, opencode/deepseek-v4.1-flash-free",
     ),
     (
         "Reviewer",
-        "DeepSeek V4.1 Flash (opencode Go) and Gemini 4 Hydrogen (first pass), Claude Opus 5.5 (final)",
-        "opencode-go/deepseek-v4.1-flash, gemini-4-hydrogen-high, claude-opus-5-5",
+        "Public repos: DeepSeek V4.1 Flash free, then HY4 Flash free. Private repos: GPT 6 Luna for both passes. "
+        "Claude Opus 5.5 (final)",
+        "opencode/deepseek-v4.1-flash-free, opencode-go/hy4-flash-free, gpt-6-luna, claude-opus-5-5",
     ),
     ("Orchestrator", "Claude Opus 5.5", "claude-opus-5-5"),
-    ("Researcher and Scout", "DeepSeek V4.1 Flash (opencode Go) first", "opencode-go/deepseek-v4.1-flash"),
+    (
+        "Researcher and Scout",
+        "DeepSeek V4.1 Flash free on public repos, GPT 6 Luna on private repos",
+        "opencode/deepseek-v4.1-flash-free, gpt-6-luna",
+    ),
     ("Security reviewer", "GPT Daybreak Blue", "gpt-daybreak-blue-latest"),
     (
         "Second opinion",
@@ -200,17 +209,21 @@ def render_overview(routing: Routing, now: datetime) -> str:
         f"<div><strong>{escape(models)}</strong><code>{escape(model_ids)}</code></div></div>"
         for lane, models, model_ids in _APPROVED_MODELS
     )
-    return (
-        '<section class="overview-routing" id="overview-routing" aria-labelledby="overview-routing-title">'
-        '<header><h2 id="overview-routing-title">Live routing</h2>'
-        '<a class="card-link" href="/deck/roster">View live routing</a></header>'
+    live = (
         f'<div class="routing-roles">{rows}</div>'
         '<div data-audience="agent">'
-        f"<p>{escape(routing.detail)} Source: {escape(routing.source)} \u00b7 Activation: {escape(routing.activation)}.</p>"
+        f"<p>{escape(routing.detail)} Source: {escape(routing.source)} · Activation: {escape(routing.activation)}.</p>"
         "<p>Configured assignment; provider availability and sign-in are unverified.</p></div>"
         f"{prompt}"
+    )
+    approved = f'<p>Dispatch uses the assignment above.</p><div class="routing-roles">{approved_rows}</div>'
+    return (
+        '<div class="overview-routing">'
+        '<section id="overview-routing" aria-labelledby="overview-routing-title">'
+        f"<header>{disclosure.heading('overview-routing-title', 'Live routing', len(routing.roles))}"
+        '<a class="card-link" href="/deck/roster">View live routing</a></header>'
+        f"{disclosure.body('overview-routing-title', live)}</section>"
         '<section class="routing-approved" aria-labelledby="approved-models">'
-        '<header><h3 id="approved-models">Approved models (display only)</h3></header>'
-        "<p>Dispatch uses the assignment above.</p>"
-        f'<div class="routing-roles">{approved_rows}</div></section></section>'
+        f"<header>{disclosure.heading('approved-models', 'Approved models (display only)')}</header>"
+        f"{disclosure.body('approved-models', approved)}</section></div>"
     )

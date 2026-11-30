@@ -30,9 +30,11 @@ one `config-changed` line while any of them holds.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
+import sys
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
@@ -53,6 +55,11 @@ NEXT_DRY_RUN = "brigade memory care tend --stage instructions --dry-run --json"
 OVERFLOW_GLOB = "memory/cards/instructions/{key}--overflow-*.md"
 _NEXT = f'next="{NEXT_DRY_RUN}"'
 _DETAIL_MAX = 200
+INSTRUCTIONS_STATE_MAX_BYTES = 16 * 1024 * 1024  # tend state includes every stage, not just inspected instruction bytes
+_PIN_STATE_TOO_LARGE = "state-too-large"
+_PIN_STATE_SKIP_REASON = "pin-state-too-large"
+_PIN_STATE_ALERT = "instruction_budget: pin-state-unavailable"
+_CONFIG_CHANGED_PREFIX = "instruction_budget: config-changed "
 
 
 _SAFE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-/~")
@@ -267,24 +274,38 @@ def non_file_names(target: Path) -> list[tuple[str, str]]:
     return found
 
 
-def _pending_pointers(file: InstructionFile, target: Path) -> list[str]:
-    folder = target / "memory" / "cards" / "instructions"
-    try:
-        cards = sorted(
-            f"memory/cards/instructions/{path.name}"
-            for path in folder.glob(f"{file.key}--overflow-*.md")
-            if path.is_file()
-        )
-    except OSError:
-        return []
+def _pending_pointers(
+    file: InstructionFile,
+    target: Path,
+    *,
+    cards: tuple[str, ...] | None = None,
+) -> list[str]:
+    if cards is None:
+        folder = target / "memory" / "cards" / "instructions"
+        try:
+            cards = tuple(
+                sorted(
+                    f"memory/cards/instructions/{path.name}"
+                    for path in folder.glob(f"{file.key}--overflow-*.md")
+                    if path.is_file()
+                )
+            )
+        except OSError:
+            return []
     if not cards:
         return []
     read = read_regular_file(file.real_path, max_bytes=INSPECTION_CEILING)
     text = read.data.decode("utf-8", "replace") if read.data is not None else ""
-    return [card for card in cards if card not in text]
+    return [card for card in sorted(cards) if card not in text]
 
 
-def file_row(file: InstructionFile, *, target: Path) -> dict[str, Any]:
+def file_row(
+    file: InstructionFile,
+    *,
+    target: Path,
+    moved_counts: Mapping[tuple[str, str], int] | None = None,
+    pending_cards: Mapping[str, tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
     state, reason = state_of(file)
     row: dict[str, Any] = {
         "path": file.display,
@@ -320,8 +341,150 @@ def file_row(file: InstructionFile, *, target: Path) -> dict[str, Any]:
         row["size_known"] = False
     if file.bootstrap_names:
         row["bootstrap_names"] = list(file.bootstrap_names)
-    row["pending_pointers"] = _pending_pointers(file, target)
+    row["pending_pointers"] = _pending_pointers(
+        file,
+        target,
+        cards=None if pending_cards is None else pending_cards.get(file.key, ()),
+    )
+    source = _moved_card_source(file, target)
+    moved = moved_counts.get(source) if moved_counts is not None and source is not None else None
+    if moved is not None:
+        row["moved_cards"] = moved
+        from .instruction_trim import CAP_REASON, MAX_MOVED_CARDS_PER_FILE
+
+        if moved >= MAX_MOVED_CARDS_PER_FILE:
+            row["move_reason"] = CAP_REASON
     return row
+
+
+def _moved_card_source(file: InstructionFile, target: Path) -> tuple[str, str] | None:
+    """The source pair for moved cards only when this append file is inside the target."""
+    if file.file_class != "append" or not inside_target(file, target):
+        return None
+    try:
+        source_name = file.real_path.relative_to(target).as_posix()
+    except ValueError:
+        return None
+    return file.key, source_name
+
+
+def moved_card_alert_lines(
+    inventory: Inventory,
+    *,
+    target: Path,
+    moved_counts: Mapping[tuple[str, str], int],
+) -> list[str]:
+    """Report the fixed stop reason when an append file has reached its live-card cap."""
+    from .instruction_trim import CAP_REASON, MAX_MOVED_CARDS_PER_FILE
+
+    lines = []
+    for item in inventory.files:
+        if item.excluded:
+            continue
+        source = _moved_card_source(item, target)
+        moved = moved_counts.get(source) if source is not None else None
+        if moved is not None and moved >= MAX_MOVED_CARDS_PER_FILE:
+            lines.append(
+                f"instruction_budget: move-stopped {field('path', text_name(item))} reason={CAP_REASON} {_NEXT}"
+            )
+    return lines
+
+
+def _last_instruction_rows(
+    target: Path, *, log: bool = True
+) -> tuple[dict[str, tuple[int | None, str | None, str | None]], str | None]:
+    """Pin counts and a pending one-pass marker from the last instructions state."""
+    from .memory_care_tend import STATE_REL
+
+    read = read_regular_file(
+        target / STATE_REL, max_bytes=INSTRUCTIONS_STATE_MAX_BYTES, require_stable=True, no_follow=True
+    )
+    if read.reason == "too-large":
+        if log:
+            print("memory care: instructions pin state unavailable: state-too-large", file=sys.stderr)
+        return {}, _PIN_STATE_TOO_LARGE
+    if read.data is None:
+        return {}, None
+    try:
+        payload = json.loads(read.data)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return {}, None
+    if not isinstance(payload, dict):
+        return {}, None
+    if payload.get("instruction_pin_state_error") == _PIN_STATE_TOO_LARGE:
+        if log:
+            print("memory care: instructions pin state unavailable: state-too-large", file=sys.stderr)
+        return {}, _PIN_STATE_TOO_LARGE
+
+    rows = payload.get("instruction_pin_state")
+    if not isinstance(rows, list):
+        stages = payload.get("stages")
+        instructions = stages.get("instructions") if isinstance(stages, dict) else None
+        rows = instructions.get("files") if isinstance(instructions, dict) else None
+    if not isinstance(rows, list):
+        return {}, None
+    prior: dict[str, tuple[int | None, str | None, str | None]] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        path, count = item.get("path"), item.get("pin_headings_count")
+        action, reason = item.get("action"), item.get("reason")
+        valid_count = count if type(count) is int and count >= 0 else None
+        valid_action = action if isinstance(action, str) else None
+        valid_reason = reason if isinstance(reason, str) else None
+        if isinstance(path, str) and (
+            valid_count is not None or (valid_action == "skipped" and valid_reason == "pins-changed")
+        ):
+            prior[path] = valid_count, valid_action, valid_reason
+    return prior, None
+
+
+def _pin_change_pending(
+    inventory: Inventory, previous: Mapping[str, tuple[int | None, str | None, str | None]]
+) -> bool:
+    """Whether the brief should surface a pin shrink before the next pass can move sections."""
+    for file in inventory.files:
+        prior = previous.get(file.display)
+        if prior is None:
+            continue
+        count, action, reason = prior
+        if (count is not None and len(file.pin_headings) < count) or (action == "skipped" and reason == "pins-changed"):
+            return True
+    return False
+
+
+def carry_pin_state(target: Path, payload: dict[str, Any]) -> None:
+    """Keep the last successful per-file pin counts across tend runs without fresh rows."""
+    previous, state_error = _last_instruction_rows(target, log=False)
+    stages = payload.get("stages")
+    instructions = stages.get("instructions") if isinstance(stages, dict) else None
+    rows = instructions.get("files") if isinstance(instructions, dict) else None
+    fresh = False
+    if isinstance(rows, list):
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            path, count = item.get("path"), item.get("pin_headings_count")
+            if not isinstance(path, str) or type(count) is not int or count < 0:
+                continue
+            action, reason = item.get("action"), item.get("reason")
+            if action != "skipped" or reason != "pins-changed":
+                action = reason = None
+            previous[path] = count, action, reason
+            fresh = True
+    payload["instruction_pin_state"] = [
+        {
+            "path": path,
+            "pin_headings_count": count,
+            **({"action": action, "reason": reason} if action == "skipped" and reason == "pins-changed" else {}),
+        }
+        for path, (count, action, reason) in sorted(previous.items())
+        if count is not None
+    ]
+    if state_error is not None and not fresh:
+        payload["instruction_pin_state_error"] = state_error
+    else:
+        payload.pop("instruction_pin_state_error", None)
 
 
 def config_changes(inventory: Inventory) -> dict[str, Any]:
@@ -335,27 +498,31 @@ def config_changes(inventory: Inventory) -> dict[str, Any]:
     }
 
 
-def config_change_summary(inventory: Inventory) -> str | None:
+def config_change_summary(inventory: Inventory, *, pin_change_pending: bool = False) -> str | None:
     """Counts and key names while any override was rejected, any limit clamped, any file excluded or any config key moved a limit."""
     changes = config_changes(inventory)
+    notes = list(changes["config_notes"])
+    if pin_change_pending and not any(note.startswith("pin_headings-") for note in notes):
+        notes.append(f"pin_headings-{sum(len(item.pin_headings) for item in inventory.files)}")
     if not (
         changes["overrides_rejected"]
         or changes["limits_clamped"]
         or changes["files_excluded"]
-        or changes["config_notes"]
+        or notes
+        or pin_change_pending
     ):
         return None
-    notes = ",".join(code(note) for note in changes["config_notes"]) or "none"
+    joined_notes = ",".join(code(note) for note in notes) or "none"
     return (
         f"overrides-rejected={changes['overrides_rejected']} limits-clamped={changes['limits_clamped']} "
-        f"excluded={changes['files_excluded']} config={notes}"
+        f"excluded={changes['files_excluded']} config={joined_notes}"
     )
 
 
-def config_change_line(inventory: Inventory) -> str | None:
+def config_change_line(inventory: Inventory, *, pin_change_pending: bool = False) -> str | None:
     """The one short brief line for `config_change_summary`, or None when nothing changed."""
-    summary = config_change_summary(inventory)
-    return None if summary is None else f"instruction_budget: config-changed {summary} {_NEXT}"
+    summary = config_change_summary(inventory, pin_change_pending=pin_change_pending)
+    return None if summary is None else f"{_CONFIG_CHANGED_PREFIX}{summary} {_NEXT}"
 
 
 # Reasons that are the normal state for a target with no OpenClaw agent: no line for them.
@@ -425,11 +592,40 @@ def apply(
     if not config.enabled:
         return {"enabled": False}
     inventory = discover(target, config, home=home, environ=environ)
+    from .instruction_moved_cards import scan as scan_moved_cards
+
+    sources = {source for item in inventory.files if (source := _moved_card_source(item, target)) is not None}
+    scan = scan_moved_cards(
+        target,
+        sources,
+        overflow_keys=(item.key for item in inventory.files),
+    )
+    previous_rows, state_error = _last_instruction_rows(target)
+    rows: list[dict[str, Any]] = []
+    for item in inventory.files:
+        row = file_row(item, target=target, moved_counts=scan.moved_counts, pending_cards=scan.overflow_cards)
+        previous = previous_rows.get(item.display)
+        previous_count = previous[0] if previous is not None else None
+        current_count = len(item.pin_headings)
+        row["pin_headings_count"] = current_count
+        if state_error is not None:
+            row["action"] = "skipped"
+            row["reason"] = _PIN_STATE_SKIP_REASON
+        elif previous_count is not None and current_count < previous_count:
+            row["action"] = "skipped"
+            row["reason"] = "pins-changed"
+        rows.append(row)
+    alerts = [
+        *alert_lines(inventory),
+        *moved_card_alert_lines(inventory, target=target, moved_counts=scan.moved_counts),
+    ]
+    if state_error is not None:
+        alerts.append(f"{_PIN_STATE_ALERT} reason={state_error} {_NEXT}")
     return {
         "enabled": True,
-        "files": [file_row(item, target=target) for item in inventory.files],
+        "files": rows,
         "totals": [total_row(total, inventory.loader_reason) for total in inventory.totals],
-        "alerts": alert_lines(inventory),
+        "alerts": alerts,
         "override_notes": [
             {"name": note.name, "reason": note.reason, "action": note.action} for note in inventory.override_notes
         ],
@@ -542,9 +738,26 @@ def _budget_payload(target: Path) -> dict[str, Any]:
         except ValueError as exc:
             return {"alerts": [invalid_config_line(exc, target=target)]}
         inventory = discover(target, config)
+        previous, state_error = _last_instruction_rows(target)
+        alerts = alert_lines(inventory)
+        if _pin_change_pending(inventory, previous):
+            changed = config_change_line(inventory, pin_change_pending=True)
+            if changed is not None:
+                indexes = [index for index, line in enumerate(alerts) if line.startswith(_CONFIG_CHANGED_PREFIX)]
+                if indexes:
+                    alerts[indexes[0]] = changed
+                else:
+                    alerts.append(changed)
+        if state_error is not None:
+            alerts.append(f"{_PIN_STATE_ALERT} reason={state_error} {_NEXT}")
         if not config.enabled:
-            change = config_change_line(inventory)
-            return {"alerts": [change] if change else []}
-        return {"alerts": alert_lines(inventory)}
+            return {
+                "alerts": [
+                    line
+                    for line in alerts
+                    if line.startswith(_CONFIG_CHANGED_PREFIX) or line.startswith(_PIN_STATE_ALERT)
+                ]
+            }
+        return {"alerts": alerts}
     except _STAGE_ERRORS as exc:
         return {"alerts": [inventory_failed_line(exc)], "error": type(exc).__name__}

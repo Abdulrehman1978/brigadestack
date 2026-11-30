@@ -29,7 +29,7 @@ def _enabled_worklore(monkeypatch):
 def _hub(tmp_path, **kwargs):
     db = tmp_path / "fleet.db"
     server = fleet_hub.make_server(LOOPBACK, 0, db, TOKEN, **kwargs)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield (LOOPBACK, server.server_address[1]), db

@@ -22,7 +22,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .memory_claim_blocks import hub_spans, hub_suffix_id
+from .memory_claim_blocks import strip_hub_anchors
 
 K1 = 1.2
 B = 0.75
@@ -117,14 +117,7 @@ def ranking_text(text: str) -> str:
     whole card opaque to the anchor span parser.
     """
     text = _without_keys(text, ("evidence", "claim_anchor_ids"))
-    data = text.encode("utf-8")
-    for start, end in sorted(hub_spans(text), reverse=True):
-        block = data[start:end].decode("utf-8")
-        if hub_suffix_id(block) is not None:
-            trimmed_end = start + len(block.rstrip(" \t").encode("utf-8"))
-            # The suffix is exactly " ^c-xxxxxx", ten ASCII bytes.
-            data = data[: trimmed_end - 10] + data[trimmed_end:]
-    return data.decode("utf-8")
+    return strip_hub_anchors(text)
 
 
 def card_text(fields: dict[str, Any]) -> str:

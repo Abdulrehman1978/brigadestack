@@ -585,7 +585,7 @@ def test_the_weekly_runbook_runs_the_read_only_drift_check_after_the_ratchet(tmp
 
     steps = {step["id"]: step["run"] for step in _weekly(tmp_path)["steps"]}
 
-    assert list(steps) == ["rank", "reconcile", "skill-drift"]
+    assert list(steps) == ["rank", "reconcile", "skill-drift", "instruction-staleness"]
     assert steps["skill-drift"] == "brigade skills fleet drift --target . --report"
     assert "--refresh" not in json.dumps(_weekly(tmp_path))
 
@@ -596,7 +596,7 @@ def test_care_install_adds_the_drift_step_to_an_existing_pristine_weekly_runbook
     current = json.loads(path.read_text())
     previous = {k: v for k, v in current.items() if k != "pins"}
     previous["description"] = "Weekly outcome rank and reconcile (dry-run by default)."
-    previous["steps"] = [step for step in previous["steps"] if step["id"] != "skill-drift"]
+    previous["steps"] = [step for step in previous["steps"] if step["id"] in {"rank", "reconcile"}]
     current_payload = {k: v for k, v in current.items() if k != "pins"}
     key = shipped_history.runbook_key(f"{memory_cmd.MEMORY_CARE_RUNBOOKS_REL}/weekly-outcome-ratchet.json")
     rows = [
@@ -611,7 +611,12 @@ def test_care_install_adds_the_drift_step_to_an_existing_pristine_weekly_runbook
 
     assert care_cmd._ensure_memory_care_runbooks(tmp_path) == 0
 
-    assert [step["id"] for step in _weekly(tmp_path)["steps"]] == ["rank", "reconcile", "skill-drift"]
+    assert [step["id"] for step in _weekly(tmp_path)["steps"]] == [
+        "rank",
+        "reconcile",
+        "skill-drift",
+        "instruction-staleness",
+    ]
     assert not list(path.parent.glob("*.bak-*"))
 
 

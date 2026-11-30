@@ -101,7 +101,7 @@ removed when the next `run` or `resume` starts.
 
 ## Quota and capacity stop (capacity-exhausted)
 A structured provider quota, rate, or capacity response is the worker-failure class
-`capacity-exhausted` from the [seat health and worker failure taxonomy](proposals/2026-07-26-seat-health-probe-and-worker-failure-taxonomy.md).
+`capacity-exhausted` from the seat health and worker failure taxonomy (historical `proposals/2026-07-26-seat-health-probe-and-worker-failure-taxonomy.md` in git history).
 The trial runner recognizes it only from structured data in worker-results.json: a
 `brigade.worker_failure.v1` payload of that class, or the legacy adapter kind `rate-limit-error`
 when its `failure_phase` is not `output-validation`. Final-output validation assigns

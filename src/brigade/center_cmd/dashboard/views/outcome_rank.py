@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from brigade import ci_attestation, outcome_ledger, outcome_ratchet_report
+from brigade import ci_attestation, instruction_staleness, outcome_ledger, outcome_ratchet_report
 from brigade.center_cmd.dashboard import data
 from brigade.center_cmd.dashboard import render as html
 from brigade.outcome_ledger_git import GitError, Repo
@@ -205,9 +205,10 @@ def _ratchet_panel(raw: object) -> str:
     ratchet = raw if isinstance(raw, dict) else {}
     if ratchet.get("error"):
         return html.error_panel("Outcome ratchet report", str(ratchet["error"]))
+    checks = _drift_html(ratchet.get("skill_drift")) + _instruction_staleness_html(ratchet.get("instruction_staleness"))
     if not outcome_ratchet_report.has_ratchet(ratchet):
         # No reconcile summary yet, but the scheduled drift check may have stored its result.
-        return html.panel(title, f"<p>{html.esc(_RATCHET_EMPTY_MESSAGE)}</p>" + _drift_html(ratchet.get("skill_drift")))
+        return html.panel(title, f"<p>{html.esc(_RATCHET_EMPTY_MESSAGE)}</p>" + checks)
 
     summary_raw = ratchet.get("summary")
     summary = summary_raw if isinstance(summary_raw, dict) else {}
@@ -231,7 +232,6 @@ def _ratchet_panel(raw: object) -> str:
     if ratchet.get("truncated"):
         strip += f"; {ratchet.get('regressions_omitted', 0)} regression row(s) omitted by the size cap"
 
-    drift_html = _drift_html(ratchet.get("skill_drift"))
     regressions = ratchet.get("regressions")
     if not isinstance(regressions, list):
         regressions = []
@@ -239,8 +239,7 @@ def _ratchet_panel(raw: object) -> str:
     if not rows:
         return html.panel(
             title,
-            f"<p>{html.esc(strip)}</p><p>{html.esc('No regression holds or rollbacks in the last run.')}</p>"
-            + drift_html,
+            f"<p>{html.esc(strip)}</p><p>{html.esc('No regression holds or rollbacks in the last run.')}</p>" + checks,
         )
 
     headers = [
@@ -269,7 +268,28 @@ def _ratchet_panel(raw: object) -> str:
             ]
         )
     escaped_headers = [html.esc(header) for header in headers]
-    return html.panel(title, f"<p>{html.esc(strip)}</p>" + html.table(escaped_headers, body) + drift_html)
+    return html.panel(title, f"<p>{html.esc(strip)}</p>" + html.table(escaped_headers, body) + checks)
+
+
+def _instruction_staleness_html(raw: object) -> str:
+    result = instruction_staleness.report_payload(raw)
+    if result is None:
+        return "<p>Instruction staleness: no scheduled scan recorded yet.</p>"
+    stamp = result["generated_at"]
+    summary = f"Instruction staleness: {instruction_staleness.summary(result)} ({_age_label(stamp)})"
+    strip = f"<p>{html.esc(summary)}</p>"
+    rows = result["findings"]
+    omitted = result["total"] - len(rows)
+    if omitted:
+        strip += f"<p>{omitted} finding(s) omitted from this report.</p>"
+    if not rows:
+        return strip
+    headers = ["Path", "Finding", "Detail", "Cleanup proposal"]
+    body = []
+    for row in rows:
+        proposal = " ".join(str(row[key]) for key in ("proposal_status", "proposal_id") if row.get(key))
+        body.append([html.esc(value) for value in (row["path"], row["kind"], row["detail"], proposal)])
+    return strip + html.table(headers, body)
 
 
 def _drift_html(raw: object) -> str:

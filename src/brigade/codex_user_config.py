@@ -1,13 +1,13 @@
-"""Bounded, read-only discovery of the Codex user-base instruction cap.
+"""Bounded, read-only discovery of Codex user-base instruction settings.
 
 This is deliberately not effective-config resolution. Only allowlisted values
-and logical source labels leave this module, never paths or parser diagnostics.
+and logical source labels are intended for display.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import importlib.util
 import os
 from pathlib import Path
@@ -25,6 +25,9 @@ class UserBaseCap:
     source: str
     config_label: str
     reason: str | None = None
+    home: Path | None = field(default=None, repr=False)
+    fallback_filenames: list[str] | None = field(default=None, repr=False)
+    root_markers: list[str] | None = field(default=None, repr=False)
 
 
 def _fingerprint(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
@@ -50,8 +53,10 @@ def _stdlib_tomllib() -> ModuleType | None:
         return None
 
 
-def read_user_base_cap(*, home: Path | None = None, environ: Mapping[str, str] | None = None) -> UserBaseCap:
-    """Read a single top-level setting using the doctor's launch environment.
+def read_user_base_cap(
+    *, home: Path | None = None, environ: Mapping[str, str] | None = None, include_filenames: bool = False
+) -> UserBaseCap:
+    """Read top-level instruction settings using the doctor's launch environment.
 
     With no arguments this reads the process environment and the real home. A
     caller that needs isolation passes its own `home` and `environ`.
@@ -62,7 +67,6 @@ def read_user_base_cap(*, home: Path | None = None, environ: Mapping[str, str] |
     def unknown(reason: str) -> UserBaseCap:
         return UserBaseCap(None, "unevaluated", label, reason)
 
-    default = UserBaseCap(_DEFAULT_PROJECT_DOC_MAX_BYTES, "default-assumption", label)
     try:
         if custom:
             # resolve() uses process cwd, follows symlinks, and requires existence.
@@ -72,6 +76,7 @@ def read_user_base_cap(*, home: Path | None = None, environ: Mapping[str, str] |
                 return unknown("config_home_not_directory")
         else:
             home = (Path.home() if home is None else home) / ".codex"
+        default = UserBaseCap(_DEFAULT_PROJECT_DOC_MAX_BYTES, "default-assumption", label, home=home)
         path = home / "config.toml"
         try:
             discovered = path.stat()
@@ -130,9 +135,15 @@ def read_user_base_cap(*, home: Path | None = None, environ: Mapping[str, str] |
         config = tomllib.loads(data.decode("utf-8"))
     except (ValueError, UnicodeError, RecursionError):
         return unknown("config_invalid_toml")
-    if "project_doc_max_bytes" not in config:
-        return default
-    value = config["project_doc_max_bytes"]
+    value = config.get("project_doc_max_bytes", _DEFAULT_PROJECT_DOC_MAX_BYTES)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return unknown("config_invalid_project_doc_max_bytes")
-    return UserBaseCap(value, "user-base-config", label)
+    fallbacks = config.get("project_doc_fallback_filenames") if include_filenames else None
+    markers = config.get("project_root_markers") if include_filenames else None
+    if any(
+        values is not None and (not isinstance(values, list) or any(not isinstance(name, str) for name in values))
+        for values in (fallbacks, markers)
+    ):
+        return unknown("config_invalid_instruction_filenames")
+    source = "user-base-config" if "project_doc_max_bytes" in config else "default-assumption"
+    return UserBaseCap(value, source, label, home=home, fallback_filenames=fallbacks, root_markers=markers)

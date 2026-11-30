@@ -38,7 +38,7 @@ def route(handler: Any, db_path: Path, *, method: str) -> None:
             caller = handler._caller(conn)
             if caller is None:
                 return
-            is_admin, _ = caller
+            is_admin, node_id = caller
             if method == "GET":
                 conn.execute("PRAGMA query_only=ON")
                 handler._send_json(
@@ -65,7 +65,7 @@ def route(handler: Any, db_path: Path, *, method: str) -> None:
                 return
             value = handler._read_json_body(4 * 1024 * 1024)
             if value is not None:
-                handler._send_json(200, board.store(conn, value))
+                handler._send_json(200, board.store(conn, value, node_id=node_id))
         finally:
             conn.close()
     except (ValueError, TypeError, KeyError):

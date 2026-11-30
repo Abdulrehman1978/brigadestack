@@ -44,7 +44,7 @@ class HubContext:
     deck: DeckConfig
     storage_policy: StoragePolicy
     policy_inventory: Callable[[], Inventory] | None
-    open_db: Callable[[Path], sqlite3.Connection]
+    open_db: Callable[..., sqlite3.Connection]
 
 
 class RouteTable:

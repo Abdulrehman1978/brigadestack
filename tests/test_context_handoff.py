@@ -14,6 +14,7 @@ import sys
 
 import pytest
 
+from tests._fifo import make_fifo
 from brigade import context_preview as cp
 from brigade.cli import main
 from tests._home import set_home
@@ -188,7 +189,7 @@ def test_explicit_settings_and_duplicates(repo):
 
 def test_selection_trace_includes_empty_directories_and_nonregulars(repo):
     (repo / "AGENTS.md").unlink()
-    os.mkfifo(repo / "AGENTS.override.md")
+    make_fifo(repo / "AGENTS.override.md")
     (repo / "AGENTS.md").mkdir()
     cwd = repo / "sub"
     cwd.mkdir()
@@ -682,6 +683,18 @@ def test_portable_export_fixture_materializes_local_identity_expectations(tmp_pa
     assert actual == expected
 
 
+def test_v1_handoff_preserves_empty_contribution_for_truncated_whitespace(repo):
+    (repo / "AGENTS.md").write_bytes(b"   instructions")
+
+    handoff = export(repo, project_doc_max_bytes=3)
+
+    assert handoff["schema_version"] == 1
+    (source,) = handoff["sources"]
+    assert source["contribution"] == "empty"
+    assert "truncated_prefix_bytes" not in source
+    assert source["consumed_raw_bytes"] == source["rendered_utf8_bytes"] == 0
+
+
 def test_digest_binds_nested_values_and_excludes_only_top_level_digest():
     api = producer()
     value = {"digest": "ignored", "nested": {"digest": "bound"}, "order": [2, 1]}
@@ -715,7 +728,7 @@ def test_absent_marker_becomes_nonregular_boundary(repo):
     cwd = repo / "sub"
     cwd.mkdir()
     original = export(repo, cwd)
-    os.mkfifo(cwd / ".git")
+    make_fifo(cwd / ".git")
     changed = export(repo, cwd)
     assert original["root_marker_observations"][0]["state"] == "absent"
     assert changed["root_marker_observations"][0]["state"] == "fifo"

@@ -235,6 +235,22 @@
  },
  {
   "blocks": [
+   "Caf\u00e9. ^c-123456",
+   "After."
+  ],
+  "name": "human-owned-crlf",
+  "text": "Caf\u00e9. ^c-123456\r\n<!-- brigade:human-owned -->  \r\n- Human notes\r\n  - Nested item. ^c-abcdef\r\n<!-- /brigade:human-owned -->\t\r\nAfter.\r\n"
+ },
+ {
+  "blocks": [
+   "Before.",
+   "After."
+  ],
+  "name": "code-inside-human-owned",
+  "text": "Before.\n\n<!-- brigade:human-owned -->\n```\nOwned.\n```\n<!-- /brigade:human-owned -->\nAfter.\n"
+ },
+ {
+  "blocks": [
    "\u001cClaim."
   ],
   "name": "non-white-control",

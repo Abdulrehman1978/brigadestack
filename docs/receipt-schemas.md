@@ -1,7 +1,7 @@
 # Brigade receipt schema reference
 
 Machine-readable contracts for the three sanctioned receipt families audited in
-[#506](receipt-schema-audit.md). These are documentation contracts, not runtime
+#506 (historical `receipt-schema-audit.md` in git history). These are documentation contracts, not runtime
 JSON Schema files. Version constants and document writers live in
 [`receipt_schema.py`](../src/brigade/receipt_schema.py), with worker and synthesis
 field serialization in [`run_receipts.py`](../src/brigade/run_receipts.py). Verify
@@ -253,6 +253,9 @@ marker present reports `indeterminate` (`reservation-held`) and never calls.
 The batch result JSON carries the same status as an additive `synthesis`
 member (`{status, seat, ref, digest, reason}` or null). The per-task
 `synthesis.json` summary retains its existing `brigade.synthesis.v1` shape.
+Each task also retains its declared `workspace` value and carries
+`checkout_created`, which is true only after a worktree checkout was created
+and bound. It is false for shared tasks and tasks refused before checkout.
 Synthesis is described in [explicit task batches](run-batch.md#synthesis).
 
 ---
