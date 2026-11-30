@@ -1967,3 +1967,248 @@ def test_ready_route_reports_graph_bound(tmp_path, monkeypatch):
 
     status, refusal = http.handle(conn, _req("GET", "/work/queue/ready?limit=1", admin=True))
     assert (status, refusal["code"]) == (409, "ready-graph-too-large")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="full gate uses a POSIX slot")
+def test_owned_full_gate_wait_survives_prepared_handoff(tmp_path, monkeypatch, capsys):
+    import fcntl
+    import shutil
+
+    from brigade import cli, worklore_client
+    from brigade.work_cmd import owned_verification, verification, verify_runtime
+
+    monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
+    repo = tmp_path / "candidate"
+    repo.mkdir()
+    (repo / "scripts").mkdir()
+    for name in ("verify", "verify_lock.py", "verify_parallel.py"):
+        shutil.copy2(Path(__file__).resolve().parents[1] / "scripts" / name, repo / "scripts")
+    (repo / ".gitignore").write_text(".brigade/\n__pycache__/\n")
+    for command in (
+        ("init", "-q"),
+        ("remote", "add", "origin", "https://github.com/example/project.git"),
+        ("add", "."),
+        ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Candidate"),
+    ):
+        subprocess.run(["git", *command], cwd=repo, check=True)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    slot = tmp_path / "slot"
+    slot.touch(mode=0o600)
+    monkeypatch.setenv("BRIGADE_VERIFY_LOCK_PATH", str(slot))
+    monkeypatch.setenv("BRIGADE_VERIFY_LOCK_PYTHON", sys.executable)
+    monkeypatch.setenv("BRIGADE_VERIFY_SLOTS", "1")
+    monkeypatch.setenv("BRIGADE_VERIFY_WAIT", "0")
+    monkeypatch.delenv("BRIGADE_VERIFY_LOCK_HELD", raising=False)
+    monkeypatch.setattr(verification, "_report_fleet_completion", lambda *args: None)
+
+    with _hub(tmp_path) as hub:
+        with closing(fleet_hub.open_db(hub[2])) as conn:
+            item = store.create_item(
+                conn, {"title": "Fixture", "kind": "repo"}, actor_id="admin", actor_type="operator"
+            )
+            tokens = {node: fleet_hub.add_node(conn, node, node)[1] for node in ("node-a", "node-b")}
+        nonces = {node: worklore_client.new_ownership_nonce() for node in tokens}
+        holder_file = tmp_path / "holder"
+        holder_file.touch(mode=0o600)
+        holder_file.write_text(nonces["node-a"])
+        work_id = item["work_id"]
+        path = f"/work/items/{work_id}/ownership"
+        current_node = "node-a"
+        monkeypatch.setattr(
+            worklore_client,
+            "load_fleet_settings",
+            lambda: {"hub_url": f"http://{hub[0]}:{hub[1]}", "node_token": tokens[current_node]},
+        )
+
+        def action(revision, name, node=None, **fields):
+            headers = {"If-Match": str(revision), "Idempotency-Key": f"fixture-{revision}-{name}"}
+            if node:
+                headers["X-Worklore-Holder"] = nonces[node]
+            status, result = _request(
+                hub,
+                "POST",
+                path,
+                body={"action": name, **fields},
+                token=tokens[node] if node else ADMIN_TOKEN,
+                extra_headers=headers,
+            )
+            assert status == 200, result
+            return result["ownership"]
+
+        action(
+            0,
+            "offer",
+            target_node="node-a",
+            exclusions=[],
+            authorization_ref="fixture-grant",
+            attempt_budget={"cap": 2, "source_ref": "fixture-budget"},
+        )
+        action(1, "accept", "node-a", generation=0)
+        existing = {"kind": "github-pr", "ref": "pr-1", "source_revision": commit}
+        foreign = {"kind": "receipt", "ref": "verify-focused.v1.fixture", "source_revision": commit}
+        old_source = {
+            "kind": "receipt",
+            "ref": "verify-full.v1.2.20990101000000000000.busy.20990101-000000-work-verify-fedcba",
+            "source_revision": "1" * 40,
+        }
+        unrelated = [existing, foreign, old_source]
+        scope = {"repo_identity": "example/project", "source_revision": commit, "write_scope": ["scripts"]}
+        ready = {"kind": "verify", "resume_condition": ""}
+        deferred = []
+        publish = owned_verification.OwnedVerification.publish
+
+        def capture_receipt(bound, receipt, rc):
+            deferred.append(lambda: publish(bound, receipt, rc))
+
+        def snapshot():
+            return worklore_client.get_ownership(work_id)["ownership"]
+
+        action(
+            2,
+            "checkpoint",
+            "node-a",
+            generation=1,
+            evidence_refs=unrelated,
+            next_action=ready,
+            **scope,
+        )
+        verify = [
+            "fleet",
+            "work",
+            "ownership",
+            "verify",
+            work_id,
+            "--holder-file",
+            str(holder_file),
+            "--target",
+            str(repo),
+            "--json",
+        ]
+
+        def local_result(code, *, delay=False, missing_marker=False):
+            with monkeypatch.context() as patch:
+                if code != 75 or missing_marker:
+                    command_rc = 75 if missing_marker else code
+                    status = "completed" if command_rc == 0 else "failed"
+                    patch.setattr(
+                        verify_runtime,
+                        "_run_verify_child_process",
+                        lambda *args, **kwargs: (status, command_rc, "", ""),
+                    )
+                if delay:
+                    patch.setattr(owned_verification.OwnedVerification, "publish", capture_receipt)
+                assert cli.main(verify) == code
+                output = capsys.readouterr()
+            return json.loads(output.out), output.err
+
+        with slot.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert cli.main(verify) == 75
+            output = capsys.readouterr()
+            receipt = json.loads(output.out)
+            assert receipt["status"] == "busy"
+            assert "brigade-verify: busy" in Path(receipt["commands"][0]["stderr_log_path"]).read_text()
+            assert nonces["node-a"] not in output.out + output.err
+
+            local_result(75, delay=True)
+            action(4, "handoff", "node-a", generation=1, target_node="node-b")
+            action(5, "accept", "node-b", generation=1)
+            current_node = "node-b"
+            assert cli.main(["fleet", "work", "handoff", "show", work_id, "--json"]) == 0
+            handoff = json.loads(capsys.readouterr().out)
+            assert handoff["ownership"]["generation"] == 2
+            checkpoint = handoff["checkpoint"]
+            assert checkpoint["next_action"]["kind"] == "blocked"
+            assert checkpoint["evidence_verification"] == "reported-unverified"
+            assert checkpoint["write_scope"] == ["scripts"]
+            assert existing in checkpoint["evidence_refs"]
+            assert any(receipt["run_id"] in record["ref"] for record in checkpoint["evidence_refs"])
+
+            # A nonce from the old holder cannot submit a new busy observation.
+            current_node = "node-a"
+            assert cli.main(verify) == 75
+            assert "checkpoint not published" in capsys.readouterr().err
+            deferred.pop()()
+            assert "checkpoint not published" in capsys.readouterr().err
+            assert snapshot()["revision"] == 6
+
+            current_node = "node-b"
+            # A valid node paired with the old nonce is refused too.
+            assert "checkpoint not published" in local_result(75)[1]
+            assert snapshot()["revision"] == 6
+            holder_file.write_text(nonces["node-b"])
+
+            missing_marker, stderr = local_result(1, missing_marker=True)
+            assert missing_marker["status"] == "failed"
+            assert missing_marker["commands"][0]["exit_code"] == 75
+            assert "checkpoint not published" in stderr
+            assert snapshot()["revision"] == 6
+
+            local_result(0)
+            assert snapshot()["next_action"] == ready
+            assert snapshot()["revision"] == 7
+
+            # Success records an ordering watermark even when it sees no wait.
+            local_result(75, delay=True)
+            local_result(0)
+            clear = snapshot()
+            assert clear["revision"] == 8
+            deferred.pop()()
+            assert snapshot() == clear
+
+            local_result(0, delay=True)
+            busy, stderr = local_result(75, delay=True)
+            assert not stderr
+            repeated = deferred.pop()
+            repeated()
+            newer_wait = snapshot()
+            assert newer_wait["revision"] == 9
+            assert newer_wait["next_action"]["kind"] == "blocked"
+            assert any(busy["run_id"] in entry["ref"] for entry in newer_wait["evidence_refs"])
+            assert newer_wait["evidence_refs"][:-1] == unrelated
+            repeated()
+            assert snapshot() == newer_wait
+            deferred.pop()()
+            assert snapshot() == newer_wait
+
+            # Even a newer observation cannot overwrite a manual blocker installed
+            # after its final read. The existing Hub CAS rejects the stale write.
+            local_result(0, delay=True)
+            post = worklore_client.ownership_action
+            blocker = {"kind": "blocked", "resume_condition": "Wait for independent approval."}
+
+            def race(*args, **kwargs):
+                action(
+                    9,
+                    "checkpoint",
+                    "node-b",
+                    generation=2,
+                    next_action=blocker,
+                    evidence_refs=newer_wait["evidence_refs"],
+                    **scope,
+                )
+                return post(*args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(worklore_client, "ownership_action", race)
+                replay = deferred.pop()
+                replay()
+            assert "checkpoint not published" in capsys.readouterr().err
+            blocked = snapshot()
+            assert blocked["revision"] == 10
+            assert blocked["next_action"] == blocker
+            replay()
+            assert snapshot() == blocked
+
+            changed = action(
+                10,
+                "checkpoint",
+                "node-b",
+                generation=2,
+                next_action=ready,
+                evidence_refs=unrelated,
+                **(scope | {"source_revision": old_source["source_revision"]}),
+            )
+            replay()
+            assert "checkpoint not published" in capsys.readouterr().err
+            assert snapshot()["revision"] == changed["revision"]

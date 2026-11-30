@@ -1,0 +1,1 @@
+- Add an opt-in holder-bound full verification command that carries local slot contention and its receipt reference into a Worklore prepared handoff.

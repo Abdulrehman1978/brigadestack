@@ -1930,6 +1930,7 @@ def verify_run(
     capture: str | None = None,
     capture_kind: str = "skill",
     reuse: bool = True,
+    on_receipt: Callable[[dict[str, Any], int], None] | None = None,
 ) -> int:
     target = target.expanduser().resolve()
     if not target.is_dir():
@@ -2126,7 +2127,10 @@ def verify_run(
                     with verify_runtime._verify_console_output():
                         _print_scoreability_notice(scoreability)
     # A signal latched during disposition restoration still determines rc.
-    return verify_runtime._VERIFY_CANCELED_RC if cancellation.received is not None else rc
+    result = verify_runtime._VERIFY_CANCELED_RC if cancellation.received is not None else rc
+    if on_receipt is not None:
+        on_receipt(receipt, result)
+    return result
 
 
 def verify_runs(*, target: Path, json_output: bool = False, limit: int = 20) -> int:
