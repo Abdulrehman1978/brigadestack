@@ -872,6 +872,32 @@ def test_fresh_anchors_wait_for_apply_without_being_submitted(setup, capsys):
     assert writes(hub) == []
 
 
+def test_reflect_apply_anchors_only_unowned_claims_on_marked_card(setup, capsys, monkeypatch):
+    from brigade import memory_reflect_policy as policy
+
+    target, hub, _ = setup
+    _auto_authored_cards(hub)
+    marked = (
+        "Outside claim.\n"
+        "<!-- brigade:human-owned -->  \n"
+        "- Human notes\n  - Nested item. ^c-012345\n"
+        "<!-- /brigade:human-owned -->\t\n"
+    )
+    hub._commit("card.put", "fleet", "auto-0", marked, "live", hubc.event_id())
+    revision = hub.cards[("fleet", "auto-0")]["revision"]
+    policy.ensure(target)
+    monkeypatch.setattr(hub, "do_auto_apply", lambda body: (200, {"state": "applied"}), raising=False)
+
+    code, report = run(target, capsys, "run", "--apply")
+
+    assert code == 0
+    assert [call["action"] for call in writes(hub)] == ["propose", "auto_apply"]
+    assert writes(hub)[0]["ops"] == [
+        {"type": "anchor_blocks", "scope": "fleet", "card_id": "auto-0", "base_revision": revision}
+    ]
+    assert report["proposals"][0]["automatic"]["state"] == "applied"
+
+
 def test_fresh_anchor_disabled_class_is_reproposed_after_enable(setup, capsys):
     from brigade import memory_reflect_policy as policy
 

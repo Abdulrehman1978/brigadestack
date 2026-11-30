@@ -290,6 +290,59 @@ def _hub_lines(text: str) -> list[str]:
     return lines
 
 
+_HUB_OWNED_OPEN = "<!-- brigade:human-owned -->"
+_HUB_OWNED_CLOSE = "<!-- /brigade:human-owned -->"
+_HUB_OWNED_ANCHOR = re.compile(r"\^(c-[0-9a-f]{6})")
+
+
+def _hub_fence_run(trimmed: str) -> tuple[str, int]:
+    marker = trimmed[:1]
+    if marker not in ("`", "~"):
+        return "", 0
+    return marker, len(trimmed) - len(trimmed.lstrip(marker))
+
+
+def _hub_owned_lines(lines: list[str]) -> tuple[set[int], set[str]] | None:
+    """Mirror the hub's standalone fences and its refusal of other HTML."""
+    first_body = 0
+    if lines[0].removesuffix("\n").removesuffix("\r").rstrip(" \t") == "---" and lines[0].endswith("\n"):
+        for index, line in enumerate(lines[1:], start=1):
+            if line.removesuffix("\n").removesuffix("\r").rstrip(" \t") == "---":
+                first_body = index + 1
+                break
+        else:
+            return None
+    owned_lines: set[int] = set()
+    owned_ids: set[str] = set()
+    opened = False
+    fence: tuple[str, int] | None = None
+    for index, line in enumerate(lines):
+        raw = line.removesuffix("\r\n") if line.endswith("\r\n") else line.removesuffix("\n")
+        if "<" in line:
+            if index < first_body or fence is not None:
+                return None
+            marker = raw.rstrip(" \t")
+            if (marker == _HUB_OWNED_OPEN and not opened) or (marker == _HUB_OWNED_CLOSE and opened):
+                opened = not opened
+                owned_lines.add(index)
+                continue
+            return None
+        if index < first_body:
+            continue
+        if opened:
+            owned_lines.add(index)
+            owned_ids.update(_HUB_OWNED_ANCHOR.findall(line))
+        trimmed = raw.lstrip(_RUST_WHITESPACE)
+        marker, width = _hub_fence_run(trimmed)
+        if fence is not None:
+            char, minimum = fence
+            if marker == char and width >= minimum and not trimmed[width:].strip(_RUST_WHITESPACE):
+                fence = None
+        elif width >= 3:
+            fence = (marker, width)
+    return None if opened else (owned_lines, owned_ids)
+
+
 def hub_spans(text: str) -> set[tuple[int, int]]:
     """Port of the hub's `proposal_blocks::spans()` as byte ranges.
 
@@ -297,8 +350,15 @@ def hub_spans(text: str) -> set[tuple[int, int]]:
     (start, end) pairs exclude the final newline. Convert a client str offset i
     with len(text[:i].encode("utf-8")) before comparing against these ranges.
     """
-    if "<" in text:
-        return set()
+    return _hub_layout(text)[0]
+
+
+def _hub_layout(text: str) -> tuple[set[tuple[int, int]], set[str]]:
+    lines = _hub_lines(text)
+    ownership = _hub_owned_lines(lines) if "<" in text else (set(), set())
+    if ownership is None:
+        return set(), set()
+    owned_lines, owned_ids = ownership
     result: set[tuple[int, int]] = set()
     offset = 0
     front = text.startswith("---\n") or text.startswith("---\r\n")
@@ -306,7 +366,7 @@ def hub_spans(text: str) -> set[tuple[int, int]]:
     start: int | None = None
     end = 0
     opaque = False
-    for line in _hub_lines(text):
+    for index, line in enumerate(lines):
         raw = line[:-1] if line.endswith("\n") else line
         if raw.endswith("\r"):
             raw = raw[:-1]
@@ -317,21 +377,24 @@ def hub_spans(text: str) -> set[tuple[int, int]]:
                 front = False
             offset += size
             continue
-        marker = trimmed[0] if trimmed[:1] in ("`", "~") else None
-        width = len(trimmed) - len(trimmed.lstrip(marker)) if marker else 0
+        marker, width = _hub_fence_run(trimmed)
+        person_owned = index in owned_lines
         if fence is not None:
             fence_char, fence_width = fence
             if marker == fence_char and width >= fence_width and not trimmed[width:].strip(_RUST_WHITESPACE):
                 fence = None
             offset += size
             continue
-        if not raw or raw.startswith(("- ", "+ ", "* ")) or width >= 3:
+        if not raw or person_owned or raw.startswith(("- ", "+ ", "* ")) or width >= 3:
             if start is not None:
                 if not opaque:
                     result.add((start, end))
                 start = None
             opaque = False
-        if width >= 3 and marker is not None:
+        if person_owned:
+            offset += size
+            continue
+        if width >= 3:
             fence = (marker, width)
         elif raw:
             if start is None:
@@ -347,7 +410,7 @@ def hub_spans(text: str) -> set[tuple[int, int]]:
         offset += size
     if start is not None and not opaque:
         result.add((start, end))
-    return result
+    return result, owned_ids
 
 
 def hub_suffix_id(block: str) -> str | None:
@@ -368,7 +431,8 @@ def hub_pins(card_text: str) -> dict[str, str]:
     """
     data = card_text.encode("utf-8")
     pins: dict[str, str] = {}
-    for start, end in hub_spans(card_text):
+    spans, owned_ids = _hub_layout(card_text)
+    for start, end in spans:
         block = data[start:end].decode("utf-8")
         ident = hub_suffix_id(block)
         if ident is None:
@@ -376,7 +440,7 @@ def hub_pins(card_text: str) -> dict[str, str]:
         if ident in pins:
             return {}
         pins[ident] = block
-    return pins
+    return {ident: block for ident, block in pins.items() if ident not in owned_ids}
 
 
 def hub_addressable(card_text: str, block: Block, pins: dict[str, str] | None = None) -> bool:
