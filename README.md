@@ -59,7 +59,7 @@ flowchart TD
   accDescr: Claude Code drafts a handoff. The memory owner reviews and files the Markdown card. Codex searches memory and reads the filed card. Use the same checkout, or commit and share the card with another checkout.
 ```
 
-See the [detailed payments retry handoff](docs/assets/readme-handoff-flow.svg).
+See the [detailed payments retry handoff](https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-handoff-flow.svg).
 
 Start in a scratch Git repository and set up the agent tools you use. Add `--dry-run` to preview the setup. This walkthrough skips installing the care schedule.
 
