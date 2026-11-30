@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from .removed_commands import REMOVED_IN
 
 DEFAULT_PORT = 3774
 DEFAULT_DB_REL_PATH = Path(".brigade") / "fleet-hub.db"
+_WORK_LIST_MAX_PAGES = 20
 
 
 def _safe_table_cell(value: object) -> str:
@@ -1670,6 +1672,9 @@ def _print_work_payload(payload: object, *, json_output: bool) -> int:
                         print(_safe_table_cell(f"{entry['work_id']} {entry.get('title', '')}"))
                 if payload.get("truncated") is True:
                     print("Ready results truncated.")
+            elif payload.get("truncated") is True and "pages_read" in payload:
+                print(f"Worklore listing truncated after {payload['pages_read']} pages.")
+                print(f"Continue with --cursor={payload['next_cursor']} and the same filters.")
             return 0
         link = payload.get("link")
         if isinstance(link, dict) and link.get("link_id"):
@@ -1722,14 +1727,47 @@ def _dispatch_work_show(args: argparse.Namespace) -> int:
 def _dispatch_work_list(args: argparse.Namespace) -> int:
     from .. import worklore_client
 
+    limit = getattr(args, "limit", None)
+    cursor = getattr(args, "cursor", None)
+    if getattr(args, "all_pages", False):
+        page_size = worklore_client.LIST_PAGE_SIZE if limit is None else limit
+        return _run_work(args, lambda: _list_work_pages(args.source, limit=page_size, cursor=cursor))
+
     return _run_work(
         args,
-        lambda: worklore_client.list_items(
-            source=args.source,
-            limit=getattr(args, "limit", None),
-            cursor=getattr(args, "cursor", None),
-        ),
+        lambda: worklore_client.list_items(source=args.source, limit=limit, cursor=cursor),
     )
+
+
+def _list_work_pages(source: str | None, *, limit: int, cursor: str | None) -> dict[str, Any]:
+    from .. import worklore_client
+
+    if not 1 <= limit <= 100:
+        raise worklore_client.WorkloreClientError("limit must be an integer from 1 to 100", code="field-bound")
+    items: list[Any] = []
+    seen_cursors = {cursor} if cursor else set()
+    for pages_read in range(1, _WORK_LIST_MAX_PAGES + 1):
+        payload = worklore_client.list_items(source=source, limit=limit, cursor=cursor)
+        page = payload.get("items")
+        if not isinstance(page, list):
+            raise worklore_client.WorkloreListingError("fleet hub work failed: items must be an array")
+        if len(page) > limit:
+            raise worklore_client.WorkloreListingError(
+                f"fleet hub work failed: page exceeded the requested limit of {limit}"
+            )
+        items.extend(page)
+        # Keep the token opaque, but check the Hub's URL-safe cursor format and length.
+        cursor = payload.get("next_cursor")
+        if "next_cursor" not in payload or (
+            cursor is not None and (not isinstance(cursor, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", cursor))
+        ):
+            raise worklore_client.WorkloreListingError("fleet hub work failed: invalid next_cursor")
+        if cursor is None:
+            return {"items": items, "next_cursor": None, "pages_read": pages_read, "truncated": False}
+        if cursor in seen_cursors:
+            raise worklore_client.WorkloreListingError("fleet hub work failed: listing cursor did not advance")
+        seen_cursors.add(cursor)
+    return {"items": items, "next_cursor": cursor, "pages_read": _WORK_LIST_MAX_PAGES, "truncated": True}
 
 
 def _dispatch_work_burn(args: argparse.Namespace) -> int:

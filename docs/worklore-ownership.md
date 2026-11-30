@@ -19,6 +19,29 @@ for atomic replacement, overlap rules and bounded refusals. Local filesystem and
 repository locks still control physical exclusion. A previous writer may keep
 running after a handoff has fenced its Hub authority.
 
+## Listing Worklore items
+
+`brigade fleet work list` reads one page. The Hub defaults to 50 items per
+page and accepts `--limit` from 1 to 100. With `--json`, each page contains
+`items` and `next_cursor`. A null cursor marks the end.
+
+```sh
+brigade fleet work list --source github --all-pages --json
+```
+
+`--all-pages` follows the Hub's cursors for up to 20 requests, fetching up to
+100 items per page by default (2,000 items per invocation). An explicit
+`--limit` sets the size of each request. `--cursor` starts either mode after a
+previous page. Keep the same `--source` filter when resuming. A filtered page
+can contain no matching items and still provide a continuation cursor.
+
+Aggregate JSON adds `pages_read` and `truncated`. If the last allowed page
+has a continuation cursor, `truncated` is true and `next_cursor` is the token
+to pass to `--cursor` on the next invocation. Text output also reports the
+truncation and prints the cursor. Truncation exits successfully. An invalid
+page response or repeated cursor exits with an error. Each request reads the
+current Hub state, so a multi-page listing does not provide snapshot isolation.
+
 ## Authority and lifecycle
 
 ### Prepared handoff context
