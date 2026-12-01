@@ -1,0 +1,1 @@
+- Reconstruct `work dispatch-show` output from bounded local event receipts when dispatch snapshot files are unavailable.

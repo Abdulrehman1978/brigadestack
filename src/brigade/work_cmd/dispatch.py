@@ -299,8 +299,14 @@ def dispatch(
             localio.write_json_exclusive(directory / "plan.json", plan)
             localio.write_json_exclusive(directory / "session.json", session)
             if not dry_run:
-                dispatch_state.record_plan(directory, session, plan)
                 if watch:
+                    # The parent watch reserves a fixed event budget for ticks and
+                    # shutdown. Its initial plan is never applied or reconstructed.
+                    dispatch_state.event(
+                        directory,
+                        "work.dispatch.planned",
+                        {"dispatch_id": dispatch_id, "plan_digest": plan["plan_digest"]},
+                    )
                     from .dispatch_watch import Watch
 
                     supervisor = Watch(engine, directory, session, interval=interval, drain_wait=drain_wait)
@@ -356,6 +362,7 @@ def dispatch(
 
                     result = supervisor.run(tick)
                 else:
+                    dispatch_state.record_plan(directory, session, plan)
                     result = max(result, engine.session(directory, no_wait=no_wait))
     except locking.TaskLedgerError:
         raise

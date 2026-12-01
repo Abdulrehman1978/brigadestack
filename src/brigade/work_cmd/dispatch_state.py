@@ -368,6 +368,11 @@ _PLAN_LISTS = {
     "candidates": ("rank", "task_id", "task_item_revision", "seat"),
     "skipped": ("task_id", "reason"),
 }
+# Version 2 keeps the complete reconstruction fields while avoiding repeated
+# field names in the line-bounded journal record. These aliases are receipt
+# schema, not the public dispatch-show shape.
+_SESSION_WIRE = {key: f"s{index:x}" for index, key in enumerate(_SESSION_FIELDS)}
+_PLAN_WIRE = {key: f"p{index:x}" for index, key in enumerate(_PLAN_FIELDS)}
 _PLANNED = "work.dispatch.planned"
 _PLAN_ROWS = "work.dispatch.plan_rows"
 _INTENT = "work.dispatch.intent"
@@ -396,9 +401,9 @@ def record_plan(directory: Path, session: dict[str, Any], plan: dict[str, Any]) 
     header = {
         "dispatch_id": session["dispatch_id"],
         "plan_digest": plan["plan_digest"],
-        "receipt_version": 1,
-        "session": _fields(session, _SESSION_FIELDS),
-        "plan": _fields(plan, _PLAN_FIELDS),
+        "receipt_version": 2,
+        "session": {_SESSION_WIRE[key]: value for key, value in _fields(session, _SESSION_FIELDS).items()},
+        "plan": {_PLAN_WIRE[key]: value for key, value in _fields(plan, _PLAN_FIELDS).items()},
         "skipped_count": len(plan["skipped"]),
     }
     lists = {key: [_fields(row, fields) for row in plan[key]] for key, fields in _PLAN_LISTS.items()}
@@ -510,11 +515,15 @@ def _replay(
             if dispatch_id == directory.name and isinstance(digest, str):
                 session["plan_digest"] = digest
                 plan = {"plan_digest": digest}
-                if payload.get("receipt_version") == 1:
+                version = payload.get("receipt_version")
+                if version in {1, 2}:
                     if plan_header is not None or not isinstance(payload.get("session"), dict):
                         raise ValueError("invalid dispatch planned receipt")
-                    plan_header = payload
-                    session.update(_fields(payload["session"], _SESSION_FIELDS))
+                    plan_header = dict(payload)
+                    if version == 2:
+                        plan_header["session"] = _wire_fields(payload["session"], _SESSION_WIRE)
+                        plan_header["plan"] = _wire_fields(payload.get("plan"), _PLAN_WIRE)
+                    session.update(_fields(plan_header["session"], _SESSION_FIELDS))
                     for key in _PLAN_LISTS:
                         if key in payload:
                             _extend_plan_rows(plan_rows, key, payload[key])
@@ -540,6 +549,13 @@ def _replay(
         plan = _replay_plan(plan_header, plan_rows)
         session.update(_fields(plan, ("cap", "batch_size", "worker", "seat_map", "ledger_digest")))
     return session, plan, attempts
+
+
+def _wire_fields(value: Any, aliases: dict[str, str]) -> dict[str, Any]:
+    if not isinstance(value, dict) or any(key not in aliases.values() for key in value):
+        raise ValueError("invalid compact dispatch receipt")
+    reverse = {alias: key for key, alias in aliases.items()}
+    return {reverse[key]: item for key, item in value.items()}
 
 
 def _extend_plan_rows(plan_rows: dict[str, list[dict[str, Any]]], key: Any, rows: Any) -> None:

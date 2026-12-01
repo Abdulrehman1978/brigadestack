@@ -708,7 +708,14 @@ def test_dispatch_show_reconstructs_an_apply_from_only_its_event_log(apply_targe
     target = tmp_path / "receipt-only"
     directory = target / ".brigade" / "dispatch" / source.name
     directory.mkdir(parents=True)
-    log = (source / "events.jsonl").read_bytes() + b'{"sequence":'
+    complete_lines = (source / "events.jsonl").read_bytes().splitlines()
+    plan_line_bytes = [
+        len(line) + 1
+        for line in complete_lines
+        if json.loads(line)["event_type"] in {"work.dispatch.planned", "work.dispatch.plan_rows"}
+    ]
+    assert max(plan_line_bytes) <= 1024
+    log = b"\n".join(complete_lines) + b'\n{"sequence":'
     (directory / "events.jsonl").write_bytes(log)
 
     assert cli.main(["work", "dispatch-show", source.name[:20], "--target", str(target), "--json"]) == 0
@@ -725,6 +732,55 @@ def test_dispatch_show_reconstructs_an_apply_from_only_its_event_log(apply_targe
         event["payload"]["state"] for event in shown["events"] if event["event_type"] == "work.dispatch.intent"
     ] == ["planned", "claimed", "workspace_ready", "workspace_ready", "launching", "running", "completed"]
     assert (directory / "events.jsonl").read_bytes() == log
+
+
+def test_dispatch_show_replays_bounded_legacy_plan_receipts(tmp_path):
+    from brigade.work_cmd import dispatch_state as store
+
+    directory = tmp_path / "dispatch-legacy"
+    plan = {
+        "schema": "brigade.work_dispatch_plan.v1",
+        "ready_in_wave": 0,
+        "dispatch_count": 0,
+        "candidates": [],
+        "selected": [],
+        "skipped": [],
+    }
+    digest = localio.canonical_json_digest(plan)
+    fixtures = [
+        {"dispatch_id": directory.name, "plan_digest": digest},
+        {
+            "dispatch_id": directory.name,
+            "plan_digest": digest,
+            "receipt_version": 1,
+            "session": {"schema": "brigade.work_dispatch_session.v1", "created_at": "2026-01-01T00:00:00+00:00"},
+            "plan": {key: plan[key] for key in ("schema", "ready_in_wave", "dispatch_count")},
+            "skipped_count": 0,
+            "candidates": [],
+            "skipped": [],
+        },
+    ]
+    for payload in fixtures:
+        line, event_digest = store._event_line(1, None, "2026-01-01T00:00:00+00:00", "work.dispatch.planned", payload)
+        assert len(line) <= store.MAX_EVENT_LINE_BYTES
+        session, replayed, intents = store._replay(
+            directory,
+            [
+                {
+                    "sequence": 1,
+                    "previous_digest": None,
+                    "recorded_at": "2026-01-01T00:00:00+00:00",
+                    "event_type": "work.dispatch.planned",
+                    "payload": payload,
+                    "digest": event_digest,
+                }
+            ],
+        )
+        assert session["plan_digest"] == digest
+        assert replayed == (
+            {"plan_digest": digest} if "receipt_version" not in payload else {**plan, "plan_digest": digest}
+        )
+        assert intents == {}
 
 
 @requires_dispatch_apply
