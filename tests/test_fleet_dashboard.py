@@ -12,6 +12,7 @@ import json
 import runpy
 import sys
 import threading
+import uuid
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,8 +22,11 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 
 from brigade import (
+    fleet_center_links,
     fleet_client,
+    fleet_client_policy,
     fleet_dashboard,
+    fleet_deck_pages_http,
     fleet_hub,
     fleet_hub_grokbot,
     fleet_hub_http,
@@ -156,10 +160,12 @@ def test_machine_center_link_round_trips_through_telemetry(hub, tmp_path, monkey
     publish_url(url)
     status = json.loads(read("/policy/status"))
     stamp = status["machines"][0]["last_observed_at"]
-    assert status["machines"][0]["center_url"] == url
+    assert "center_url" not in status["machines"][0]
     board = read("/view/machines")
     assert board.count(link) == 1
     assert re.search(rf'data-node="{NODE_A}">[^\n]*{re.escape(link)}', board)
+    code, _, browser_board = _request(hub, "GET", "/view/machines", headers={"Cookie": _login_cookie(hub)})
+    assert code == 200 and browser_board.count(link) == 1
     assert "Open Center" not in read("/view/repos")
 
     report = {
@@ -210,7 +216,73 @@ def test_machine_center_link_round_trips_through_telemetry(hub, tmp_path, monkey
     assert "center_url" not in json.loads(read("/policy/status"))["machines"][0]
 
 
-def test_policy_status_reads_center_url_and_telemetry_in_one_snapshot(hub, monkeypatch):
+def test_policy_status_wire_ignores_max_length_center_urls(hub, tmp_path, monkeypatch):
+    machine_ids = {f"worker-{i:03d}": str(uuid.UUID(int=i, version=4)) for i in range(256)}
+    observed_at = datetime.now(timezone.utc).isoformat()
+    prefix = "https://center.example.invalid/"
+    url = prefix.ljust(fleet_center_links.MAX_CENTER_URL_LENGTH, "a")
+    monkeypatch.setenv("BRIGADE_HOME", str(tmp_path / ".brigade"))
+    monkeypatch.setenv("BRIGADE_FLEET_HUB_URL", f"http://{hub[0]}:{hub[1]}")
+    with closing(fleet_hub.open_db(hub[2])) as conn:
+        token = None
+        for name, node_id in machine_ids.items():
+            _, token = fleet_hub.add_node(conn, node_id, name)
+        monkeypatch.setenv("BRIGADE_FLEET_NODE_TOKEN", token)
+        fleet_hub_policy.save_policy(
+            conn,
+            {
+                "schema": "brigade.fleet_policy.v1",
+                "machines": {
+                    name: {"os": "linux", "node_id": node_id, "concurrency": 1} for name, node_id in machine_ids.items()
+                },
+            },
+            expected_version=1,
+            actor="fixture",
+            reason="test status response size",
+        )
+        for node_id in machine_ids.values():
+            fleet_hub_routing.observe_machine(
+                conn,
+                {
+                    "node_id": node_id,
+                    "observed_at": observed_at,
+                    "status": "available",
+                    "credential_state": "ok",
+                    "usable_seats": [],
+                },
+                node_id,
+            )
+
+        headers = _bearer({"Authorization": f"Bearer {token}"})
+        code, _, baseline = _request(hub, "GET", "/policy/status", headers=headers)
+        assert code == 200
+        parsed = fleet_client_policy.status_policy()
+        assert parsed == json.loads(baseline)
+        assert {row["id"]: row["node_id"] for row in parsed["machines"]} == machine_ids
+
+        # Attach URLs to the recorded observations so every telemetry field is identical.
+        with conn:
+            for node_id, observed_id in conn.execute("SELECT node_id, observed_id FROM fleet_machine_telemetry"):
+                fleet_hub_status.store_machine_center_url(conn, node_id, observed_id, url)
+        assert fleet_hub_status.machine_center_urls(conn, set(machine_ids.values())) == dict.fromkeys(
+            machine_ids.values(), url
+        )
+
+        code, _, with_links = _request(hub, "GET", "/policy/status", headers=headers)
+        assert code == 200
+        sizes = f"without URLs: {len(baseline.encode())} bytes, with URLs: {len(with_links.encode())} bytes"
+        try:
+            with_links_parsed = fleet_client_policy.status_policy()
+        except fleet_client_policy.FleetPolicyClientError as exc:
+            pytest.fail(f"{sizes}. Bounded client: {exc}")
+        assert len(with_links.encode()) == len(baseline.encode()), sizes
+        assert with_links == baseline
+        assert with_links_parsed == parsed
+        assert all("center_url" not in row for row in with_links_parsed["machines"])
+        print(sizes)
+
+
+def test_deck_reads_center_url_and_telemetry_in_one_snapshot(hub, monkeypatch):
     now = datetime.now(timezone.utc)
     before = {
         "node_id": NODE_A,
@@ -247,9 +319,17 @@ def test_policy_status_reads_center_url_and_telemetry_in_one_snapshot(hub, monke
     with monkeypatch.context() as patch:
         patch.setattr(fleet_hub_routing, "machine_center_urls", read_links_then_clear)
         code, _, body = _request(hub, "GET", "/policy/status", headers=_bearer())
-    assert code == 200, body
-    machine = json.loads(body)["machines"][0]
-    assert (machine["last_observed_at"], machine.get("center_url")) == (before["observed_at"], before["center_url"])
+        assert code == 200, body
+        wire_machine = json.loads(body)["machines"][0]
+        assert wire_machine["last_observed_at"] == before["observed_at"]
+        assert "center_url" not in wire_machine
+        with closing(fleet_hub.open_db(hub[2])) as reader:
+            machine = fleet_deck_pages_http.control_plane_from_hub(reader).machines[0]
+    assert (machine.last_observed_at, machine.center_url) == (before["observed_at"], before["center_url"])
+
+    with closing(fleet_hub.open_db(hub[2])) as reader:
+        machine = fleet_deck_pages_http.control_plane_from_hub(reader).machines[0]
+    assert (machine.last_observed_at, machine.center_url) == (after["observed_at"], None)
 
     code, _, body = _request(hub, "GET", "/policy/status", headers=_bearer())
     assert code == 200, body

@@ -2195,10 +2195,13 @@ def test_deck_http_links_to_center_for_a_machine_without_activity(tmp_path):
             }
             fleet_hub_routing.observe_machine(conn, report | {"center_url": url}, NODE_A)
 
+            browser_headers = {"Cookie": _login_cookie(hub, "/deck"), "X-Fleet-Soft-Refresh": "1"}
             for path in ("/deck", "/deck/capacity"):
                 status, _, page = _request(hub, "GET", path, headers=_bearer())
                 assert status == 200, page
                 assert page.count(link) == 1
+                status, _, refreshed = _request(hub, "GET", path, headers=browser_headers)
+                assert status == 200 and refreshed.count(link) == 1
                 if path == "/deck":
                     rows = page.split('<div class="overview-machine-row">')[1:]
                     alpha = next(row for row in rows if ">Alpha</a>" in row)
