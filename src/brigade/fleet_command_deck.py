@@ -21,6 +21,7 @@ from brigade.fleet_deck_brands import (
     provider_brand,
 )
 
+from .fleet_center_links import validate_center_url
 from .fleet_event_freshness import observation_state
 from .fleet_t3_unknown import t3_session_gaps, unused_label
 from . import fleet_deck_shell, ui_theme, fleet_live_routing
@@ -307,7 +308,7 @@ class AuthorityState:
 
 @dataclass(frozen=True)
 class MachineState:
-    """One machine's observed capacity. Every field defaults to ``unknown``."""
+    """One machine's observed capacity and optional Center URL."""
 
     id: str
     os: str = UNKNOWN
@@ -320,6 +321,7 @@ class MachineState:
     eligible_queued_work: str = UNKNOWN
     unused_reason: str = UNKNOWN
     node_id: str = UNKNOWN
+    center_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1453,6 +1455,7 @@ def control_plane_from_snapshot(raw: Mapping[str, object] | None) -> ControlPlan
                 eligible_queued_work=_cp_text(item.get("eligible_queued_work")),
                 unused_reason=_cp_text(item.get("unused_reason")),
                 node_id=_cp_text(item.get("node_id")),
+                center_url=validate_center_url(item.get("center_url")),
             )
         )
 

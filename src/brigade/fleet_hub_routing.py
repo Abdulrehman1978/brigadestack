@@ -18,7 +18,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
 
 from . import fleet_hub, fleet_hub_policy, fleet_policy, fleet_quota, fleet_status_sessions, task_roles
+from .fleet_center_links import validate_center_url
 from .fleet_hub import FleetHubConflict, FleetHubError, FleetHubForbidden
+from .fleet_hub_status import machine_center_urls, store_machine_center_url
 from .fleet_model_roster import canonical_json
 
 
@@ -329,6 +331,7 @@ def observe_machine(conn: sqlite3.Connection, body: Any, caller_node: str) -> di
     load = _ratio(payload.get("load"), "load")
     memory_pressure = _ratio(payload.get("memory_pressure"), "memory_pressure")
     swap_pressure = _ratio(payload.get("swap_pressure"), "swap_pressure")
+    center_url = validate_center_url(payload.get("center_url"))
     running_raw = payload.get("running") or {}
     if not isinstance(running_raw, Mapping):
         raise FleetHubError("fleet routing field 'running' must be a JSON object")
@@ -365,7 +368,10 @@ def observe_machine(conn: sqlite3.Connection, body: Any, caller_node: str) -> di
                 previous_usable = _load_json(existing[3], [])
                 previous_payload = (existing[2], existing[1], previous_usable, existing[4], existing[5], existing[6])
                 incoming_payload = (status, load, usable, credential_state, memory_pressure, swap_pressure)
-                if previous_payload != incoming_payload:
+                if (
+                    previous_payload != incoming_payload
+                    or machine_center_urls(conn, {node_id}).get(node_id) != center_url
+                ):
                     raise FleetHubConflict("telemetry-conflict: same-instant snapshots for this node disagree")
         if not ignored:
             conn.execute(
@@ -395,6 +401,7 @@ def observe_machine(conn: sqlite3.Connection, body: Any, caller_node: str) -> di
                     swap_pressure,
                 ),
             )
+            store_machine_center_url(conn, node_id, observed_id, center_url)
         if opened:
             conn.commit()
         return {
@@ -1747,9 +1754,17 @@ def release_reservation(conn: sqlite3.Connection, request: Any, caller_node: str
         raise
 
 
-def snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
+def snapshot(conn: sqlite3.Connection, *, include_center_links: bool = False) -> dict[str, Any]:
     """Safe UI contract. Missing counts stay unknown, never invented as zero."""
+    from .worklore_store import _read_snapshot
+
     ensure_schema(conn)
+    # A Center URL and the telemetry it belongs to must come from the same read.
+    with _read_snapshot(conn):
+        return _snapshot(conn, include_center_links=include_center_links)
+
+
+def _snapshot(conn: sqlite3.Connection, *, include_center_links: bool) -> dict[str, Any]:
     current = fleet_hub_policy.current_policy(conn)
     document = current["document"]
     now = _now()
@@ -1759,8 +1774,14 @@ def snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
     from . import fleet_t3_health
 
     t3_health = fleet_t3_health.classify_nodes(conn, now)
+    machines_config = document.get("machines", {})
+    center_urls = {}
+    if include_center_links:
+        center_urls = machine_center_urls(
+            conn, {node_id for record in machines_config.values() if (node_id := record.get("node_id"))}
+        )
     machines: list[dict[str, Any]] = []
-    for name, record in document.get("machines", {}).items():
+    for name, record in machines_config.items():
         node_id = record.get("node_id")
         telemetry = _telemetry(conn, node_id)
         occupancy, _tokens = _occupancy(conn, machine=name, node_id=node_id, seat=None, now=now, telemetry=telemetry)
@@ -1810,6 +1831,7 @@ def snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
                 "available_slots": available_slots,
                 "eligible_queued_work": None,
                 "unused_reason": unused_reason,
+                **({"center_url": center_urls[node_id]} if node_id in center_urls else {}),
             }
         )
     routes = []
@@ -1933,14 +1955,15 @@ def _authority_projection(conn: sqlite3.Connection) -> dict[str, Any]:
     return {"active": activated, "status": "active" if activated else "staged"}
 
 
-def control_plane_status(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Authenticated GET /policy/status projection.
+def control_plane_status(conn: sqlite3.Connection, *, include_center_links: bool = False) -> dict[str, Any]:
+    """Shared projection for authenticated status clients and the internal Deck.
 
     Sessions here are the slim :mod:`brigade.fleet_status_sessions` projection,
     because the bounded policy client refuses a body over 512 KiB. Full session
     rows stay on the policy page and the session endpoints.
+    Only the Deck's server-side adapter opts into Center URLs.
     """
-    snap = snapshot(conn)
+    snap = snapshot(conn, include_center_links=include_center_links)
     return {
         "schema": CONTROL_PLANE_SCHEMA,
         "authority": _authority_projection(conn),

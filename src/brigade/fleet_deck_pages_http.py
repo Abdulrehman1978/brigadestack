@@ -44,7 +44,7 @@ def control_plane_from_hub(conn: Any) -> Any:
     recompute routing or quota precedence.
     """
     try:
-        raw = fleet_hub_routing.control_plane_status(conn)
+        raw = fleet_hub_routing.control_plane_status(conn, include_center_links=True)
     except (FleetHubError, sqlite3.Error, KeyError, ValueError, TypeError):
         return None
     return fleet_command_deck.control_plane_from_snapshot(raw)

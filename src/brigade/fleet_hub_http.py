@@ -850,6 +850,16 @@ def make_handler(
                     if self._authorized() and view == "machines"
                     else {}
                 )
+                center_urls = (
+                    fleet_hub_status.machine_center_urls(
+                        conn,
+                        {node["node_id"] for node in nodes}
+                        | {claim["owner_node"] for claim in claims if claim.get("owner_node")}
+                        | set(unread_counts),
+                    )
+                    if view == "machines"
+                    else {}
+                )
                 agent_unread_counts, agent_unread_more = (
                     fleet_hub_messages.agent_unread_counts(conn, storage_policy=storage_policy)
                     if self._authorized() and view == "machines"
@@ -1011,6 +1021,7 @@ def make_handler(
                 unread_only_page=unread_only_page,
                 complete_base_node_ids=complete_base_node_ids,
                 truncated_node_ids=truncated_node_ids,
+                center_urls=center_urls,
             )
             # The legacy board used ``/`` as its machines route. Root now
             # belongs to the Command Deck, so keep every legacy navigation

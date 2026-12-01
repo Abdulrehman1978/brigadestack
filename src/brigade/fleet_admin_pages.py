@@ -316,6 +316,12 @@ def render_activity(view: deck.DeckView, now: datetime, *, nonce: str, worklore_
     )
 
 
+def _machine_center_link(machine: deck.MachineState | None) -> str:
+    if machine is None or machine.center_url is None:
+        return ""
+    return f'<a href="{_esc(machine.center_url)}">Open Center</a>'
+
+
 def render_capacity(
     view: deck.DeckView, now: datetime, *, nonce: str, worklore_enabled: bool, tab: str = "capacity", query: str = ""
 ) -> str:
@@ -447,7 +453,8 @@ def render_capacity(
                         + "<p data-search-exclude>Usable for selected work: unknown. Configured slots do not confirm work eligibility.</p>"
                     )
                     + actions(
-                        f'<a href="{_esc("/view/machines?" + urlencode({"node": station.station.node_id}))}">Open machine history</a>'
+                        _machine_center_link(machine),
+                        f'<a href="{_esc("/view/machines?" + urlencode({"node": station.station.node_id}))}">Open machine history</a>',
                     )
                     + (
                         investigation.render(
@@ -556,6 +563,7 @@ def render_overview_machines(view: deck.DeckView, now: datetime) -> str:
             state = "telemetry unknown" if machine is None else status_label(station, machine, status)
         else:
             state = status_label(station, machine, status)
+        center_link = _machine_center_link(machine)
         rows.append(
             '<div class="overview-machine-row">'
             '<div class="overview-machine-name"><a href="/deck/capacity'
@@ -566,7 +574,9 @@ def render_overview_machines(view: deck.DeckView, now: datetime) -> str:
             + _esc(machine.os if machine else "unknown")
             + "</span><small>"
             + explorer.pill(state, "warn" if status == "limited" else "")
-            + "</small></div>"
+            + "</small>"
+            + (f"<small>{center_link}</small>" if center_link else "")
+            + "</div>"
             + _overview_live_work(view, station)
             + '<div class="overview-machine-load"><b>'
             + _esc(_overview_machine_load(view, station, machine, status))
