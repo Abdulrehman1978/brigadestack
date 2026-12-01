@@ -573,30 +573,60 @@ def test_hermes_handoff_smoke_receipt_show_and_archive(tmp_path, capsys):
     assert (tmp_path / record["archive_path"]).exists()
 
 
-def test_handoff_draft_cli_dispatch(tmp_path, capsys):
-    assert (
-        cli.main(
-            [
-                "handoff",
-                "draft",
-                "--target",
-                str(tmp_path),
-                "--title",
-                "CLI handoff",
-                "--summary",
-                "CLI writes a valid draft.",
-                "--content",
-                "### CLI handoff\n\nUse the command instead of hand-writing boilerplate.",
-                "--fact",
-                "The writer lints its output.",
-                "--json",
-            ]
-        )
-        == 0
+def test_handoff_draft_cli_dispatch(tmp_path, capsys, monkeypatch):
+    from brigade.config import Config, write_config
+    from brigade.selection import Selection
+
+    cwd = tmp_path / "current"
+    other = tmp_path / "other"
+    write_config(
+        cwd,
+        Config(version=1, selection=Selection(depth="workspace", harnesses=["openclaw"], owner="openclaw")),
     )
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["valid"] is True
-    assert (tmp_path / payload["path"]).is_file()
+    write_config(
+        other,
+        Config(version=1, selection=Selection(depth="workspace", harnesses=["hermes"], owner="hermes")),
+    )
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("BRIGADE_CONTEXT_HARNESS", "openclaw")
+
+    cases = (
+        ([], cwd, ".codex/memory-handoffs"),
+        (["--target", str(other)], other, ".codex/memory-handoffs"),
+        (["--target", str(other), "--inbox", "hermes"], other, ".hermes/memory-handoffs"),
+    )
+    written = set()
+    for overrides, target, inbox in cases:
+        assert (
+            cli.main(
+                [
+                    "handoff",
+                    "draft",
+                    *overrides,
+                    "--title",
+                    "CLI handoff",
+                    "--summary",
+                    "CLI writes a valid draft.",
+                    "--content",
+                    "### CLI handoff\n\nUse the command instead of hand-writing boilerplate.",
+                    "--fact",
+                    "The writer lints its output.",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        payload = json.loads(capsys.readouterr().out)
+        path = Path(payload["path"])
+        assert payload["valid"] is True
+        assert Path(payload["target"]) == target.resolve()
+        assert payload["inbox"] == inbox
+        assert payload["action"] == "no-card"
+        assert payload["target_document"] == ".learnings/LEARNINGS.md"
+        assert path.parent == (target / inbox).resolve()
+        assert path.is_file()
+        written.add(path)
+        assert set(tmp_path.glob("*/*/memory-handoffs/*.md")) == written
 
 
 def test_handoff_draft_rejects_card_without_target_card(tmp_path, capsys):
