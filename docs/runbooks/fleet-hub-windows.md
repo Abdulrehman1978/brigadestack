@@ -46,7 +46,14 @@ $python = Join-Path $environment 'Scripts\python.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the reviewed Brigade checkout' }
 $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 "Brigade $ref on Windows $($windows.CurrentBuildNumber).$($windows.UBR)"
-& $python -I -c 'import platform, sqlite3; print(platform.python_version()); print(sqlite3.connect(":memory:").execute("SELECT sqlite_version(), sqlite_source_id()").fetchone())'
+@'
+import platform
+import sqlite3
+
+print(platform.python_version())
+with sqlite3.connect(":memory:") as connection:
+    print(connection.execute("SELECT sqlite_version(), sqlite_source_id()").fetchone())
+'@ | & $python -I -
 if ($LASTEXITCODE -ne 0) { throw 'Could not identify the Hub runtime' }
 ```
 

@@ -1403,6 +1403,41 @@ function Set-HubQualificationAcl {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
+function Assert-HubQualificationAcl {
+    param(
+        [string]$Path, [Security.AccessControl.FileSystemRights]$Rights,
+        [switch]$Directory, [switch]$AllowProbeRead
+    )
+
+    $pathType = if ($Directory) { 'Container' } else { 'Leaf' }
+    if (-not (Test-Path -LiteralPath $Path -PathType $pathType)) {
+        throw "Missing protected Hub $pathType at $Path"
+    }
+    $expected = @{ $hubSid = $Rights }
+    if ($AllowProbeRead) { $expected[$probeSid] = [Security.AccessControl.FileSystemRights]::ReadAndExecute }
+    $acl = Get-Acl -LiteralPath $Path
+    $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    $unexpected = $rules | Where-Object { $_.IdentityReference.Value -notin $operators.Keys -and
+        $_.IdentityReference.Value -notin $expected.Keys }
+    if ($unexpected) { throw "Unexpected access rule on protected Hub path $Path" }
+    if ($Rights -eq 'ReadAndExecute' -and
+        $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $operators.Keys) {
+        throw "Read-only Hub path has an unexpected owner at $Path"
+    }
+
+    $inheritance = if ($Directory) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+    foreach ($sid in $expected.Keys) {
+        $matching = @($rules | Where-Object { $_.IdentityReference.Value -eq $sid })
+        $allowedRights = $expected[$sid] -bor [Security.AccessControl.FileSystemRights]::Synchronize
+        if ($matching.Count -ne 1 -or $matching[0].AccessControlType -ne 'Allow' -or
+            $matching[0].FileSystemRights -ne $allowedRights -or
+            $matching[0].IsInherited -ne (-not $Directory) -or
+            $matching[0].InheritanceFlags -ne $inheritance -or $matching[0].PropagationFlags -ne 'None') {
+            throw "Expected exactly $allowedRights for $sid on protected Hub path $Path"
+        }
+    }
+}
+
 function Wait-HubQualification {
     param([string]$Description, [int]$Seconds, [scriptblock]$Check)
 
@@ -1450,7 +1485,7 @@ function Invoke-HubQualificationRequest {
 }
 
 function Get-HubQualificationListener {
-    param([int]$Port)
+    param([int]$Port, [switch]$ReturnLauncherPid)
 
     $connections = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
     if ($connections.Count -eq 0) { return }
@@ -1470,6 +1505,7 @@ function Get-HubQualificationListener {
         $ancestor = Get-CimInstance Win32_Process -Filter "ProcessId=$($ancestor.ParentProcessId)"
         if (-not $ancestor) { break }
         if ($ancestor.Name -eq 'powershell.exe' -and $ancestor.CommandLine.Contains($launcher)) {
+            if ($ReturnLauncherPid) { return $ancestor.ProcessId }
             return $process.ProcessId
         }
     }
@@ -1595,6 +1631,7 @@ function Invoke-HubTaskSchedulerQualification {
     $restoredDb = Join-Path $root 'Restored State\hub.sqlite'
     $backupRoot = Join-Path $root 'Backup Copies'
     $liveLog = Join-Path $root 'Hub Logs\Live State.log'
+    $restoreLog = Join-Path $root 'Hub Logs\Restored State.log'
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     $handler.UseCookies = $false
@@ -1690,17 +1727,27 @@ exit $code
             throw 'Dashboard enrollment did not return a private browser session and redirect'
         }
         $dashboard = @{ Cookie = $session.Cookie.Split(';')[0] }
+        $cookieValue = [regex]::Match($dashboard.Cookie, '^[^=;]+=(?<value>[^;]+)$').Groups['value'].Value
+        if (-not $cookieValue) { throw 'Dashboard enrollment returned an empty or malformed cookie' }
         $null = Invoke-HubQualificationRequest -Port $port -Route '/status' -Status 401 -Headers $dashboard
         Assert-HubQualificationProjection $port $event.run_id $dashboard
         Write-Host 'Session 0 LocalService, loopback health, node enrollment and authenticated dashboard projection passed'
 
-        foreach ($path in @($tokenFile, $nodeTokenFile, $db, "$db-wal", "$db-shm", $liveLog)) {
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Expected token, Hub state, WAL sidecars and log files' }
-            $unexpected = (Get-Acl -LiteralPath $path).GetAccessRules(
-                $true, $true, [Security.Principal.SecurityIdentifier]
-            ) | Where-Object { $_.IdentityReference.Value -notin (@($operators.Keys) + @($hubSid)) }
-            if ($unexpected) { throw 'Unexpected access rule on protected Hub file' }
+        Assert-HubQualificationAcl (Join-Path $root 'Task Control') ReadAndExecute -Directory -AllowProbeRead
+        Assert-HubQualificationAcl $launcher ReadAndExecute -AllowProbeRead
+        foreach ($path in @($runtime, (Join-Path $root 'Private Tokens'))) {
+            Assert-HubQualificationAcl $path ReadAndExecute -Directory
         }
+        foreach ($path in @($python, $tokenFile, $nodeTokenFile)) {
+            Assert-HubQualificationAcl $path ReadAndExecute
+        }
+        foreach ($name in @('Live State', 'Restored State', 'Hub Logs')) {
+            Assert-HubQualificationAcl (Join-Path $root $name) Modify -Directory
+        }
+        foreach ($path in @($db, "$db-wal", "$db-shm", $liveLog)) {
+            Assert-HubQualificationAcl $path Modify
+        }
+        Write-Host 'LocalService has inherited read and execute access to the launcher, interpreter and tokens, and Modify access to state and logs'
         $aclProbe = Join-Path $root 'Task Control\Read Probe.ps1'
         @'
 $ErrorActionPreference = 'Stop'
@@ -1717,7 +1764,10 @@ foreach ($relative in @('Private Tokens\hub admin.token', 'Private Tokens\hub no
         if ($_.Exception.GetBaseException() -isnot [UnauthorizedAccessException]) { throw }
     }
 }
-Set-Content -LiteralPath 'ACL Result\result.txt' -Value 'NetworkService reads denied on both tokens, database, WAL, SHM and log'
+# Publish within one directory so the parent only sees the complete result.
+$pending = Join-Path $PWD.Path 'ACL Result\result.tmp'
+[IO.File]::WriteAllText($pending, 'NetworkService reads denied on both tokens, database, WAL, SHM and log')
+[IO.File]::Move($pending, (Join-Path $PWD.Path 'ACL Result\result.txt'))
 '@ | Set-Content -LiteralPath $aclProbe -Encoding UTF8
         $action = New-ScheduledTaskAction -Execute $powershell -WorkingDirectory $root `
             -Argument ('-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f $aclProbe)
@@ -1726,7 +1776,7 @@ Set-Content -LiteralPath 'ACL Result\result.txt' -Value 'NetworkService reads de
         Start-ScheduledTask -TaskName $aclTask
         $resultPath = Join-Path $root 'ACL Result\result.txt'
         $null = Wait-HubQualification 'NetworkService ACL denial evidence' 25 { Test-Path -LiteralPath $resultPath }
-        $result = Get-Content -LiteralPath $resultPath
+        $result = Get-Content -LiteralPath $resultPath -Raw
         if ($result -cne 'NetworkService reads denied on both tokens, database, WAL, SHM and log') {
             throw 'NetworkService evidence was incomplete'
         }
@@ -1747,10 +1797,6 @@ Set-Content -LiteralPath 'ACL Result\result.txt' -Value 'NetworkService reads de
         if (@($trace -match '^Qualification start wrapper_pid=').Count -ne 2 -or
             -not ($trace -match '^Qualification exit code=-?[1-9]\d*$')) {
             throw 'Restart did not leave two starts and a nonzero exit in the controlled log'
-        }
-        $logText = $trace -join "`n"
-        foreach ($secret in @($token, $nodeToken, $code, $dashboard.Cookie)) {
-            if ($logText.Contains($secret)) { throw 'A credential appeared in the Hub log' }
         }
         Assert-HubQualificationProjection $port $event.run_id $dashboard
         Write-Host "Task Scheduler restarted the failed Hub (process $firstPid to $secondPid), with node, run and dashboard session retained"
@@ -1779,15 +1825,30 @@ Set-Content -LiteralPath 'ACL Result\result.txt' -Value 'NetworkService reads de
         $restorePort = New-HubQualificationPort
         $null = Register-HubQualificationTask $restoreTask $restorePort 'Restored State'
         Assert-HubQualificationProjection $restorePort $event.run_id $admin $later.run_id
+        foreach ($path in @($restoredDb, "$restoredDb-wal", "$restoredDb-shm", $restoreLog)) {
+            Assert-HubQualificationAcl $path Modify
+        }
         Write-Host "Online backup and separate restore passed (schema $($backup.files[0].user_version)); the post-backup run exists only in the source"
 
         foreach ($instance in @(@{ Name = $restoreTask; Port = $restorePort }, @{ Name = $hubTask; Port = $port })) {
+            $launcherPid = Get-HubQualificationListener $instance.Port -ReturnLauncherPid
+            if (-not $launcherPid) { throw 'Hub listener disappeared before task shutdown' }
             Remove-HubQualificationTask $instance.Name $instance.Port
-            $null = Wait-HubQualification 'Hub listener to close after task removal' 20 {
+            $null = Wait-HubQualification 'Hub launcher and listener to exit after task removal' 20 {
+                -not (Get-Process -Id $launcherPid -ErrorAction SilentlyContinue) -and
                 -not (Get-NetTCPConnection -LocalPort $instance.Port -State Listen -ErrorAction SilentlyContinue)
             }
         }
         Write-Host 'Tasks unregistered and both Hub listeners closed'
+        foreach ($path in @($liveLog, $restoreLog)) {
+            $logText = [IO.File]::ReadAllText($path)
+            foreach ($secret in @($token, $nodeToken, $code, $dashboard.Cookie, $cookieValue)) {
+                if ($logText.Contains($secret)) {
+                    throw "A synthetic credential appeared in $([IO.Path]::GetFileName($path))"
+                }
+            }
+        }
+        Write-Host 'Both Hub logs passed the credential scan after task shutdown'
     } finally {
         try {
             # These are unique, qualified task names. Attempt every cleanup if an earlier one fails.
