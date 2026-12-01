@@ -89,6 +89,7 @@ def _run_snapshot(
         )
     after_tree, after_head = _fingerprint(target, env)
     summary: dict[str, object] = {"attempt_id": attempt_id, "status": "failed"}
+    result: dict[str, object] = {"verification": summary}
     if committed:
         summary["exit_code"] = rc
     if after_tree is not None and (
@@ -100,8 +101,6 @@ def _run_snapshot(
         and isinstance(digest := receipt.get("digests", {}).get("receipt_sha256"), str)
     ):
         summary["receipt_sha256"] = digest
-        if committed:
-            summary.update(tree=receipt["tree_fingerprint"], commit=receipt["tree_fingerprint_head"])
         if (
             rc == 0
             and receipt.get("status") == "completed"
@@ -110,7 +109,9 @@ def _run_snapshot(
         ):
             summary["status"] = "completed"
             summary["trust"] = _PASS_TRUST
-    return {"verification": summary}
+            if committed:
+                result["receipt"] = receipt
+    return result
 
 
 def verify(binding: run_batch_workspace.Binding, workspace: Path, run_dir: Path, attempt_id: str) -> dict[str, object]:
@@ -128,16 +129,18 @@ def verify(binding: run_batch_workspace.Binding, workspace: Path, run_dir: Path,
     return _verify_tree(source, base, (tree, head), run_dir, attempt_id, git_env, committed=False)
 
 
-def verify_commit(source: Path, base: str, commit: str, tree: str, attempt_id: str) -> dict[str, object]:
+def verify_commit(source: Path, base: str, commit: str, tree: str, run_id: str, attempt_id: str) -> dict[str, object]:
     """Verify an immutable commit in the coordinator's disposable bare repository."""
     git_env = run_batch_verify_tree.git_environment()
     try:
         actual_tree = run_batch_verify_tree.git(source, git_env, "rev-parse", "--verify", f"{commit}^{{tree}}")
         if verify_required._commit_id(actual_tree) != tree:
             return _skip(Skip.TREE_CHANGED)
+        run_dir = source / run_id
+        run_dir.mkdir()
     except (OSError, ValueError, subprocess.SubprocessError):
         return _skip(Skip.TREE_UNAVAILABLE)
-    return _verify_tree(source, base, (tree, commit), source, attempt_id, git_env, committed=True)
+    return _verify_tree(source, base, (tree, commit), run_dir, attempt_id, git_env, committed=True)
 
 
 def _verify_tree(

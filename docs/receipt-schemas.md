@@ -190,9 +190,12 @@ authority a rerun verifies against.
 | `candidate_commits` | array of object | `{task_id, candidate_commit}` rows in the same order |
 | `integration_commit` | string | The 40-hex squash commit, parented on `base_sha` |
 | `ref` | string | `refs/heads/brigade/integrate/<integration id>` |
+| `verification_receipt_ref` | string | Private sibling file `batch-integration-<integration id>-receipt.json` |
+| `verification_receipt_sha256` | string | Canonical digest of the saved passing coordinator receipt |
 
-The ref is a new branch in the caller repository; nothing is checked out,
-merged, pushed or published. Integration is described in
+Original records omit both receipt fields. A write-mode rerun adds them after
+passing verification of the exact merged commit and tree. The ref is a new
+branch in the caller repository. Integration is described in
 [explicit task batches](run-batch.md#integration).
 
 ---

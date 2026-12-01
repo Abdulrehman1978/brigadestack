@@ -18,10 +18,13 @@ from tests.test_run_batch_worktrees import site as worktree_site  # noqa: F401  
 from brigade import (
     agents,
     cli,
+    localio,
+    receipt_schema,
     run_batch_artifacts,
     run_batch_integrate,
     run_batch_verification,
     run_events,
+    run_export_projection,
     run_journal,
     run_lifecycle,
 )
@@ -44,14 +47,25 @@ def _quarantine_root(tmp_path, monkeypatch):
 def passing_integration_verifier(monkeypatch):
     """Isolate Git, record and journal tests from the platform verifier."""
 
-    def pass_verification(source, base, commit, tree, attempt_id):
+    def pass_verification(source, base, commit, tree, run_id, attempt_id):
+        receipt = {
+            "schema_version": receipt_schema.VERIFY_RECEIPT_SCHEMA_VERSION,
+            "producer_run_id": run_id,
+            "producer_attempt_id": attempt_id,
+            "status": "completed",
+            "tree_fingerprint": tree,
+            "tree_fingerprint_after": tree,
+            "tree_fingerprint_head": commit,
+            "baseline_commit": commit,
+            "tree_stable": True,
+            "commands": [{"status": "completed", "exit_code": 0}],
+            "path": str(source),
+        }
+        digest = localio.canonical_json_digest(receipt)
+        receipt["digests"] = {"algorithm": "sha256", "receipt_sha256": digest}
         return {
-            "verification": {
-                "status": "completed",
-                "tree": tree,
-                "commit": commit,
-                "receipt_sha256": "a" * 64,
-            }
+            "verification": {"status": "completed", "receipt_sha256": digest},
+            "receipt": receipt,
         }
 
     monkeypatch.setattr(run_batch_verification, "verify_commit", pass_verification)
@@ -299,9 +313,23 @@ def test_verifies_combined_tree_even_when_components_pass(request, linux_sandbox
     if passes:
         assert checked["status"] == "checked"
         assert actual["status"] == "created"
-        assert len(checked["verification_receipt_sha256"]) == 64
-        assert len(actual["verification_receipt_sha256"]) == 64
+        assert "verification_receipt_sha256" not in checked
         assert _git(site.repo, "rev-parse", f"{actual['integration_commit']}^{{tree}}") == tree
+        record = json.loads(record_path(site, actual["integration_id"]).read_text())
+        path = run_dir / record["verification_receipt_ref"]
+        receipt = json.loads(path.read_text())
+        digest = localio.canonical_json_digest(receipt, exclude_keys={"digests"})
+        assert record["verification_receipt_sha256"] == actual["verification_receipt_sha256"] == digest
+        assert receipt["digests"]["receipt_sha256"] == digest
+        assert receipt["producer_run_id"] == run_dir.name
+        assert receipt["producer_attempt_id"] == actual["integration_id"]
+        assert receipt["tree_fingerprint"] == receipt["tree_fingerprint_after"] == tree
+        assert receipt["tree_fingerprint_head"] == actual["integration_commit"]
+        assert receipt["commands"][0]["exit_code"] == 0
+        assert record["verification_receipt_ref"] not in json.dumps(actual)
+        assert receipt["path"] not in json.dumps(actual)
+        assert path.stat().st_mode & 0o077 == 0
+        assert not run_export_projection.is_allowed_export_rel(path.name)
     else:
         for payload in (checked, actual):
             assert payload["refusal"]["code"] == "verification-failed"
@@ -333,6 +361,104 @@ def test_record_cannot_substitute_another_commit(site, capsys, monkeypatch, chec
     assert payload["refusal"]["code"] == "record-conflict"
     assert journal.read_bytes() == before
     assert _git(site.repo, "rev-parse", record["ref"]) == site.base_sha
+
+
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("moved", ["candidate", "new-result", "recorded-result"])
+def test_ref_movement_during_verification_is_refused(site, capsys, monkeypatch, check, moved):
+    run_batch(site, capsys, monkeypatch, {"a": {"alpha.txt": "alpha\n"}})
+    identity = identity_for(site, "a")
+    if moved == "recorded-result":
+        rc, actual = integrate(site, capsys, "a")
+        assert rc == 0, actual
+    ref = INTEGRATE.ref_name(identity)
+    if moved == "candidate":
+        artifact = json.loads((site.run_dir() / run_batch_artifacts.sidecar_name("a")).read_text())
+        ref = f"refs/heads/{artifact['branch']}"
+    verify = run_batch_verification.verify_commit
+
+    def move_ref(*args):
+        result = verify(*args)
+        _git(site.repo, "update-ref", ref, site.base_sha)
+        return result
+
+    monkeypatch.setattr(run_batch_verification, "verify_commit", move_ref)
+    before = {path: path.read_bytes() for path in site.run_dir().iterdir() if path.is_file()}
+    rc, payload = integrate(site, capsys, "a", check=check)
+    assert rc == 2, payload
+    codes = {"candidate": "candidate-moved", "new-result": "ref-exists", "recorded-result": "ref-conflict"}
+    assert payload["refusal"]["code"] == codes[moved]
+    assert _git(site.repo, "rev-parse", ref) == site.base_sha
+    assert {path: path.read_bytes() for path in site.run_dir().iterdir() if path.is_file()} == before
+
+
+def test_legacy_record_upgrade_requires_fresh_verification(site, capsys, monkeypatch):
+    run_batch(site, capsys, monkeypatch, {"a": {"alpha.txt": "alpha\n"}})
+    rc, actual = integrate(site, capsys, "a")
+    assert rc == 0, actual
+    path = record_path(site, actual["integration_id"])
+    record = json.loads(path.read_text())
+    (site.run_dir() / record.pop("verification_receipt_ref")).unlink()
+    record.pop("verification_receipt_sha256")
+    path.write_text(json.dumps(record))
+    _git(site.repo, "update-ref", "-d", actual["ref"])
+    legacy_bytes = path.read_bytes()
+    with monkeypatch.context() as context:
+        context.setattr(run_batch_verification, "verify_commit", lambda *args: {"verification_skipped": "ci-required"})
+        rc, failed = integrate(site, capsys, "a")
+        assert rc == 2 and failed["refusal"]["code"] == "verification-unavailable"
+    assert ref_or_none(site.repo, actual["ref"]) is None
+    assert path.read_bytes() == legacy_bytes
+    rc, checked = integrate(site, capsys, "a", check=True)
+    assert rc == 0, checked
+    assert ref_or_none(site.repo, actual["ref"]) is None
+    assert path.read_bytes() == legacy_bytes
+
+    rc, recovered = integrate(site, capsys, "a")
+    assert rc == 0, recovered
+    upgraded = json.loads(path.read_text())
+    assert upgraded["verification_receipt_sha256"] == recovered["verification_receipt_sha256"]
+    assert (site.run_dir() / upgraded["verification_receipt_ref"]).is_file()
+    assert ref_or_none(site.repo, actual["ref"]) == actual["integration_commit"]
+    assert sum(event.event_type == "task.integrated" for event in events(site)) == 1
+
+
+@pytest.mark.parametrize("damage", ["missing", "digest", "tree", "symlink", "record-ref"])
+def test_bound_receipt_damage_refuses_check_and_repair(site, capsys, monkeypatch, damage):
+    run_batch(site, capsys, monkeypatch, {"a": {"alpha.txt": "alpha\n"}})
+    rc, actual = integrate(site, capsys, "a")
+    assert rc == 0, actual
+    path = record_path(site, actual["integration_id"])
+    record = json.loads(path.read_text())
+    receipt_path = site.run_dir() / record["verification_receipt_ref"]
+    if damage == "missing":
+        receipt_path.unlink()
+    elif damage == "digest":
+        receipt = json.loads(receipt_path.read_text())
+        receipt["path"] = "modified"
+        receipt_path.write_text(json.dumps(receipt))
+    elif damage == "tree":
+        receipt = json.loads(receipt_path.read_text())
+        receipt["tree_fingerprint"] = "a" * 40
+        digest = localio.canonical_json_digest(receipt, exclude_keys={"digests"})
+        receipt["digests"]["receipt_sha256"] = digest
+        receipt_path.write_text(json.dumps(receipt))
+        record["verification_receipt_sha256"] = digest
+        path.write_text(json.dumps(record))
+    elif damage == "symlink":
+        target = site.home / "receipt.json"
+        receipt_path.rename(target)
+        receipt_path.symlink_to(target)
+    else:
+        record["verification_receipt_ref"] = "../receipt.json"
+        path.write_text(json.dumps(record))
+    _git(site.repo, "update-ref", "-d", actual["ref"])
+    before = path.read_bytes()
+    for check in (True, False):
+        rc, refused = integrate(site, capsys, "a", check=check)
+        assert rc == 2 and refused["refusal"]["code"] == "record-conflict"
+        assert ref_or_none(site.repo, actual["ref"]) is None
+        assert path.read_bytes() == before
 
 
 def test_two_tasks_editing_the_same_lines_refuse_the_whole_integration(site, capsys, monkeypatch):
@@ -576,6 +702,10 @@ def test_a_record_without_a_ref_is_completed_by_rerunning(site, capsys, monkeypa
     real_create = INTEGRATE._create_ref
 
     def crash(plan, commit):
+        record = json.loads(record_path(site, identity).read_text())
+        receipt = json.loads((site.run_dir() / record["verification_receipt_ref"]).read_text())
+        assert receipt["tree_fingerprint_head"] == commit
+        assert receipt["digests"]["receipt_sha256"] == record["verification_receipt_sha256"]
         raise INTEGRATE.IntegrationError(INTEGRATE.GIT_FAILED, "simulated crash before the ref")
 
     monkeypatch.setattr(INTEGRATE, "_create_ref", crash)
@@ -605,7 +735,7 @@ def test_a_ref_without_a_record_is_recognized_as_this_integration_and_repaired(s
     real_write = INTEGRATE._write_record
     real_append = INTEGRATE._append_facts
 
-    def crash_before_record(plan, commit):
+    def crash_before_record(plan, commit, digest, previous):
         # The order a run that crashed between the ref and the record leaves behind.
         INTEGRATE._create_ref(plan, commit)
         raise INTEGRATE.IntegrationError(INTEGRATE.GIT_FAILED, "simulated crash before the record")
@@ -619,6 +749,9 @@ def test_a_ref_without_a_record_is_recognized_as_this_integration_and_repaired(s
     ref_commit = ref_or_none(site.repo, ref)
     assert ref_commit is not None
     assert [e for e in events(site) if e.event_type == "task.integrated"] == []
+    (receipt_path,) = site.run_dir().glob("batch-integration-*-receipt.json")
+    orphan_bytes = receipt_path.read_bytes()
+    orphan_digest = json.loads(orphan_bytes)["digests"]["receipt_sha256"]
 
     monkeypatch.setattr(INTEGRATE, "_write_record", real_write)
     monkeypatch.setattr(INTEGRATE, "_append_facts", real_append)
@@ -626,6 +759,8 @@ def test_a_ref_without_a_record_is_recognized_as_this_integration_and_repaired(s
     assert rc == 0, second
     # The same inputs recompute the same commit, so the ref is this integration's.
     assert second["integration_commit"] == ref_commit
+    assert second["verification_receipt_sha256"] == orphan_digest
+    assert receipt_path.read_bytes() == orphan_bytes
     assert ref_or_none(site.repo, ref) == ref_commit
     assert json.loads(record_path(site, identity).read_text())["integration_commit"] == ref_commit
     facts = [e for e in events(site) if e.event_type == "task.integrated"]

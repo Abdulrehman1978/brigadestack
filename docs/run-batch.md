@@ -565,19 +565,27 @@ the batch's pinned base and runs the selected checks on a disposable checkout
 using the batch verification sandbox. Each mode refuses if the receipt is
 missing, mismatches the tree or commit, or records a failure. A missing sandbox,
 missing planner, or plan requiring full CI also refuses. Component receipts
-cover their individual task trees.
+cover their individual task trees. Brigade rechecks the selected tips and the
+result ref after verification. The absent-ref compare-and-swap protects branch
+creation. Other Git processes can still change refs.
 
 ### Recording and recovery
 
-The run directory gets one exclusive
-`batch-integration-<integration_id>.json` record, written *before* the ref is
-created, then the ref, then one `task.integrated` fact per task, in order.
+Brigade saves the coordinator receipt as a private file under the run directory,
+then writes `batch-integration-<integration_id>.json` with the receipt's filename
+and canonical SHA-256 digest. It creates the ref after both files are durable,
+then writes one `task.integrated` fact per task in order. The saved receipt
+contains the verifier results and summaries. Scratch checkout and log files
+are removed.
 Rerunning the same command recomputes and verifies the deterministic merge
 before reporting success or repairing anything. A record with a missing ref
 restores it, a matching ref with no record gets its record and facts, and a
-complete integration reports `already-integrated`. A record that names a
-different commit refuses with `record-conflict`. A recorded ref that holds
-another commit refuses with `ref-conflict`.
+complete integration reports `already-integrated`. A write-mode rerun upgrades
+a legacy record with a receipt binding after passing verification. A record
+with a receipt binding requires that evidence to remain readable and match
+the binding. A mismatched record or bound receipt refuses with
+`record-conflict`. A recorded ref that holds another commit refuses with
+`ref-conflict`.
 
 ### Refusal codes
 
@@ -607,9 +615,10 @@ another commit refuses with `ref-conflict`.
 JSON output uses `brigade.runs_tasks_integrate.v1`, with `run_id`,
 `request_id`, `check`, `status` (`created`, `checked`, `already-integrated`),
 `base_sha`, `integration_id`, `ref`, `integration_commit`, `integration_tree`,
-`verification_receipt_sha256`, `task_ids`, `candidate_commits`, and `refusal`
-(`null` on success). The verification receipt is temporary. Verification
-refusals include `integration_tree` and exit 2.
+`task_ids`, `candidate_commits`, and `refusal` (`null` on success). Write-mode
+success also includes `verification_receipt_sha256` for the saved receipt.
+Check mode discards its fresh receipt. Verification refusals include
+`integration_tree` and exit 2.
 
 
 ## Disposal

@@ -21,11 +21,9 @@ Every commit this module writes is stamped with the pinned base commit's
 timestamp, so the same selection always produces the same commit. That is what
 makes a crash between the ref and the record repairable instead of permanent.
 
-The result is recorded before it is published to the journal: one exclusive
-``brigade.batch_integration.v1`` sidecar, then one ``task.integrated`` fact per
-task, in the caller's given order. A crash between them is repaired by running
-the same command again, because the record and the ref are the authority and the
-missing facts are a deterministic suffix.
+The coordinator receipt and its ``brigade.batch_integration.v1`` binding are
+durable before the ref and ordered ``task.integrated`` facts. A repeat run
+verifies the same tree and can finish the missing suffix.
 """
 
 from __future__ import annotations
@@ -44,6 +42,7 @@ from typing import Any, Iterator, Sequence
 
 from . import (
     localio,
+    receipt_schema,
     run_batch_artifacts,
     run_batch_verification,
     run_batch_workspace,
@@ -198,6 +197,10 @@ def record_name(identity: str) -> str:
     return f"{RECORD_PREFIX}{identity}.json"
 
 
+def _receipt_name(plan: Plan) -> str:
+    return f"{RECORD_PREFIX}{plan.integration_id}-receipt.json"
+
+
 def _git(
     args: list[str],
     *,
@@ -219,15 +222,17 @@ def _git_line(args: list[str], *, cwd: Path) -> str:
     return result.stdout.strip()
 
 
-def _bounded_bytes(path: Path) -> bytes | None:
+def _bounded_bytes(path: Path, *, private: bool = False) -> bytes | None:
     """Read a regular, bounded file without following a symlinked final component."""
     try:
-        fd = run_journal._open_nofollow(path, os.O_RDONLY)
+        fd = run_journal._open_nofollow(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except (OSError, run_journal.RunJournalError):
         return None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_READ_BYTES:
+            return None
+        if private and os.name == "posix" and info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
             return None
         chunks: list[bytes] = []
         remaining = info.st_size
@@ -385,14 +390,18 @@ def _artifact_candidate(
     return candidate
 
 
-def _verify_candidate(workspace: Path, run_id: str, task_id: str, candidate: str, base_sha: str) -> None:
-    """The task branch still holds the recorded candidate, which descends from base."""
+def _require_candidate_tip(workspace: Path, run_id: str, task_id: str, candidate: str) -> None:
     branch = run_batch_workspace.branch_name(run_id, task_id)
     tip = _git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"], cwd=workspace)
     if tip.code != 0 or tip.stdout.strip() != candidate:
         raise IntegrationError(
             CANDIDATE_MOVED, f"task {task_id} branch no longer holds its candidate", task_ids=[task_id]
         )
+
+
+def _verify_candidate(workspace: Path, run_id: str, task_id: str, candidate: str, base_sha: str) -> None:
+    """The task branch still holds the recorded candidate, which descends from base."""
+    _require_candidate_tip(workspace, run_id, task_id, candidate)
     ancestor = _git(["merge-base", "--is-ancestor", base_sha, candidate], cwd=workspace)
     if ancestor.code == 1:
         raise IntegrationError(
@@ -621,8 +630,8 @@ def _create_ref(plan: Plan, commit: str) -> None:
     raise IntegrationError(GIT_FAILED, "integration ref could not be created")
 
 
-def _record(plan: Plan, commit: str) -> dict[str, Any]:
-    return {
+def _record(plan: Plan, commit: str, digest: str | None = None) -> dict[str, Any]:
+    record = {
         "schema": RECORD_SCHEMA,
         "status": STATUS_CREATED,
         "integration_id": plan.integration_id,
@@ -637,6 +646,9 @@ def _record(plan: Plan, commit: str) -> dict[str, Any]:
         "integration_commit": commit,
         "ref": plan.ref,
     }
+    if digest is not None:
+        record.update(verification_receipt_ref=_receipt_name(plan), verification_receipt_sha256=digest)
+    return record
 
 
 def _read_record(plan: Plan) -> dict[str, Any] | None:
@@ -653,21 +665,24 @@ def _read_record(plan: Plan) -> dict[str, Any] | None:
         return None
     try:
         document = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise IntegrationError(RECORD_CONFLICT, f"{path.name} is not valid JSON") from exc
     if not isinstance(document, dict):
         raise IntegrationError(RECORD_CONFLICT, f"{path.name} is not an integration record")
     return document
 
 
-def _verify_record(plan: Plan, record: dict[str, Any]) -> str:
-    """The record must describe exactly this selection, and nothing else."""
+def _verify_record(plan: Plan, record: dict[str, Any]) -> tuple[str, str | None]:
+    """Validate either the original record or one that binds private evidence."""
     commit = record.get("integration_commit")
     if not isinstance(commit, str) or _SHA_RE.fullmatch(commit) is None:
         raise IntegrationError(RECORD_CONFLICT, f"integration record for {plan.integration_id} names no commit")
-    if record != _record(plan, commit):
+    digest = record.get("verification_receipt_sha256")
+    if digest is not None and (not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest)):
+        raise IntegrationError(RECORD_CONFLICT, "integration record has an invalid receipt digest")
+    if record != _record(plan, commit, digest):
         raise IntegrationError(RECORD_CONFLICT, f"integration record for {plan.integration_id} does not match")
-    return commit
+    return commit, digest
 
 
 def _present(plan: Plan, commit: str) -> set[str]:
@@ -717,22 +732,24 @@ def _append_facts(plan: Plan, commit: str) -> list[str]:
     return missing
 
 
-def _verify_ref(plan: Plan, commit: str) -> None:
-    """The recorded ref must still hold the recorded commit, or be created with CAS."""
+def _check_result_ref(plan: Plan, commit: str, *, recorded: bool) -> str | None:
     current = _ref_commit(plan)
-    if current is not None:
-        if current != commit:
-            raise IntegrationError(REF_CONFLICT, f"{plan.ref} already exists at another commit")
-        return
-    cas = _git(["update-ref", plan.ref, commit, _ZERO_SHA], cwd=plan.workspace)
-    if cas.code == 0:
-        return
-    if _ref_commit(plan) is not None:
-        raise IntegrationError(REF_CONFLICT, f"{plan.ref} already exists at another commit")
-    raise IntegrationError(GIT_FAILED, "integration ref could not be restored")
+    if current is not None and current != commit:
+        code = REF_CONFLICT if recorded else REF_EXISTS
+        raise IntegrationError(code, f"{plan.ref} already exists at another commit")
+    return current
 
 
-def _payload(plan: Plan, *, commit: str | None, tree: str, digest: str, status: str, check: bool) -> dict[str, Any]:
+def _check_refs(plan: Plan, commit: str, *, recorded: bool) -> str | None:
+    """Recheck the selected tips and result ref after the verifier releases control."""
+    for task_id, candidate in plan.candidates.items():
+        _require_candidate_tip(plan.workspace, plan.run_id, task_id, candidate)
+    return _check_result_ref(plan, commit, recorded=recorded)
+
+
+def _payload(
+    plan: Plan, *, commit: str | None, tree: str, status: str, check: bool, digest: str | None = None
+) -> dict[str, Any]:
     return {
         "schema": CLI_SCHEMA,
         "run_id": plan.run_id,
@@ -744,7 +761,7 @@ def _payload(plan: Plan, *, commit: str | None, tree: str, digest: str, status: 
         "ref": None if check else plan.ref,
         "integration_commit": commit,
         "integration_tree": tree,
-        "verification_receipt_sha256": digest,
+        **({"verification_receipt_sha256": digest} if digest is not None else {}),
         "task_ids": list(plan.task_ids),
         "candidate_commits": [
             {"task_id": task_id, "candidate_commit": candidate}
@@ -754,20 +771,55 @@ def _payload(plan: Plan, *, commit: str | None, tree: str, digest: str, status: 
     }
 
 
-def _ref_holds(plan: Plan, commit: str) -> bool:
-    return _ref_commit(plan) == commit
+def _receipt_digest(plan: Plan, receipt: object, commit: str, tree: str) -> str | None:
+    """Validate canonical coordinator evidence for this exact integration."""
+    if not isinstance(receipt, dict) or (
+        receipt.get("schema_version") != receipt_schema.VERIFY_RECEIPT_SCHEMA_VERSION
+        or receipt.get("producer_run_id") != plan.run_id
+        or receipt.get("producer_attempt_id") != plan.integration_id
+        or receipt.get("status") != "completed"
+        or receipt.get("tree_fingerprint") != tree
+        or receipt.get("tree_fingerprint_after") != tree
+        or receipt.get("tree_fingerprint_head") != commit
+        or receipt.get("baseline_commit") != commit
+        or receipt.get("tree_stable") is not True
+    ):
+        return None
+    commands = receipt.get("commands")
+    if not isinstance(commands, list) or len(commands) != 1 or not isinstance(command := commands[0], dict):
+        return None
+    if command.get("status") != "completed" or type(command.get("exit_code")) is not int or command["exit_code"] != 0:
+        return None
+    digests = receipt.get("digests")
+    if not isinstance(digests, dict) or digests.get("algorithm") != "sha256":
+        return None
+    digest = digests.get("receipt_sha256")
+    if isinstance(digest, str) and digest == localio.canonical_json_digest(receipt, exclude_keys={"digests"}):
+        return digest
+    return None
 
 
-def _require_verification(plan: Plan, quarantine: Path, commit: str, tree: str) -> str:
-    result = run_batch_verification.verify_commit(quarantine, plan.base_sha, commit, tree, plan.integration_id)
+def _require_verification(plan: Plan, quarantine: Path, commit: str, tree: str) -> tuple[str, bytes]:
+    result = run_batch_verification.verify_commit(
+        quarantine, plan.base_sha, commit, tree, plan.run_id, plan.integration_id
+    )
     summary = result.get("verification")
     if isinstance(summary, dict):
         if summary.get("status") == "completed":
-            digest = summary.get("receipt_sha256")
-            if (summary.get("tree"), summary.get("commit")) == (tree, commit) and (
-                isinstance(digest, str) and _DIGEST_RE.fullmatch(digest)
+            receipt = result.get("receipt")
+            if isinstance(receipt, dict) and (
+                (digest := _receipt_digest(plan, receipt, commit, tree)) is not None
+                and digest == summary.get("receipt_sha256")
             ):
-                return digest
+                data = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode("utf-8")
+                if len(data) > _MAX_READ_BYTES:
+                    raise IntegrationError(
+                        VERIFICATION_UNAVAILABLE,
+                        "integration verification receipt exceeds storage limit",
+                        task_ids=plan.task_ids,
+                        tree=tree,
+                    )
+                return digest, data
         code = summary.get("exit_code")
         detail = (
             f"verifier failed (exit {code})"
@@ -781,26 +833,54 @@ def _require_verification(plan: Plan, quarantine: Path, commit: str, tree: str) 
     )
 
 
-def _write_record(plan: Plan, commit: str) -> None:
-    """Record the integration before the ref is created.
+def _read_receipt_digest(plan: Plan, commit: str, tree: str, expected: str | None = None) -> str | None:
+    """Read only the integration's fixed receipt name, never one supplied by a record."""
+    path = plan.run_dir / _receipt_name(plan)
+    raw = _bounded_bytes(path, private=True)
+    if raw is None and expected is None and not os.path.lexists(path):
+        return None
+    try:
+        digest = _receipt_digest(plan, json.loads(raw), commit, tree) if raw is not None else None
+    except (ValueError, RecursionError):
+        digest = None
+    if digest is None or (expected is not None and digest != expected):
+        raise IntegrationError(RECORD_CONFLICT, "integration verification receipt is missing, invalid, or mismatched")
+    return digest
 
-    Writing the record first means a crash between the two leaves a recorded
-    integration whose ref is still missing, which the record path repairs. The
-    other order would leave a ref with no record, which only the deterministic
-    commit and the compare-and-swap reconciliation can recognize.
-    """
+
+def _retain_receipt(plan: Plan, commit: str, tree: str, digest: str, data: bytes) -> str:
+    """Publish the actual receipt before recording its reference."""
     try:
-        localio.write_json_exclusive(plan.run_dir / record_name(plan.integration_id), _record(plan, commit))
-    except FileExistsError:
-        # A concurrent caller wrote the same record first.
-        existing = _read_record(plan)
-        if existing is None or _verify_record(plan, existing) != commit:
-            raise IntegrationError(
-                RECORD_CONFLICT, f"integration record for {plan.integration_id} does not match"
-            ) from None
-    except OSError as exc:
-        raise IntegrationError(GIT_FAILED, "integration record could not be written") from exc
+        path = plan.run_dir / _receipt_name(plan)
+        try:
+            localio.write_bytes_exclusive(path, data)
+        except FileExistsError:
+            # A previous attempt can leave valid evidence before its record.
+            existing = _read_receipt_digest(plan, commit, tree)
+            if existing is None:
+                raise IntegrationError(RECORD_CONFLICT, "integration verification receipt disappeared") from None
+            digest = existing
+        run_journal._fsync_directory(plan.run_dir)
+        return digest
+    except (OSError, run_journal.RunJournalError) as exc:
+        raise IntegrationError(GIT_FAILED, "integration verification receipt could not be retained") from exc
+
+
+def _write_record(plan: Plan, commit: str, digest: str, previous: dict[str, Any] | None) -> None:
+    """Publish the exact receipt binding, upgrading an original record under the run lock."""
+    path = plan.run_dir / record_name(plan.integration_id)
+    expected = _record(plan, commit, digest)
     try:
+        if previous is None:
+            try:
+                localio.write_json_exclusive(path, expected)
+            except FileExistsError:
+                if _read_record(plan) != expected:
+                    raise IntegrationError(RECORD_CONFLICT, "integration record changed") from None
+        else:
+            if _read_record(plan) != previous:
+                raise IntegrationError(RECORD_CONFLICT, "integration record changed")
+            localio.write_json(path, expected)
         run_journal._fsync_directory(plan.run_dir)
     except (OSError, run_journal.RunJournalError) as exc:
         raise IntegrationError(GIT_FAILED, "integration record could not be recorded") from exc
@@ -808,7 +888,7 @@ def _write_record(plan: Plan, commit: str) -> None:
 
 def _integrate(plan: Plan, *, check: bool) -> dict[str, Any]:
     record = _read_record(plan)
-    recorded = _verify_record(plan, record) if record is not None else None
+    recorded, bound_digest = _verify_record(plan, record) if record is not None else (None, None)
     objects = _objects_dir(plan.workspace)
     with _quarantine(plan, objects) as quarantine:
         extra_env = _quarantine_env(plan, objects, check=check)
@@ -816,35 +896,41 @@ def _integrate(plan: Plan, *, check: bool) -> dict[str, Any]:
         commit = _final_commit(plan, quarantine, tree, extra_env)
         if recorded is not None and recorded != commit:
             raise IntegrationError(RECORD_CONFLICT, "integration record names a different merged commit")
-        existing = _ref_commit(plan)
-        if existing is not None and existing != commit:
-            code = REF_CONFLICT if recorded is not None else REF_EXISTS
-            raise IntegrationError(code, f"{plan.ref} already exists at {existing}")
-        digest = _require_verification(plan, quarantine, commit, tree)
+        _check_result_ref(plan, commit, recorded=record is not None)
+        _read_receipt_digest(plan, commit, tree, bound_digest)
+        digest, receipt = _require_verification(plan, quarantine, commit, tree)
         if not check:
             _require_present(plan, commit)
     if check:
-        complete = (
-            recorded is not None and _ref_holds(plan, commit) and len(_present(plan, commit)) == len(plan.task_ids)
-        )
+        facts_complete = recorded is not None and len(_present(plan, commit)) == len(plan.task_ids)
+        _read_receipt_digest(plan, commit, tree, bound_digest)
+        existing = _check_refs(plan, commit, recorded=record is not None)
         return _payload(
             plan,
             commit=recorded,
             tree=tree,
-            digest=digest,
-            status=STATUS_ALREADY if complete else STATUS_CHECKED,
+            status=STATUS_ALREADY if facts_complete and existing == commit else STATUS_CHECKED,
             check=True,
         )
-    if recorded is None:
-        existing = _ref_commit(plan)
-        if existing is not None and existing != commit:
-            raise IntegrationError(REF_EXISTS, f"{plan.ref} already exists at {existing}")
-        _write_record(plan, commit)
-        if existing is None:
-            _create_ref(plan, commit)
+    _check_refs(plan, commit, recorded=record is not None)
+    if bound_digest is None:
+        digest = _retain_receipt(plan, commit, tree, digest, receipt)
+        _check_refs(plan, commit, recorded=record is not None)
+        _write_record(plan, commit, digest, record)
     else:
-        _verify_ref(plan, commit)
+        digest = bound_digest
+        _read_receipt_digest(plan, commit, tree, digest)
+        # A previous attempt may have published the record but failed its fsync.
+        try:
+            run_journal._fsync_directory(plan.run_dir)
+        except (OSError, run_journal.RunJournalError) as exc:
+            raise IntegrationError(GIT_FAILED, "integration record could not be recorded") from exc
+    existing = _check_refs(plan, commit, recorded=True)
+    if existing is None:
+        _create_ref(plan, commit)
     appended = _append_facts(plan, commit)
+    if _check_refs(plan, commit, recorded=True) is None:
+        raise IntegrationError(REF_CONFLICT, "integration ref disappeared")
     status = STATUS_CREATED if recorded is None or appended else STATUS_ALREADY
     return _payload(plan, commit=commit, tree=tree, digest=digest, status=status, check=False)
 
@@ -939,7 +1025,7 @@ def render(payload: dict[str, Any]) -> str:
         lines.insert(3, f"commit: {payload['integration_commit']}")
         lines.insert(3, f"ref: {ref}")
     if payload["status"] == STATUS_ALREADY:
-        lines.append("already integrated; nothing was written")
+        lines.append("already integrated")
     if ref is not None:
         lines.append(f"Inspect it with: git log {ref}")
         lines.append(f"Merge it yourself with: git merge {ref}")
