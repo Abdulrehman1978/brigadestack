@@ -7,6 +7,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -418,6 +419,53 @@ def test_hub_rejects_malformed_rex_metadata(value, hub_conn, git_repo):
     with pytest.raises(fleet_hub.FleetHubError, match=r"session field 'rex_block' must"):
         fleet_hub_sessions.handle_session(hub_conn, {**body, "rex_block": value}, caller_node=HUB_NODE)
     assert fleet_hub_sessions.list_sessions(hub_conn) == []
+
+
+@pytest.mark.parametrize("cloud_context_last", [False, True])
+def test_v51_repair_preserves_session_and_adds_rex_metadata(tmp_path, git_repo, cloud_context_last):
+    fixture = Path(__file__).resolve().parents[1] / "engines/hub/schema/upgrade-fixtures/schema-51-before-rex.sql"
+    path = tmp_path / "hub.db"
+    snapshot = presence.build_snapshot(git_repo, harness="t3", session_id="legacy-session")
+    body = fleet_client._session_request_body(snapshot, action="upsert")
+    link = {"harness": "codex", "session_id": "provider-session"}
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript(fixture.read_text(encoding="utf-8"))
+        assert conn.execute("PRAGMA user_version").fetchone() == (51,)
+        if cloud_context_last:
+            conn.execute("ALTER TABLE interactive_sessions DROP COLUMN cloud_context_json")
+            conn.execute("ALTER TABLE interactive_sessions ADD COLUMN cloud_context_json TEXT")
+        conn.execute(
+            "INSERT INTO interactive_sessions (node_id, harness, session_id, repo_identity, identity_scope, "
+            "repo_label, checkout_path, branch, dirty_paths_json, dirty_truncated, state, started_at, "
+            "heartbeat_at, ttl_seconds, expires_at, provider_link_json) "
+            "VALUES (?, 't3', 'legacy-session', ?, ?, ?, ?, 'old-branch', '[\"src/file.py\"]', 1, 'active', "
+            "'2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 900, 1767226500, ?)",
+            (
+                HUB_NODE,
+                body["repo_identity"],
+                body["identity_scope"],
+                body["repo_label"],
+                body["checkout_path"],
+                json.dumps(link),
+            ),
+        )
+        before = conn.execute("SELECT * FROM interactive_sessions").fetchone()
+
+    with closing(fleet_hub.init_db(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (51,)
+        assert conn.execute("SELECT * FROM interactive_sessions").fetchone() == (*before, None)
+        (legacy,) = fleet_hub_sessions.list_sessions(conn, include_all=True)
+        assert legacy["provider_link"] == link
+        assert legacy["dirty_paths"] == ["src/file.py"]
+        assert set(presence.REX_PRESENCE_FIELDS).isdisjoint(legacy)
+        status, reply = fleet_hub_sessions.handle_session(conn, {**body, "rex_block": "block-a"}, caller_node=HUB_NODE)
+        assert status == 200
+        assert reply["session"]["rex_block"] == "block-a"
+        assert reply["session"]["provider_link"] == link
+
+    with closing(fleet_hub.init_db(path)) as conn:
+        (updated,) = fleet_hub_sessions.list_sessions(conn, include_all=True)
+        assert updated == reply["session"]
 
 
 def _upsert_at(conn: sqlite3.Connection, monkeypatch, when: float) -> None:
