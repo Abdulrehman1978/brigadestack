@@ -266,6 +266,24 @@ draft's origin metadata as recorded. A transient publication failure after the
 claim leaves the draft in review. A busy publication lock leaves the draft
 pending for the next ingest run.
 
+#### Causal parent for card drafts
+
+For a card draft, pass `--causal-parent KIND:ID` to `brigade handoff draft`.
+The writer resolves the named artifact in the source workspace and constructs a
+handoff receipt with the parent's canonical digest. The origin stamp covers
+the receipt digest alongside the exact Markdown bytes and publication
+identity. The existing workspace key signs the stamp.
+
+The content-policy card filing path checks the receipt against the signed
+digest and resolves its parent again before retaining the checked receipt in
+the committed decision. Missing or changed evidence leaves lineage unknown.
+Filing eligibility, content checks, and stamp consumption follow their usual
+rules. An unresolved selector leaves the draft unbound.
+
+This covers the built-in draft writer and the content-policy card journal.
+Older drafts, other writers, reviewed re-apply, and non-card actions are
+outside this coverage. See [local rollback preview](memory-care.md#local-rollback-preview).
+
 ### Threat model
 
 The signer, its observations, the fixed key file, and Brigade's consumed-stamp

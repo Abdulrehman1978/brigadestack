@@ -134,6 +134,8 @@ def file_card(
     sections: dict[str, str],
     origin: handoff_origin.VerifiedOrigin,
     *,
+    source: Path,
+    handoff: Path,
     claim_origin: Callable[[], bool],
     card_ids: ingest.CardIdIndex,
     dry_run: bool,
@@ -183,6 +185,7 @@ def file_card(
                     def write_card(_path: Path, data: bytes, publish: Callable[[bytes, bool], None] = publish) -> None:
                         publish(data, before is not None)
 
+                    receipt = handoff_origin.checked_causal_receipt(source, handoff, origin)
                     journal.commit(
                         owner,
                         kind="inbox",
@@ -193,6 +196,7 @@ def file_card(
                         rollback=rollback,
                         metadata={
                             "decision": "content-policy",
+                            **({"handoff_receipt": receipt} if receipt is not None else {}),
                             "unstamped": origin.unstamped,
                             "origin": {
                                 field: getattr(origin, field) for field in handoff_origin.Origin.__dataclass_fields__

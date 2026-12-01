@@ -113,6 +113,9 @@ def register(sub: argparse._SubParsersAction) -> None:
         default=None,
         help="Read suggested content from a file. One of --content/--content-file is required.",
     )
+    p_handoff_draft.add_argument(
+        "--causal-parent", metavar="KIND:ID", help="Bind a checked local causal parent to a card draft."
+    )
     p_handoff_draft.add_argument("--id", dest="draft_id", default=None, help="Stable id slug to use in the filename.")
     p_handoff_draft.add_argument("--force", action="store_true", help="Overwrite an existing generated draft path.")
     p_handoff_draft.add_argument(
@@ -329,6 +332,7 @@ def _dispatch_impl(args) -> int:
             workspace=args.workspace,
             expected_sha=args.expected_sha,
             superseded_preference=args.superseded_preference,
+            causal_parent=args.causal_parent,
         )
     if args.handoff_command == "list":
         return handoff_cmd.list_drafts(

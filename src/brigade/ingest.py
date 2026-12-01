@@ -287,8 +287,7 @@ def ingest_into(
         print(f"brigade ingest: no handoff inbox at {legacy}", file=sys.stderr)
         return NO_HANDOFF_INBOX
 
-    # Read the cards' ids once for the whole run. Each promoted card is added to it,
-    # so two handoffs in one run cannot both claim an id.
+    # Seed the ID index once and update it after each promotion to prevent collisions.
     card_ids = CardIdIndex(owner)
     pending: list[ingest_near_duplicate.Pending] = []
     # A draft in one of the owner's own inboxes may carry no stamp at all.
@@ -383,7 +382,6 @@ def ingest_into(
                 if filing_eligible and digest in stats.seen_digests:
                     if not dry_run:
                         _archive(path, processed_dir, sha)
-                        # An unstamped origin published no stamp of its own to remove.
                         if not unstamped:
                             assert sidecar is not None
                             handoff_origin.remove_stamp(sidecar)
@@ -405,7 +403,6 @@ def ingest_into(
                         card_ids=card_ids,
                         routing=routing,
                     )
-                # Keep a card's claim inside its publication lock.
                 if filing_eligible and outcome.kind not in {"promoted", "reinforced"} and not dry_run:
                     if not claim_origin():
                         outcome = Outcome("inboxed", code="origin-review-required")
@@ -427,6 +424,7 @@ def ingest_into(
                     if filing_eligible and outcome.kind in {"promoted", "reinforced"}
                     else None,
                     policy_origin=origin if content_policy else None,
+                    source=source,
                 )
                 if not dry_run and sidecar is not None and not unstamped and action.kind in _HANDLED_KINDS:
                     handoff_origin.remove_stamp(sidecar)
@@ -445,8 +443,7 @@ def ingest_into(
             except OSError:
                 _record_failure(stats, path, "io-error")
                 continue
-            # Only published, appended or archived content counts as handled;
-            # retryable skips must stay pending and cannot suppress duplicates.
+            # Retryable skips stay pending and cannot suppress duplicates.
             if filing_eligible and action.kind in _HANDLED_KINDS:
                 stats.seen_digests.add(digest)
             stats.processed += 1
@@ -1191,6 +1188,7 @@ def _execute(
     claim_origin: Callable[[], bool] | None = None,
     pending: list[ingest_near_duplicate.Pending] | None = None,
     policy_origin: handoff_origin.VerifiedOrigin | None = None,
+    source: Path | None = None,
 ) -> Action:
     from .inbox_lock import InboxLockTimeout
     from .memory_evidence_log import log_match
@@ -1204,12 +1202,14 @@ def _execute(
     if policy_origin is not None and outcome.kind == "promoted":
         from .ingest_content_policy import file_card
 
-        assert card_ids is not None and claim_origin is not None
+        assert card_ids is not None and claim_origin is not None and source is not None
         refusal = file_card(
             outcome,
             target,
             sections,
             policy_origin,
+            source=source,
+            handoff=handoff_path,
             claim_origin=claim_origin,
             card_ids=card_ids,
             dry_run=dry_run,

@@ -193,6 +193,9 @@ def main(argv=None) -> int:
         # A selected-project preview must not persist global failure state or
         # read update caches and launch refreshes, including on safe refusal.
         return func(args)
+    if args.command == "memory" and args.memory_command == "care" and args.memory_care_command == "rollback-preview":
+        # The preview also leaves global diagnostics and update state untouched.
+        return func(args)
     from .. import bug_last_error
 
     command = bug_last_error.command_path(parser, parse_argv)
