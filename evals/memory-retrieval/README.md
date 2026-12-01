@@ -5,6 +5,9 @@ fixture corpus. This is the gate named by ROADMAP "Retrieval honesty": optional
 on-device semantic retrieval lands only if it beats the grep baseline on the
 hard query categories, not merely by tying on easy exact-match queries.
 
+The [decision and code citation evaluation](decision-citations/README.md)
+measures decision recall and revision-resolvable citations on held-out questions.
+
 ## Run
 
 From a Brigade checkout with the package installed editable:
