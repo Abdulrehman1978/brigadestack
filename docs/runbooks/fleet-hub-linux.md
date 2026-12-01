@@ -27,9 +27,10 @@ disposable Python container.
 
 Install Python 3.11 or newer, its `venv` support, and `curl` with the host's
 package manager. The Python interpreter must load SQLite with the WAL-reset
-fix. The command below checks for SQLite 3.51.3 or later. The [SQLite runtime
-section](fleet-hub-proxmox.md#check-the-sqlite-runtime-before-starting-the-hub)
-explains how to verify an upstream or distribution backport.
+fix. This check accepts SQLite 3.51.3 or later and the upstream backport
+releases 3.50.7 and 3.44.6. For a distribution backport with an older version
+string, confirm the fix in the vendor package changelog before continuing.
+See the [linked runtime check](fleet-hub-proxmox.md#check-the-sqlite-runtime-before-starting-the-hub).
 
 ```bash
 python3 - <<'PY'
@@ -40,8 +41,9 @@ print("Python:", sys.version.split()[0])
 print("linked SQLite:", sqlite3.sqlite_version)
 if sys.version_info < (3, 11):
     raise SystemExit("Python 3.11+ is required")
-if sqlite3.sqlite_version_info < (3, 51, 3):
-    raise SystemExit("linked SQLite 3.51.3+ with the WAL-reset fix is required")
+upstream_backports = {(3, 44, 6), (3, 50, 7)}
+if sqlite3.sqlite_version_info < (3, 51, 3) and sqlite3.sqlite_version_info not in upstream_backports:
+    raise SystemExit("verify a vendor WAL-reset backport or select a fixed SQLite runtime")
 PY
 ```
 
@@ -92,17 +94,18 @@ read or write access to the file.
 ## 3. Test in the foreground
 
 Stop any existing Hub using this database. Start the pinned executable as the
-service account, while root supplies the protected environment:
+service account. The command starts with a clean environment and passes the
+token to the Hub through that process's environment.
 
 ```bash
-(
+env -i PATH=/usr/bin:/bin HOME=/var/lib/brigade-hub /bin/bash -c '
   set -a
   . /etc/brigade-hub/hub.env
   set +a
-  exec runuser -u brigade-hub -- \
+  exec runuser --preserve-environment -u brigade-hub -- \
     /opt/brigade-hub/venv/bin/brigade fleet serve \
     --host 127.0.0.1 --port 3774 --db /var/lib/brigade-hub/fleet-hub.db
-)
+'
 ```
 
 In another terminal, verify liveness:
