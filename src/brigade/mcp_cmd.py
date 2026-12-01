@@ -245,8 +245,21 @@ def _legacy_leftovers(servers: dict[str, CanonicalServer]) -> dict[str, str]:
     return {old: new for old, new in LEGACY_SERVER_KEYS.items() if new in servers and old not in servers}
 
 
+def _renamed_engine_command(command: str | None, new_key: str) -> str | None:
+    """Migrate a matching bare engine command as part of the catalog rename."""
+    canonical = component_manifest.COMPONENT_FAMILIES.get(command) if command is not None else None
+    return canonical if canonical in (new_key, f"{new_key}-mcp") else command
+
+
 def _renamed_servers(servers: dict[str, CanonicalServer], renames: dict[str, str]) -> dict[str, CanonicalServer]:
-    return {renames.get(key, key): replace(server, name=renames.get(key, key)) for key, server in servers.items()}
+    renamed = {}
+    for old, server in servers.items():
+        new = renames.get(old)
+        if new is None:
+            renamed[old] = server
+        else:
+            renamed[new] = replace(server, name=new, command=_renamed_engine_command(server.command, new))
+    return renamed
 
 
 def _blocked_legacy_cleanup(
@@ -272,7 +285,13 @@ def _legacy_server_note(old: str, new: str) -> str:
 
 def _renamed_catalog_bytes(path: Path, renames: dict[str, str]) -> bytes:
     doc = json.loads(path.read_text())
-    doc["servers"] = {renames.get(key, key): value for key, value in doc["servers"].items()}
+    servers = doc["servers"]
+    for old, new in renames.items():
+        entry = servers.pop(old)
+        command = entry.get("command")
+        if isinstance(command, str):
+            entry["command"] = _renamed_engine_command(command, new)
+        servers[new] = entry
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 

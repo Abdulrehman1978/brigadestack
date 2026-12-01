@@ -89,17 +89,9 @@ def test_both_evidence_layouts_warn_and_the_canonical_set_wins(tmp_path, legacy_
         ("MISELEDGER_BIN", "BRIGADE_EVIDENCE_BIN"),
     ],
 )
-def test_legacy_variables_are_info_and_conflicts_warn_without_stderr(tmp_path, capsys, legacy, canonical):
-    env = {**_evidence_env(tmp_path), legacy: "/opt/engine"}
-    [(status, _name, detail, _scope)] = engine_paths.legacy_findings(tmp_path, env=env)
-    assert status == "INFO" and legacy in detail and canonical in detail and "v0.33.0" in detail
-
-    env[canonical] = "/opt/engine"
-    assert engine_paths.legacy_findings(tmp_path, env=env)[0][0] == "INFO"
-
-    env[canonical] = "/opt/other"
-    [(status, _name, detail, _scope)] = engine_paths.legacy_findings(tmp_path, env=env)
-    assert status == "WARN" and "refused" in detail
+def test_doctor_ignores_retired_executable_overrides(tmp_path, capsys, legacy, canonical):
+    env = {**_evidence_env(tmp_path), legacy: "/opt/engine", canonical: "/opt/other"}
+    assert engine_paths.legacy_findings(tmp_path, env=env) == []
     assert capsys.readouterr().err == ""
 
 
@@ -369,9 +361,10 @@ def test_mcp_sync_rename_flag_moves_catalog_key_and_owned_projection(tmp_path, c
     assert rc == 0
     servers, _, _ = mcp_cmd.load_canonical(tmp_path)
     assert set(servers) == {"brigade-code-graph"}
-    assert servers["brigade-code-graph"].command == "graphtrail-mcp"
+    assert servers["brigade-code-graph"].command == "brigade-code-graph-mcp"
     live = json.loads(native.read_text())["mcpServers"]
-    assert "brigade-code-graph" in live and LEGACY_GRAPH not in live
+    assert LEGACY_GRAPH not in live
+    assert live["brigade-code-graph"]["command"] == "brigade-code-graph-mcp"
     assert live[LEGACY_EVIDENCE] == {"command": "user-authored"}
 
 

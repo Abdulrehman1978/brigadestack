@@ -95,6 +95,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "brigade-code-graph"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ignore",
+ "libc",
+ "notify",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+ "ureq",
+]
+
+[[package]]
 name = "bstr"
 version = "1.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -354,29 +377,6 @@ dependencies = [
  "log",
  "regex-automata",
  "regex-syntax",
-]
-
-[[package]]
-name = "graphtrail"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "clap",
- "ignore",
- "libc",
- "notify",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tree-sitter",
- "tree-sitter-go",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
- "ureq",
 ]
 
 [[package]]
