@@ -194,7 +194,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_work_sweep.add_argument(
         "--isolated-scanners",
         action="store_true",
-        help="Run scanner children in a user/mount namespace so they cannot read the parent authority key. POSIX only.",
+        help="Require unprivileged Linux PID and mount namespaces for built-in scanner profiles too.",
     )
     p_work_sweep.add_argument(
         "sweep_args", nargs="*", help="Use `closeout <sweep-id|latest>` to mark a sweep reviewed."
@@ -465,7 +465,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     p_work_scanners_run.add_argument(
         "--isolated-scanners",
         action="store_true",
-        help="Run scanner children in a user/mount namespace so they cannot read the parent authority key. POSIX only; unavailable platforms stay on the crypto tier and fail this flag.",
+        help="Require unprivileged Linux PID and mount namespaces for built-in scanner profiles too.",
     )
     p_work_scanners_runs = scanners_sub.add_parser("runs", help="List local scanner run receipts.")
     p_work_scanners_runs.add_argument(
