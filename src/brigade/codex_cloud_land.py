@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypedDict
 from uuid import uuid4
 
 from . import cloud_tracker, codex_cloud, isolated_exec, proc
@@ -32,6 +32,15 @@ class LandError(ValueError):
 _PUBLISHED_STATES = frozenset({"branch-pushed", "pr-created"})
 _TASK_ID = re.compile(r"task_[A-Za-z0-9_-]{3,160}")
 _LANDING_BRANCH = re.compile(r"codex/(?:issue-(?P<issue>[1-9][0-9]*)|task)-[a-f0-9]{12}")
+_GITHUB_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_.-]{1,100}")
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+class _StagingFork(TypedDict):
+    repo: str
+    upstream: str
+    id: int
+    upstream_id: int
 
 
 _CREDENTIALS = {
@@ -125,7 +134,7 @@ def _run(
 class _LandingGit:
     """One sanitized Git context, also inherited by the trusted guard's Git calls."""
 
-    def __init__(self, target: Path, root: Path):
+    def __init__(self, target: Path, root: Path, *, staging: bool = False):
         self.target = target
         self.repository = root / "repository"
         self.repository.mkdir(mode=0o700, exist_ok=True)
@@ -317,6 +326,8 @@ class _LandingGit:
             "tag.gpgsign=false",
             f"credential.helper={helper}",
         ]
+        if staging:
+            self.config.append("http.followRedirects=false")
         # Git writes this file, so identity and paths receive Git's own escaping.
         global_config = root / "gitconfig"
         global_config.unlink(missing_ok=True)
@@ -723,7 +734,9 @@ def _resume_without_workspace(entry: dict[str, Any]) -> bool:
     Only a path that does not exist at all counts as gone. An existing path is
     left to ``_private_root``, which still refuses an unsafe workspace.
     """
-    if entry.get("landing_state") not in _PUBLISHED_STATES or not entry.get("landing_commit"):
+    state = entry.get("landing_state")
+    can_resume = state in _PUBLISHED_STATES or (state == "prepared" and "landing_staging_fork" in entry)
+    if not can_resume or not entry.get("landing_commit"):
         return False
     saved = entry.get("landing_workspace")
     if not saved:
@@ -740,7 +753,56 @@ def _resume_without_workspace(entry: dict[str, Any]) -> bool:
     return False
 
 
-def land(target: Path, task_id: str, issue: int | None = None, *, closes: bool | None = None) -> dict[str, str]:
+def _repository_name(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and _GITHUB_REPO.fullmatch(value) is not None
+        and value.split("/")[1] not in {".", ".."}
+        and not value.lower().endswith(".git")
+    )
+
+
+def _github_json(git: _LandingGit, args: list[str], reason: str) -> dict[str, Any]:
+    raw = git.tool("gh", ["api", "--hostname", "github.com", *args], git.repository, reason)
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise LandError(reason) from exc
+    if not isinstance(data, dict):
+        raise LandError(reason)
+    return data
+
+
+def _validate_staging_fork(git: _LandingGit, repo: str, fork: str, saved: object) -> _StagingFork:
+    metadata = _github_json(git, [f"repos/{fork}"], "staging-fork-lookup-failed")
+    parent = metadata.get("parent")
+    fork_id = metadata.get("id")
+    upstream_id = parent.get("id") if isinstance(parent, dict) else None
+    if (
+        metadata.get("full_name") != fork
+        or metadata.get("fork") is not True
+        or not isinstance(parent, dict)
+        or parent.get("full_name") != repo
+        or type(fork_id) is not int
+        or type(upstream_id) is not int
+        or min(fork_id, upstream_id) < 1
+        or fork_id == upstream_id
+    ):
+        raise LandError("staging-fork-identity-mismatch")
+    publication: _StagingFork = {"repo": fork, "upstream": repo, "id": fork_id, "upstream_id": upstream_id}
+    if saved is not None and publication != saved:
+        raise LandError("staging-fork-identity-mismatch")
+    return publication
+
+
+def land(
+    target: Path,
+    task_id: str,
+    issue: int | None = None,
+    *,
+    closes: bool | None = None,
+    staging_fork: str | None = None,
+) -> dict[str, str]:
     """Apply one pinned attempt in isolation, then publish its verified commit for review."""
     if os.name != "posix":
         raise LandError("unsupported-platform")
@@ -777,13 +839,30 @@ def land(target: Path, task_id: str, issue: int | None = None, *, closes: bool |
             closes = saved_closes
             if closes and issue is None:
                 raise LandError("closes-requires-issue")
-            if entry.get("pr_url"):
+            saved_fork = entry.get("landing_staging_fork")
+            if "landing_staging_fork" in entry:
+                if (
+                    not isinstance(saved_fork, dict)
+                    or not _repository_name(saved_fork.get("repo"))
+                    or not _repository_name(saved_fork.get("upstream"))
+                    or any(type(saved_fork.get(key)) is not int for key in ("id", "upstream_id"))
+                ):
+                    raise LandError("invalid-staging-fork")
+                if staging_fork is not None and staging_fork != saved_fork["repo"]:
+                    raise LandError("staging-fork-mismatch")
+                staging_fork = saved_fork["repo"]
+            elif staging_fork is not None and (
+                entry.get("pr_url")
+                or any(key in entry for key in ("landing_branch", "landing_base", "landing_issue", "landing_commit"))
+            ):
+                raise LandError("staging-fork-mismatch")
+            if staging_fork is None and entry.get("pr_url"):
                 return {"task_id": task_id, "branch": entry["branch"], "pr_url": entry["pr_url"]}
             common = _caller_git_dir(target)
             if (common / "shallow").exists():
                 raise LandError("shallow-target")
             try:
-                config = configparser.RawConfigParser(strict=False)
+                config = configparser.RawConfigParser(strict=staging_fork is not None)
                 config.read_string((common / "config").read_text(encoding="utf-8"))
                 origin = config.get('remote "origin"', "url").strip().strip('"')
             except (OSError, configparser.Error, UnicodeError) as exc:
@@ -795,17 +874,31 @@ def land(target: Path, task_id: str, issue: int | None = None, *, closes: bool |
                 raise LandError("github-origin-required")
             repo = match[1]
             canonical = f"https://github.com/{repo}.git"
+            if staging_fork is not None and (
+                not _repository_name(staging_fork) or not _repository_name(repo) or staging_fork.lower() == repo.lower()
+            ):
+                raise LandError("invalid-staging-fork")
+            if saved_fork is not None and saved_fork["upstream"] != repo:
+                raise LandError("staging-fork-mismatch")
             # A landing whose private runtime workspace expired keeps its commit on the
             # remote, so a fresh workspace is allocated exactly as a first land does.
             resumed = _resume_without_workspace(entry)
             root = _private_root(None if resumed else entry.get("landing_workspace"), target)
             try:
+                publication = None
+                if staging_fork is not None:
+                    git = _LandingGit(target, root, staging=True)
+                    publication = _validate_staging_fork(git, repo, staging_fork, saved_fork)
                 # A resumed workspace is recorded only once it holds the recorded commit,
                 # so a failed resume never leaves an empty workspace behind for a retry.
                 if not resumed:
-                    _update(target, entry, landing_workspace=str(root))
-                git = _LandingGit(target, root)
-                result = _land_locked(target, entry, issue, closes, git, root, repo, canonical, resumed=resumed)
+                    updates = {"landing_staging_fork": publication} if publication is not None else {}
+                    _update(target, entry, landing_workspace=str(root), **updates)
+                if staging_fork is None:
+                    git = _LandingGit(target, root)
+                result = _land_locked(
+                    target, entry, issue, closes, git, root, repo, canonical, resumed=resumed, publication=publication
+                )
             except BaseException:
                 # Keep a private workspace only when the registry points at it and a
                 # retry can resume from its recorded commit. Cleanup never replaces
@@ -884,9 +977,20 @@ def _conflict_pr_message(repo: str, branch: str, url: str, task_id: str, issue: 
 
 
 _PR_QUERY_LIMIT = 100
+_PR_FIELDS = "url,state,headRefName,headRefOid"
 
 
-def _recover_pr(found: str, repo: str, branch: str, commit: str, task_id: str, issue: int | None) -> str | None:
+def _recover_pr(
+    found: str,
+    repo: str,
+    branch: str,
+    commit: str,
+    task_id: str,
+    issue: int | None,
+    *,
+    fork: str | None = None,
+    base: str | None = None,
+) -> str | None:
     """The existing PR that already carries the recorded commit, if any.
 
     A merged PR with the recorded commit already landed it and is recorded as
@@ -898,9 +1002,10 @@ def _recover_pr(found: str, repo: str, branch: str, commit: str, task_id: str, i
         inventory = json.loads(found)
     except ValueError as exc:
         raise LandError("pr-recovery-failed") from exc
-    if not isinstance(inventory, list):
+    if not isinstance(inventory, list) or (fork is not None and len(inventory) >= _PR_QUERY_LIMIT):
         raise LandError("pr-recovery-failed")
     merged: str | None = None
+    active: str | None = None
     conflict: str | None = None
     for item in inventory:
         if not isinstance(item, dict):
@@ -912,6 +1017,22 @@ def _recover_pr(found: str, repo: str, branch: str, commit: str, task_id: str, i
             raise LandError("pr-recovery-failed")
         _validate_pr_url(url, repo)
         state = str(item.get("state") or "").upper()
+        if fork is not None:
+            head_repo = item.get("headRepository")
+            if (
+                not isinstance(head_repo, dict)
+                or head_repo.get("nameWithOwner") != fork
+                or item.get("headRefOid") != commit
+                or item.get("baseRefName") != "main"
+                or item.get("baseRefOid") != base
+                or state not in {"OPEN", "MERGED", "CLOSED"}
+            ):
+                raise LandError("pr-recovery-conflict")
+            if state in {"OPEN", "MERGED"}:
+                if active is not None:
+                    raise LandError("pr-recovery-conflict")
+                active = url
+            continue
         if item.get("headRefOid") != commit:
             if state == "OPEN" and conflict is None:
                 conflict = url
@@ -922,7 +1043,75 @@ def _recover_pr(found: str, repo: str, branch: str, commit: str, task_id: str, i
             merged = url
     if conflict is not None:
         raise LandError(_conflict_pr_message(repo, branch, conflict, task_id, issue))
-    return merged
+    return active if fork is not None else merged
+
+
+def _verify_fork_pr(data: dict[str, Any], publication: _StagingFork, branch: str, commit: str, base: str) -> str:
+    url = data.get("html_url")
+    if not isinstance(url, str):
+        raise LandError("invalid-pr-url")
+    _validate_pr_url(url, publication["upstream"])
+    for side, name, repo_id, ref, sha in (
+        ("base", publication["upstream"], publication["upstream_id"], "main", base),
+        ("head", publication["repo"], publication["id"], branch, commit),
+    ):
+        actual = data.get(side)
+        if not isinstance(actual, dict):
+            raise LandError("pr-ref-mismatch")
+        repository = actual.get("repo")
+        if (
+            not isinstance(repository, dict)
+            or repository.get("full_name") != name
+            or type(repository.get("id")) is not int
+            or repository["id"] != repo_id
+            or actual.get("ref") != ref
+            or actual.get("sha") != sha
+        ):
+            raise LandError("pr-ref-mismatch")
+    return url
+
+
+def _read_fork_pr(git: _LandingGit, publication: _StagingFork, url: str, branch: str, commit: str, base: str) -> str:
+    upstream = publication["upstream"]
+    _validate_pr_url(url, upstream)
+    number = url.rsplit("/", 1)[1]
+    pr = _github_json(git, [f"repos/{upstream}/pulls/{number}"], "pr-recovery-failed")
+    if _verify_fork_pr(pr, publication, branch, commit, base) != url:
+        raise LandError("pr-ref-mismatch")
+    return url
+
+
+def _remote_ref(git: _LandingGit, url: str, ref: str, *, exact: bool) -> str | None:
+    response = git.git(["ls-remote", "--refs", url, ref], git.repository, "ref-inspection-failed").split()
+    if exact and response and (len(response) != 2 or response[1] != ref or not _COMMIT_SHA.fullmatch(response[0])):
+        raise LandError("ref-inspection-failed")
+    return response[0] if response else None
+
+
+def _create_fork_pr(
+    git: _LandingGit, publication: _StagingFork, branch: str, commit: str, base: str, title: str, body: Path
+) -> str:
+    owner, name = publication["repo"].split("/")
+    pr = _github_json(
+        git,
+        [
+            "--method",
+            "POST",
+            f"repos/{publication['upstream']}/pulls",
+            "--raw-field",
+            f"head={owner}:{branch}",
+            "--raw-field",
+            f"head_repo={name}",
+            "--raw-field",
+            "base=main",
+            "--raw-field",
+            f"title={title}",
+            "--field",
+            f"body=@{body}",
+        ],
+        "pr-create-failed",
+    )
+    return _verify_fork_pr(pr, publication, branch, commit, base)
 
 
 def _land_locked(
@@ -936,26 +1125,45 @@ def _land_locked(
     canonical: str,
     *,
     resumed: bool = False,
+    publication: _StagingFork | None = None,
 ) -> dict[str, str]:
     branch_prefix = "codex/task" if issue is None else f"codex/issue-{issue}"
     branch = entry.get("landing_branch") or f"{branch_prefix}-{uuid4().hex[:12]}"
     if not isinstance(branch, str) or not _LANDING_BRANCH.fullmatch(branch):
         raise LandError("invalid-landing-branch")
+    commit = entry.get("landing_commit")
+    published = entry.get("landing_state") in _PUBLISHED_STATES
+    fork = publication["repo"] if publication is not None else None
+    destination = f"https://github.com/{fork}.git" if fork is not None else canonical
+    raw_base = entry.get("landing_base")
+    base_pin = str(raw_base or "")
+    if publication is not None:
+        if ("landing_base" in entry or commit or published or entry.get("pr_url")) and (
+            not isinstance(raw_base, str) or not _COMMIT_SHA.fullmatch(raw_base)
+        ):
+            raise LandError("invalid-landing-base")
+        if commit is not None and (not isinstance(commit, str) or not _COMMIT_SHA.fullmatch(commit)):
+            raise LandError("invalid-landing-commit")
+        if entry.get("landing_state") == "prepared" and not commit:
+            raise LandError("invalid-landing-commit")
+        if commit and not entry.get("landing_branch"):
+            raise LandError("invalid-landing-branch")
+        if entry.get("pr_url"):
+            if not commit or entry.get("branch") != branch:
+                raise LandError("pr-ref-mismatch")
+            saved_url = _read_fork_pr(git, publication, entry["pr_url"], branch, commit, base_pin)
+            return {"task_id": entry["task_id"], "branch": branch, "pr_url": saved_url}
     updates: dict[str, Any] = {"landing_branch": branch}
     if "landing_issue" not in entry:
         updates["landing_issue"] = issue
     if "landing_closes" not in entry:
         updates["landing_closes"] = closes
     _update(target, entry, **updates)
-    commit = entry.get("landing_commit")
-    published = entry.get("landing_state") in _PUBLISHED_STATES
     if published and not commit:
-        raise LandError(_missing_commit_message(canonical, branch, entry["task_id"], issue))
+        raise LandError(_missing_commit_message(destination, branch, entry["task_id"], issue))
     checkout = _reconcile_checkouts(git, root, branch, commit)
-    remote = git.git(
-        ["ls-remote", "--refs", canonical, f"refs/heads/{branch}"], git.repository, "ref-inspection-failed"
-    ).split()
-    remote_sha = remote[0] if remote else None
+    ref = f"refs/heads/{branch}"
+    remote_sha = _remote_ref(git, destination, ref, exact=publication is not None)
     local = git.git(
         ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
         git.repository,
@@ -965,16 +1173,16 @@ def _land_locked(
     if commit:
         if remote_sha and remote_sha != commit:
             raise LandError("landing-ref-mismatch")
-        if not remote_sha and published:
+        if not remote_sha and (published or (publication is not None and not local)):
             # A published landing survives only on the remote. Rebuilding it
             # would publish different content under the same branch name.
-            raise LandError(_missing_ref_message(canonical, branch, commit, entry["task_id"], issue))
+            raise LandError(_missing_ref_message(destination, branch, commit, entry["task_id"], issue))
         if not local and remote_sha:
             # A cleared runtime workspace keeps the commit only on the remote. Fetch
             # into FETCH_HEAD first: the branch ref is created only after the fetched
             # commit is verified, so a mismatch leaves no wrong ref behind for the
             # next retry.
-            git.git(["fetch", "--no-tags", canonical, f"refs/heads/{branch}"], git.repository, "fetch-failed")
+            git.git(["fetch", "--no-tags", destination, ref], git.repository, "fetch-failed")
             fetched = git.git(["rev-parse", "FETCH_HEAD"], git.repository, "inspect-failed").strip()
             if fetched != commit:
                 raise LandError("landing-ref-mismatch")
@@ -988,6 +1196,9 @@ def _land_locked(
             commit = None
             checkout = None
         else:
+            fields = _PR_FIELDS
+            if publication is not None:
+                fields += ",headRepository,baseRefName,baseRefOid"
             found = git.tool(
                 "gh",
                 [
@@ -1000,15 +1211,17 @@ def _land_locked(
                     "--state",
                     "all",
                     "--json",
-                    "url,state,headRefName,headRefOid",
+                    fields,
                     "--limit",
                     str(_PR_QUERY_LIMIT),
                 ],
                 git.repository,
                 "pr-recovery-failed",
             )
-            url = _recover_pr(found, repo, branch, commit, entry["task_id"], issue)
+            url = _recover_pr(found, repo, branch, commit, entry["task_id"], issue, fork=fork, base=base_pin)
             if url is not None:
+                if publication is not None:
+                    _read_fork_pr(git, publication, url, branch, commit, base_pin)
                 return _record_pr(target, entry, url)
     elif local or remote_sha:
         if remote_sha:
@@ -1026,9 +1239,9 @@ def _land_locked(
     # Vale configuration comes only from the trusted base commit. A retry (landing_commit
     # already recorded) lints against the base recorded when the commit was built and never
     # fetches main again. Only a landing with no recorded base fetches.
-    recorded = str(entry.get("landing_base") or "") if commit else ""
-    if recorded:
-        if not re.fullmatch(r"[0-9a-f]{40}", recorded):
+    recorded = base_pin if commit or publication is not None else ""
+    if recorded and commit:
+        if not _COMMIT_SHA.fullmatch(recorded):
             raise LandError("inspect-failed")
         base = git.git(
             ["rev-parse", "--verify", "--quiet", f"{recorded}^{{commit}}"], git.repository, "inspect-failed"
@@ -1038,6 +1251,11 @@ def _land_locked(
             raise LandError("inspect-failed")
     else:
         base = _fetch_base(git, canonical)
+        if publication is not None:
+            if recorded and recorded != base:
+                raise LandError("landing-base-mismatch")
+            if not recorded:
+                _update(target, entry, landing_base=base)
     config = _materialize_vale_config(git, root, base)
     # Vale always gets an explicit --config: the validated base .vale.ini copy, else the
     # operator's own $HOME/.vale.ini when it is a plain file they own, else a synthesized
@@ -1066,7 +1284,7 @@ def _land_locked(
             optional=True,
         ).strip()
     if not local:
-        git.git(["fetch", "--no-tags", canonical, f"refs/heads/{branch}"], git.repository, "fetch-failed")
+        git.git(["fetch", "--no-tags", destination, ref], git.repository, "fetch-failed")
         if git.git(["rev-parse", "FETCH_HEAD"], git.repository, "inspect-failed").strip() != commit:
             raise LandError("landing-ref-mismatch")
     if checkout is None:
@@ -1075,27 +1293,38 @@ def _land_locked(
         if git.git(["rev-parse", "HEAD^{tree}"], publish_tree, "inspect-failed").strip() != entry["landing_tree"]:
             raise LandError("commit-tree-mismatch")
         if not remote_sha:
-            git.git(["push", canonical, f"{commit}:refs/heads/{branch}"], publish_tree, "push-failed")
+            if publication is not None and _remote_ref(git, canonical, "refs/heads/main", exact=True) != base:
+                raise LandError("landing-base-mismatch")
+            # The empty expected ref makes this a create-only push even if another writer races us.
+            lease = [f"--force-with-lease={ref}:"] if publication is not None else []
+            git.git(["push", *lease, destination, f"{commit}:{ref}"], publish_tree, "push-failed")
         _update(target, entry, landing_state="branch-pushed", landing_commit=commit)
-        url = git.tool(
-            "gh",
-            [
-                "pr",
-                "create",
-                "--repo",
-                repo,
-                "--base",
-                "main",
-                "--head",
-                branch,
-                "--title",
-                entry["landing_title"],
-                "--body-file",
-                str(body),
-            ],
-            publish_tree,
-            "pr-create-failed",
-        ).strip()
+        if publication is not None:
+            if _remote_ref(git, destination, ref, exact=True) != commit:
+                raise LandError("landing-ref-mismatch")
+            if _remote_ref(git, canonical, "refs/heads/main", exact=True) != base:
+                raise LandError("landing-base-mismatch")
+            url = _create_fork_pr(git, publication, branch, commit, base, entry["landing_title"], body)
+        else:
+            url = git.tool(
+                "gh",
+                [
+                    "pr",
+                    "create",
+                    "--repo",
+                    repo,
+                    "--base",
+                    "main",
+                    "--head",
+                    branch,
+                    "--title",
+                    entry["landing_title"],
+                    "--body-file",
+                    str(body),
+                ],
+                publish_tree,
+                "pr-create-failed",
+            ).strip()
     finally:
         git.git(["worktree", "remove", "--force", str(publish_tree)], git.repository, "worktree-cleanup-failed")
     _validate_pr_url(url, repo)
@@ -1461,6 +1690,7 @@ def _prepare(
             git.git(["branch", "-D", branch], git.repository, "branch-cleanup-failed")
             # A concurrent entry replacement must never be overwritten during cleanup.
             try:
-                _update(target, entry, landing_branch=None, landing_commit=None, landing_state=None)
+                pinned_branch = branch if "landing_staging_fork" in entry else None
+                _update(target, entry, landing_branch=pinned_branch, landing_commit=None, landing_state=None)
             except LandError:
                 pass

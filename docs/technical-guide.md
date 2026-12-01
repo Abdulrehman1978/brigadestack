@@ -909,6 +909,23 @@ branch and keeps the issue reference or close-on-merge request. Regular `cloud s
 collection. In JSON it is the row's `next_command`, under `entries` for
 status and `ready_landings` for sync.
 
+Use `--staging-fork OWNER/REPO` to send the landing branch to an existing
+GitHub fork and open the pull request against the upstream `main` branch.
+Use the exact owner and repository spelling shown on GitHub. BrigadeStack
+checks that the fork's direct parent is the repository configured as
+`origin`. The authenticated GitHub account needs access to both repositories
+and permission to push branches to the fork and open pull requests upstream.
+
+Configure both the staging fork and upstream pull request CI so proposal code
+has no access to secrets, a write token, trusted caches, or protected
+environments. Review the workflows that run on pushes to the staging fork
+and on pull requests upstream before using the flag.
+
+Retries use the recorded fork and upstream. If a push succeeds and pull
+request creation fails, rerun the landing command to resume from the recorded
+commit. The command refuses to publish if either branch has moved and checks
+both refs before adopting an existing pull request.
+
 For detached Codex Cloud tasks, install the opt-in Care entry on the launching
 host, with `--target` set to the workspace that stores the task registry:
 

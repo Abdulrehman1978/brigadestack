@@ -1,0 +1,1 @@
+- Add `brigade run cloud land --staging-fork OWNER/REPO` to publish a Codex Cloud landing branch to a verified GitHub fork and open the pull request against upstream `main`. Retries check the recorded repository identities and both refs.
