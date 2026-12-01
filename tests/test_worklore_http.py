@@ -2726,3 +2726,237 @@ def test_owned_full_gate_checkpoint(tmp_path, monkeypatch, capsys, scenario):
             replay()
             assert "checkpoint not published" in capsys.readouterr().err
             assert snapshot()["revision"] == changed["revision"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="full gate uses a POSIX slot")
+def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, request):
+    """A handoff does not transfer the host slot held by the old verifier."""
+    import socket
+    import shutil
+
+    from brigade import worklore_client
+
+    monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
+    repo = tmp_path / "candidate"
+    repo.mkdir()
+    scripts = repo / "scripts"
+    scripts.mkdir()
+    source_scripts = Path(__file__).resolve().parents[1] / "scripts"
+    for name in ("verify", "verify_lock.py", "verify_parallel.py"):
+        shutil.copy2(source_scripts / name, scripts / name)
+    (scripts / "verify_parallel.py").rename(scripts / "fixture_parallel.py")
+
+    entered = socket.socket()
+    request.addfinalizer(entered.close)
+    entered.bind(("127.0.0.1", 0))
+    entered.listen(3)
+    entered.settimeout(10)
+    port = entered.getsockname()[1]
+    success = tmp_path / "allow-success"
+    workload = tmp_path / "workload"
+    (scripts / "verify_parallel.py").write_text(
+        "import os, socket\n"
+        "from pathlib import Path\n"
+        "from fixture_parallel import positive_setting, shard_count\n"
+        "if __name__ == '__main__':\n"
+        "    assert int(os.environ['BRIGADE_VERIFY_LOCK_HELD']) == os.getpid()\n"
+        f"    with Path({str(workload)!r}).open('a') as log: log.write('run\\n')\n"
+        f"    sock = socket.create_connection(('127.0.0.1', {port}), timeout=5)\n"
+        "    sock.settimeout(None)\n"
+        "    sock.sendall(b'entered')\n"
+        f"    if not Path({str(success)!r}).exists(): sock.recv(1)\n"
+    )
+    tools = tmp_path / "gate-tools"
+    tools.mkdir()
+    (tools / "python").symlink_to(sys.executable)
+    for name in ("ruff", "mypy"):
+        tool = tools / name
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+    for name in (
+        "verify_env.py",
+        "version_sync.py",
+        "managed_snapshot.py",
+        "template_profile_snapshot.py",
+        "shipped_file_history.py",
+    ):
+        (scripts / name).write_text("")
+    (repo / ".gitignore").write_text(".brigade/\n__pycache__/\n")
+    for command in (
+        ("init", "-q"),
+        ("remote", "add", "origin", "https://github.com/example/project.git"),
+        ("add", "."),
+        ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "Candidate"),
+    ):
+        subprocess.run(["git", *command], cwd=repo, check=True)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    slot = tmp_path / "same-seat-slot"
+    slot.touch(mode=0o600)
+    base_env = {
+        **os.environ,
+        "BRIGADE_NO_UPDATE_CHECK": "1",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        "PY": str(tools),
+        "BRIGADE_WORKLORE_ENABLED": "1",
+        "BRIGADE_VERIFY_LOCK_PATH": str(slot),
+        "BRIGADE_VERIFY_LOCK_PYTHON": sys.executable,
+        "BRIGADE_VERIFY_SLOTS": "1",
+        "BRIGADE_VERIFY_WAIT": "0",
+    }
+    base_env.pop("BRIGADE_VERIFY_LOCK_HELD", None)
+
+    with _hub(tmp_path) as hub:
+        with closing(fleet_hub.open_db(hub[2])) as conn:
+            item = store.create_item(conn, {"title": "Same-seat timeout", "kind": "repo"}, actor_id="admin")
+            tokens = {node: fleet_hub.add_node(conn, node, node)[1] for node in ("node-a", "node-b")}
+        nonces = {node: worklore_client.new_ownership_nonce() for node in tokens}
+        holders = {}
+        for node, nonce in nonces.items():
+            (tmp_path / node / ".brigade").mkdir(parents=True)
+            holders[node] = tmp_path / f"{node}.holder"
+            holders[node].write_text(nonce)
+            holders[node].chmod(0o600)
+        work_id = item["work_id"]
+        ownership_path = f"/work/items/{work_id}/ownership"
+
+        def action(revision, name, node=None, **fields):
+            headers = {"If-Match": str(revision), "Idempotency-Key": f"same-seat-{revision}-{name}"}
+            if node:
+                headers["X-Worklore-Holder"] = nonces[node]
+            status, result = _request(
+                hub,
+                "POST",
+                ownership_path,
+                body={"action": name, **fields},
+                token=tokens[node] if node else ADMIN_TOKEN,
+                extra_headers=headers,
+            )
+            assert status == 200, result
+            return result["ownership"]
+
+        action(
+            0,
+            "offer",
+            target_node="node-a",
+            exclusions=[],
+            authorization_ref="fixture-grant",
+            attempt_budget={"cap": 2, "source_ref": "fixture-budget"},
+        )
+        action(1, "accept", "node-a", generation=0)
+        scope = {"repo_identity": "example/project", "source_revision": commit, "write_scope": ["scripts"]}
+        action(
+            2,
+            "checkpoint",
+            "node-a",
+            generation=1,
+            next_action={"kind": "verify", "resume_condition": ""},
+            evidence_refs=[],
+            **scope,
+        )
+
+        argv = [
+            sys.executable,
+            "-m",
+            "brigade",
+            "fleet",
+            "work",
+            "ownership",
+            "verify",
+            work_id,
+            "--target",
+            str(repo),
+            "--timeout",
+            "8",
+            "--json",
+        ]
+
+        def node_env(node):
+            home = tmp_path / node
+            return base_env | {
+                "HOME": str(home),
+                "BRIGADE_HOME": str(home / ".brigade"),
+                "BRIGADE_FLEET_HUB_URL": f"http://{hub[0]}:{hub[1]}",
+                "BRIGADE_FLEET_NODE_TOKEN": tokens[node],
+            }
+
+        original = subprocess.Popen(
+            [*argv, "--holder-file", str(holders["node-a"])],
+            cwd=repo,
+            env=node_env("node-a"),
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            connection, _ = entered.accept()
+        except TimeoutError:
+            stdout, stderr = original.communicate(timeout=5)
+            pytest.fail(
+                f"original gate did not enter workload: rc={original.returncode} stdout={stdout!r} stderr={stderr!r}"
+            )
+        request.addfinalizer(connection.close)
+        assert connection.recv(7) == b"entered"
+        assert workload.read_text() == "run\n"
+
+        busy_a = subprocess.run(
+            [*argv, "--holder-file", str(holders["node-a"])],
+            cwd=repo,
+            env=node_env("node-a"),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        assert busy_a.returncode == 75, busy_a.stderr
+        busy_receipt = json.loads(busy_a.stdout)
+        assert busy_receipt["status"] == "busy"
+        assert workload.read_text() == "run\n"
+
+        action(4, "handoff", "node-a", generation=1, target_node="node-b")
+        action(5, "accept", "node-b", generation=1)
+        status, prepared = _request(hub, "GET", f"/work/items/{work_id}/prepared-handoff", token=tokens["node-b"])
+        assert status == 200
+        checkpoint = prepared["prepared_handoff"]["checkpoint"]
+        assert checkpoint["next_action"]["kind"] == "blocked"
+        assert any(busy_receipt["run_id"] in ref["ref"] for ref in checkpoint["evidence_refs"])
+
+        busy_b = subprocess.run(
+            [*argv, "--holder-file", str(holders["node-b"])],
+            cwd=repo,
+            env=node_env("node-b"),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        assert original.poll() is None
+        assert busy_b.returncode == 75, busy_b.stderr
+        assert json.loads(busy_b.stdout)["status"] == "busy"
+        assert workload.read_text() == "run\n"
+
+        stdout, stderr = original.communicate(timeout=10)
+        connection.close()
+        assert original.returncode == 124, stderr
+        timed_out = json.loads(stdout)
+        assert timed_out["status"] == "failed"
+        assert timed_out["commands"][0]["status"] == "timed_out"
+        assert timed_out["commands"][0]["failure_kind"] == "timeout"
+
+        success.touch()
+        fresh = subprocess.run(
+            [*argv, "--holder-file", str(holders["node-b"])],
+            cwd=repo,
+            env=node_env("node-b"),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        final_connection, _ = entered.accept()
+        assert final_connection.recv(7) == b"entered"
+        final_connection.close()
+        entered.close()
+        assert fresh.returncode == 0, fresh.stderr
+        assert json.loads(fresh.stdout)["status"] == "completed"
+        assert workload.read_text() == "run\nrun\n"
+        status, prepared = _request(hub, "GET", f"/work/items/{work_id}/prepared-handoff", token=tokens["node-b"])
+        assert status == 200
+        assert prepared["prepared_handoff"]["checkpoint"]["next_action"] == {"kind": "verify", "resume_condition": ""}
