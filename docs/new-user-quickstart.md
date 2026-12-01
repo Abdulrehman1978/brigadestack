@@ -139,6 +139,11 @@ Usually local-only:
 
 ## Try the Fleet Hub on Linux
 
+For a persistent loopback-only systemd installation, see [Fleet Hub on
+standalone Linux](runbooks/fleet-hub-linux.md). The [Proxmox
+LXC](runbooks/fleet-hub-proxmox.md) and preview [container hosting
+recipes](runbooks/fleet-hub-containers.md) cover the other hosting shapes.
+
 Use Bash, Python 3 and curl to try the default Python Hub as your regular
 user. Use `brigadestack` for the pipx bridge. If your installation exposes
 `brigade`, set `hub_cli=brigade` in the block below.
