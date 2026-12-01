@@ -7,7 +7,10 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from run import HERE, MODES, git_symbols, read_json
+if __package__:
+    from .run import HERE, K, MODES, git_symbols, read_json
+else:
+    from run import HERE, K, MODES, git_symbols, read_json
 
 
 def check_pointer(pointer, target, revision, symbols):
@@ -23,22 +26,38 @@ def check_pointer(pointer, target, revision, symbols):
     return "correct"
 
 
-def grade(report, gold):
+def grade(report, gold, corpus):
     revision = gold["revision"]
     if report["revision"] != revision:
         raise ValueError("candidate report and gold revision differ")
+    if corpus["revision"] != revision or report["k"] != K or report["scope"] != corpus["scope"]:
+        raise ValueError("candidate settings differ from fixture")
+    eligible = {c["id"]: c["decision"] for c in corpus["cards"] if c["scope"] == corpus["scope"]}
+    paths = {f["path"] for f in corpus["files"] if f["scope"] == corpus["scope"]}
+    if set(report["eligible_card_ids"]) != eligible.keys():
+        raise ValueError("reported eligible cards differ from fixture")
+    if set(report["graph_paths"]) - paths or set(report["ollama"]["embedded_card_ids"]) - eligible.keys():
+        raise ValueError("reported source or embedding inputs outside scope")
     symbols = lru_cache(maxsize=64)(git_symbols)
     questions = {}
     for question_id, items in report["questions"].items():
         target = gold["questions"][question_id]
         questions[question_id] = {}
+        if target and target["path"] not in paths:
+            raise ValueError("gold path is outside scope")
         if target and len(symbols(revision, target["path"]).get(target["symbol"], ())) != 1:
             raise ValueError(f"gold source does not resolve for {question_id}")
         for mode, entry in items.items():
             hits = entry["hits"]
-            eligible = set(report["eligible_card_ids"])
             if any(hit["id"] not in eligible for hit in hits):
                 raise ValueError("ranked result was outside the eligible corpus")
+            for hit in hits:
+                if hit["decision"] != eligible[hit["id"]]:
+                    raise ValueError("decision differs from fixture card")
+                for field in ("stored", "augmented"):
+                    if hit[field] is not None and hit[field]["path"] not in paths:
+                        raise ValueError("citation path outside scope")
+            hits = hits[:K]
             decisions = []
             if target:
                 decisions = [
@@ -85,7 +104,7 @@ def main():
     gold = read_json(HERE / "gold.json")
     if report["questions"].keys() != gold["questions"].keys():
         raise ValueError("candidate report must cover the full frozen question set")
-    print(json.dumps(grade(report, gold), indent=2))
+    print(json.dumps(grade(report, gold, read_json(HERE / "corpus.json")), indent=2))
 
 
 if __name__ == "__main__":

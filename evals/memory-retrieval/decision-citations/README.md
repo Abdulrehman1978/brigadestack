@@ -22,8 +22,10 @@ python "$eval_dir/score.py" "$out/offline.json" > "$out/offline-scored.json"
 python "$eval_dir/run.py" --ollama --output "$out/ollama.json"
 python "$eval_dir/score.py" "$out/ollama.json" > "$out/ollama-scored.json"
 
-brigade work verify run --target . --argv-json '["./scripts/verify-focused","evals/memory-retrieval/decision-citations/test_eval.py","tests/test_memory_retrieval_eval.py","tests/test_memory_bm25_search.py"]' --capture brigade-work
+brigade work verify run --target . --argv-json '["./scripts/verify-focused","tests/test_decision_citation_eval.py","tests/test_memory_retrieval_eval.py","tests/test_memory_bm25_search.py"]' --capture brigade-work
 ```
+
+The regression tests create their own disposable Git commit and run in shallow CI checkouts. Reproducing the published scores requires the pinned historical commit. The runner checks for it before ranking or embedding any cards.
 
 The default run is offline. The opt-in run requests `/api/tags` and
 `/api/embed` on loopback only. The model listing must identify the installed

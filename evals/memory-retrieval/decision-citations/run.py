@@ -205,11 +205,23 @@ def attach_ranked(ranking, cards, graph):
 def retrieve(corpus, queries, *, ollama=None):
     # Close scope before materializing the lexical corpus, making embedding
     # inputs, or reading a source blob. Code paths have their own scope check.
+    revision = corpus["revision"]
+    if (
+        not re.fullmatch(r"[0-9a-f]{40}", revision)
+        or subprocess.run(
+            ["git", "--no-replace-objects", "cat-file", "-e", f"{revision}^{{commit}}"],
+            cwd=REPO,
+            env={**sanitized_git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+            capture_output=True,
+            timeout=5,
+        ).returncode
+    ):
+        raise ValueError(f"fixture requires pinned Git commit {revision}; fetch its history before running")
     scope = corpus["scope"]
     cards = {card["id"]: card for card in corpus["cards"] if card["scope"] == scope}
     files = {file["path"]: file["area"] for file in corpus["files"] if file["scope"] == scope}
     graphs = {mode: SymbolGraph(corpus["revision"], files) for mode in MODES}
-    errors = (OSError, http.client.HTTPException, ValueError, TypeError, KeyError)
+    errors = (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, OverflowError)
     model_digest = None
     embedded_ids = []
     index_seconds = 0.0

@@ -1,23 +1,63 @@
 """Regression checks for the fixture boundary and citation grading."""
 
+import importlib
 import json
-from pathlib import Path
+import subprocess
 from urllib.error import URLError
 
 import pytest
 
-import run as bench
-from score import grade
+bench = importlib.import_module("evals.memory-retrieval.decision-citations.run")
+scorer = importlib.import_module("evals.memory-retrieval.decision-citations.score")
 
-FIXTURES = Path(__file__).resolve().parent
+FIXTURES = bench.HERE
 
 
-def load(name):
-    return json.loads((FIXTURES / name).read_text())
+@pytest.fixture(autouse=True)
+def pinned_sources(tmp_path, monkeypatch):
+    """Use a disposable commit so ordinary CI needs no historical Git objects."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for path, text in {
+        "ingest.py": "\n" * 1854 + "def _is_tracked(): pass",
+        "dot/fleet_runner.py": "class FleetRunner:\n    def call(self): pass\n    def wait(self): pass",
+        "receipt_replay.py": "def record_replay(): pass" + "\n" * 138 + "def skipped_index(): pass",
+        "fleet_hub_read_paging.py": "\n" * 53 + "def decode_cursor(): pass",
+    }.items():
+        source = tmp_path / "src" / "brigade" / path
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(text)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    monkeypatch.setattr(bench, "REPO", tmp_path)
+    monkeypatch.setattr(bench, "read_json", lambda path: load(path.name, revision))
+    monkeypatch.setattr(scorer, "read_json", bench.read_json)
+
+
+def load(name, revision=None):
+    data = json.loads((FIXTURES / name).read_text())
+    if revision and isinstance(data, dict):
+        data["revision"] = revision
+    return data
 
 
 def cases():
-    return load("corpus.json"), load("queries.json")
+    return bench.read_json(FIXTURES / "corpus.json"), load("queries.json")
 
 
 def hits(raw, question, mode="lexical"):
@@ -49,7 +89,7 @@ def test_moved_symbol_and_wrong_symbol_grading():
     corpus, queries = cases()
     queries = [q for q in queries if q["id"] in ("connector-retry", "receipt-timeout")]
     raw = bench.retrieve(corpus, queries)
-    scored = grade(raw, load("gold.json"))
+    scored = scorer.grade(raw, bench.read_json(FIXTURES / "gold.json"), corpus)
     for question, status in [("connector-retry", "unresolvable"), ("receipt-timeout", "wrong-symbol")]:
         entry = scored["questions"][question]["lexical"]
         assert entry["decision_rank"] is not None
@@ -123,9 +163,11 @@ def test_removing_denied_inputs_does_not_change_rank_or_embedding(monkeypatch):
 
 
 def test_candidate_entry_point_reads_no_gold(monkeypatch, capsys):
+    fixture_reader = bench.read_json
+
     def only_candidate_files(path):
         assert path.name in ("queries.json", "corpus.json")
-        return load(path.name)
+        return fixture_reader(path)
 
     monkeypatch.setattr(bench, "read_json", only_candidate_files)
     monkeypatch.setattr("sys.argv", ["run.py"])
@@ -134,12 +176,50 @@ def test_candidate_entry_point_reads_no_gold(monkeypatch, capsys):
 
 
 def test_pointer_must_resolve_at_frozen_revision():
-    from score import check_pointer
+    check_pointer = scorer.check_pointer
 
-    gold = load("gold.json")
+    gold = bench.read_json(FIXTURES / "gold.json")
     revision = gold["revision"]
     target = gold["questions"]["page-token"]
     actual = {"revision": revision, "path": target["path"], "symbol": target["symbol"], "line": 54}
     assert check_pointer(actual, target, revision, bench.git_symbols) == "correct"
     assert check_pointer({**actual, "revision": "0" * 40}, target, revision, bench.git_symbols) == "wrong-revision"
     assert check_pointer({**actual, "line": 53}, target, revision, bench.git_symbols) == "unresolvable"
+
+
+def test_grade_rejects_denied_card_and_path_and_caps_rank():
+    corpus, queries = cases()
+    raw = bench.retrieve(corpus, [q for q in queries if q["id"] == "page-token"])
+    gold = bench.read_json(FIXTURES / "gold.json")
+    ranked = hits(raw, "page-token")
+    correct = ranked.pop(0)
+    distractors = [card for card in corpus["cards"] if card["scope"] == "public" and card["id"] != correct["id"]][:5]
+    ranked[:] = [dict(id=c["id"], decision=c["decision"], stored=None, augmented=None) for c in distractors] + [correct]
+    result = scorer.grade(raw, gold, corpus)["totals"]["lexical"]
+    assert all(result[key]["at_k"] == 0 for key in ("decision", "stored", "augmented"))
+    correct["augmented"]["path"] = "src/brigade/dot/adapter.py"
+    with pytest.raises(ValueError, match="citation path outside scope"):
+        scorer.grade(raw, gold, corpus)
+    ranked[:] = [dict(correct, id="sealed-page")]
+    raw["eligible_card_ids"].append("sealed-page")
+    with pytest.raises(ValueError, match="eligible cards differ"):
+        scorer.grade(raw, gold, corpus)
+
+
+def test_missing_revision_is_reported_before_retrieval():
+    corpus, queries = cases()
+    with pytest.raises(ValueError, match="requires pinned Git commit"):
+        bench.retrieve(dict(corpus, revision="0" * 40), queries)
+
+
+def test_embedding_overflow_falls_back():
+    def request(route, payload):
+        if route == "/api/tags":
+            return {"models": [{"name": bench.MODEL, "digest": "a" * 64}]}
+        return {"embeddings": [[10**400] for _ in payload["input"]]}
+
+    corpus, queries = cases()
+    raw = bench.retrieve(corpus, queries[:1], ollama=bench.Ollama(request=request))
+    modes = raw["questions"][queries[0]["id"]]
+    assert modes["hybrid"]["status"] == "lexical-fallback"
+    assert modes["hybrid"]["hits"] == modes["lexical"]["hits"]
