@@ -31,6 +31,12 @@ from .verify_push_input import INPUT_BYTES, branch_updates
 _BUDGET_SECONDS = 2.0
 _RECEIPT_LIMIT = 128
 _RECEIPT_BYTES = 4 * 1024 * 1024
+# Legacy writers duplicated GraphTrail's raw output inside the receipt. Bound
+# the exceptional read, its decoded object count, and its scan-wide I/O.
+_LEGACY_RECEIPT_BYTES = 32 * 1024 * 1024
+_LEGACY_SCAN_BYTES = 128 * 1024 * 1024
+_LEGACY_JSON_ITEMS = 1024 * 1024
+_LEGACY_READ_CHUNK = 1024 * 1024
 _TIMEOUT = "The push check reached its two-second time limit."
 _RUN_NAME = re.compile(r"[0-9]{8}-[0-9]{6}-work-verify-[0-9a-f]{6}")
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -213,6 +219,13 @@ def _valid_receipt(data: object) -> bool:
     )
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field in legacy receipt")
+    return fields
+
+
 def _name_second(name: str) -> datetime | None:
     if _RUN_NAME.fullmatch(name) is not None:
         try:
@@ -236,28 +249,30 @@ class _Receipts:
         self.root = target / ".brigade" / "work" / "verify-runs"
         self.deadline = deadline
         self._cap_error: _Indeterminate | None = None
+        self._legacy_bytes_left = _LEGACY_SCAN_BYTES
 
     def _names(self) -> Iterator[str]:
         try:
-            if not stat.S_ISDIR(self.root.lstat().st_mode):
-                raise _Indeterminate(
-                    f"Verification receipt store {str(self.root)!r} must be a directory. "
-                    "Move the symbolic link or other file and restore a real receipt directory.",
-                    remedy=_move_out_command(self.root),
-                )
-            with os.scandir(self.root) as dirs:
-                for entry in dirs:
-                    _remaining(self.deadline)
-                    if entry.is_symlink():
-                        raise self._entry_problem(entry.name, "is a symbolic link")
-                    if entry.is_dir(follow_symlinks=False):
-                        try:
-                            (self.root / entry.name / "receipt.json").lstat()
-                        except FileNotFoundError:
-                            continue  # A run that never wrote a receipt contributes no evidence.
-                        yield entry.name
+            mode = self.root.lstat().st_mode
         except FileNotFoundError:
             return
+        if not stat.S_ISDIR(mode):
+            raise _Indeterminate(
+                f"Verification receipt store {str(self.root)!r} must be a directory. "
+                "Move the symbolic link or other file and restore a real receipt directory.",
+                remedy=_move_out_command(self.root),
+            )
+        with os.scandir(self.root) as dirs:
+            for entry in dirs:
+                _remaining(self.deadline)
+                if entry.is_symlink():
+                    raise self._entry_problem(entry.name, "is a symbolic link")
+                if entry.is_dir(follow_symlinks=False):
+                    try:
+                        (self.root / entry.name / "receipt.json").lstat()
+                    except FileNotFoundError:
+                        continue  # A run that never wrote a receipt contributes no evidence.
+                    yield entry.name
 
     def _entry_problem(self, name: str, description: str, *, receipt: bool = False) -> _Indeterminate:
         directory = self.root / name
@@ -335,12 +350,13 @@ class _Receipts:
             with path.open("rb") as stream:
                 _remaining(self.deadline)
                 raw = stream.read(_RECEIPT_BYTES + 1)
-            _remaining(self.deadline)
-            if len(raw) > _RECEIPT_BYTES:
-                return self._entry_problem(name, "exceeds the size limit", receipt=True)
-            data = json.loads(raw)
-        except FileNotFoundError:
-            return None
+                _remaining(self.deadline)
+                if len(raw) > _RECEIPT_BYTES:
+                    data = self._load_legacy(name, raw, stream)
+                    if isinstance(data, _Indeterminate):
+                        return data
+                else:
+                    data = json.loads(raw)
         except (ValueError, RecursionError):
             _remaining(self.deadline)
             return self._entry_problem(name, "is malformed", receipt=True)
@@ -391,6 +407,38 @@ class _Receipts:
                 for record in commands
             ],
         }
+
+    def _load_legacy(self, name: str, prefix: bytes, stream: io.BufferedReader) -> Any:
+        # Read to EOF on the same descriptor. Never classify a prefix as evidence.
+        limit = min(_LEGACY_RECEIPT_BYTES, self._legacy_bytes_left)
+        raw = bytearray(prefix)
+        try:
+            while len(raw) <= limit:
+                _remaining(self.deadline)
+                chunk = stream.read(min(_LEGACY_READ_CHUNK, limit + 1 - len(raw)))
+                if not chunk:
+                    break
+                raw.extend(chunk)
+        finally:
+            self._legacy_bytes_left = max(0, self._legacy_bytes_left - len(raw))
+        _remaining(self.deadline)
+        if len(raw) > limit:
+            return self._entry_problem(name, "exceeds the size limit for legacy receipts", receipt=True)
+        # The writer emits ASCII JSON. Counting structural bytes (even inside
+        # strings) conservatively caps allocations when decoding a large file.
+        if not raw.isascii() or sum(raw.count(token) for token in (b",", b"{", b"[")) > _LEGACY_JSON_ITEMS:
+            return self._entry_problem(name, "exceeds the decoding limits for legacy receipts", receipt=True)
+        _remaining(self.deadline)
+        data = json.loads(raw.decode("ascii"), object_pairs_hook=_unique_fields)
+        _remaining(self.deadline)
+        if not isinstance(data, dict) or not isinstance(data.get("code_graph_delta"), dict):
+            return self._entry_problem(name, "exceeds the size limit without a graph delta", receipt=True)
+        # The legacy allowance is only for graph data. Keep the same bound on
+        # the evidence that can be retained for classification across the scan.
+        del data["code_graph_delta"]
+        if len(json.dumps(data, separators=(",", ":"))) > _RECEIPT_BYTES:
+            return self._entry_problem(name, "exceeds the size limit outside the graph delta", receipt=True)
+        return data
 
     def matching(self, tree: str) -> Iterator[Iterator[dict[str, Any]]]:
         entries = self.entries

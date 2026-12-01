@@ -23,6 +23,7 @@ SNAPSHOT_AFTER_NAME = "code-graph-after.db"
 SIDECAR_NAME = "graph-delta.json"
 CHANGED_SYMBOL_LIMIT = 20
 CODE_REFERENCE_NODE_LIMIT = 20
+_INLINE_COMMAND_STREAM_CHARS = 16 * 1024
 _DIGEST_TIMEOUT_SECONDS = 0.75
 # engines/code-graph/src/query/digest.rs::FORMAT_VERSION
 _DIGEST_FORMAT_VERSION = 2
@@ -797,9 +798,27 @@ def _write_and_compact(
     sidecar = run_dir / SIDECAR_NAME
     _write_json(sidecar, payload)
     compact = _compact(payload)
+    commands = compact.get("commands")
+    if isinstance(commands, dict):
+        # Retain small diagnostics inline. The full large streams are in the
+        # hashed sidecar, so they need not inflate the signed verify receipt.
+        compact["commands"] = {
+            name: _sidecar_command(command) if isinstance(command, dict) else command
+            for name, command in commands.items()
+        }
     compact["sidecar_path"] = str(sidecar)
     compact["sidecar_sha256"] = _file_sha256(sidecar)
     return compact
+
+
+def _sidecar_command(command: dict[str, Any]) -> dict[str, Any]:
+    inline = command.copy()
+    for name in ("stdout", "stderr"):
+        stream = inline.get(name)
+        if isinstance(stream, str) and len(stream) > _INLINE_COMMAND_STREAM_CHARS:
+            del inline[name]
+            inline[f"{name}_in_sidecar"] = True
+    return inline
 
 
 def _capture_metadata(payload: dict[str, Any]) -> dict[str, Any]:
