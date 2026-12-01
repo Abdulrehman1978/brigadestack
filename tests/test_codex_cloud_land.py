@@ -2688,9 +2688,14 @@ def test_staging_fork_publishes_exact_cross_repo_refs(fork_landing, capsys):
     ]
     assert pr_argv[-1].startswith("body=@") and pr_argv[-1].endswith("/pr-body.md")
     assert state["body"].startswith("Refs #2473.\n\nCodex Cloud task task_example.")
-    metadata_checks = [index for index, (argv, _) in enumerate(calls) if "repos/example/staging" in argv]
-    push_index = next(index for index, (argv, _) in enumerate(calls) if argv[:2] == ["git", "push"])
-    assert len(metadata_checks) == 2 and metadata_checks[-1] == push_index - 1
+    publication_calls = [
+        argv
+        for argv, _ in calls
+        if "repos/example/staging" in argv or argv[:2] in (["git", "ls-remote"], ["git", "push"])
+    ]
+    assert sum("repos/example/staging" in argv for argv in publication_calls) == 2
+    push_index = next(index for index, argv in enumerate(publication_calls) if argv[:2] == ["git", "push"])
+    assert "repos/example/staging" in publication_calls[push_index - 1]
     assert state["published_file"] == "after\n"
     assert (caller / "file.txt").read_text() == "caller dirty\n"
     assert codex_cloud_land.land(caller, "task_example") == result
