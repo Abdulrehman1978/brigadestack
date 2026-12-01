@@ -1756,7 +1756,15 @@ def release_reservation(conn: sqlite3.Connection, request: Any, caller_node: str
 
 def snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
     """Safe UI contract. Missing counts stay unknown, never invented as zero."""
+    from .worklore_store import _read_snapshot
+
     ensure_schema(conn)
+    # A Center URL and the telemetry it belongs to must come from the same read.
+    with _read_snapshot(conn):
+        return _snapshot(conn)
+
+
+def _snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
     current = fleet_hub_policy.current_policy(conn)
     document = current["document"]
     now = _now()

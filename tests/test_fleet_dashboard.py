@@ -27,6 +27,7 @@ from brigade import (
     fleet_hub_grokbot,
     fleet_hub_http,
     fleet_hub_policy,
+    fleet_hub_routing,
     fleet_hub_sessions,
     fleet_hub_status,
 )
@@ -207,6 +208,54 @@ def test_machine_center_link_round_trips_through_telemetry(hub, tmp_path, monkey
         conn.commit()
     assert "Open Center" not in read("/view/machines")
     assert "center_url" not in json.loads(read("/policy/status"))["machines"][0]
+
+
+def test_policy_status_reads_center_url_and_telemetry_in_one_snapshot(hub, monkeypatch):
+    now = datetime.now(timezone.utc)
+    before = {
+        "node_id": NODE_A,
+        "observed_at": now.isoformat(),
+        "status": "available",
+        "credential_state": "ok",
+        "usable_seats": [],
+    }
+    after = before | {"observed_at": (now + timedelta(seconds=1)).isoformat()}
+    before["center_url"] = "https://center.example.invalid/"
+    with closing(fleet_hub.open_db(hub[2])) as conn:
+        fleet_hub.add_node(conn, NODE_A, "worker-a")
+        fleet_hub_policy.save_policy(
+            conn,
+            {
+                "schema": "brigade.fleet_policy.v1",
+                "machines": {"worker-a": {"os": "linux", "node_id": NODE_A, "concurrency": 1}},
+            },
+            expected_version=1,
+            actor="fixture",
+            reason="test machine telemetry",
+        )
+        fleet_hub_routing.observe_machine(conn, before, NODE_A)
+
+    read_links = fleet_hub_routing.machine_center_urls
+
+    def read_links_then_clear(conn, node_ids):
+        urls = read_links(conn, node_ids)
+        # Commit on another connection after the URL read and before the telemetry read.
+        with closing(fleet_hub.open_db(hub[2])) as writer:
+            assert not fleet_hub_routing.observe_machine(writer, after, NODE_A)["ignored"]
+        return urls
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fleet_hub_routing, "machine_center_urls", read_links_then_clear)
+        code, _, body = _request(hub, "GET", "/policy/status", headers=_bearer())
+    assert code == 200, body
+    machine = json.loads(body)["machines"][0]
+    assert (machine["last_observed_at"], machine.get("center_url")) == (before["observed_at"], before["center_url"])
+
+    code, _, body = _request(hub, "GET", "/policy/status", headers=_bearer())
+    assert code == 200, body
+    machine = json.loads(body)["machines"][0]
+    assert machine["last_observed_at"] == after["observed_at"]
+    assert "center_url" not in machine
 
 
 def _insert_grokbot_job(conn, *, job_id: str, state: str, lease_expires_at: str) -> None:
