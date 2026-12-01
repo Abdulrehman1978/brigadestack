@@ -1,0 +1,1 @@
+- Refuse untrusted scanner profiles unless the launcher verifies Linux PID namespace containment. Report whole-tree cleanup only after the namespace init has exited.
