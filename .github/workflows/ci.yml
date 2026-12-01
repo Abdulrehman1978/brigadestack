@@ -1595,6 +1595,10 @@ jobs:
         shell: powershell
         run: |
           & "${{ github.workspace }}\scripts\windows-native-acceptance.ps1" -InstallMode source -RepoRoot "${{ github.workspace }}" -EngineBinDir "${{ github.workspace }}\engine-bin" -ProveCanonicalMcpEncoding
+      - name: Qualify the Python Fleet Hub under Task Scheduler
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./scripts/windows-native-acceptance.ps1 -QualifyHubTaskScheduler
       - name: Native two-process journal lock regressions
         shell: pwsh
         run: |
