@@ -287,8 +287,7 @@ def ingest_into(
         print(f"brigade ingest: no handoff inbox at {legacy}", file=sys.stderr)
         return NO_HANDOFF_INBOX
 
-    # Read the cards' ids once for the whole run. Each promoted card is added to it,
-    # so two handoffs in one run cannot both claim an id.
+    # Seed the ID index once and update it after each promotion to prevent collisions.
     card_ids = CardIdIndex(owner)
     pending: list[ingest_near_duplicate.Pending] = []
     # A draft in one of the owner's own inboxes may carry no stamp at all.
@@ -383,7 +382,6 @@ def ingest_into(
                 if filing_eligible and digest in stats.seen_digests:
                     if not dry_run:
                         _archive(path, processed_dir, sha)
-                        # An unstamped origin published no stamp of its own to remove.
                         if not unstamped:
                             assert sidecar is not None
                             handoff_origin.remove_stamp(sidecar)
@@ -405,7 +403,6 @@ def ingest_into(
                         card_ids=card_ids,
                         routing=routing,
                     )
-                # Keep a card's claim inside its publication lock.
                 if filing_eligible and outcome.kind not in {"promoted", "reinforced"} and not dry_run:
                     if not claim_origin():
                         outcome = Outcome("inboxed", code="origin-review-required")
@@ -446,8 +443,7 @@ def ingest_into(
             except OSError:
                 _record_failure(stats, path, "io-error")
                 continue
-            # Only published, appended or archived content counts as handled;
-            # retryable skips must stay pending and cannot suppress duplicates.
+            # Retryable skips stay pending and cannot suppress duplicates.
             if filing_eligible and action.kind in _HANDLED_KINDS:
                 stats.seen_digests.add(digest)
             stats.processed += 1
