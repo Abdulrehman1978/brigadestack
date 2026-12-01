@@ -1986,14 +1986,32 @@ def test_ready_route_reports_graph_bound(tmp_path, monkeypatch):
         "reuse",
         "legacy-reuse",
         "github-identity",
+        "drop-before-commit",
+        "drop-after-commit",
+        "invalid-post-response",
+        "interrupt-before-callback",
+        "plan-error",
+        "confirmed-policy-change",
+        "newer-failure-pending",
+        "newer-failure-confirmed",
+        "newer-failure-before-callback",
+        "prune-archive",
+        "prune-no-archive",
+        "retry-manual-copy",
+        "retry-scope-change",
+        "retry-source-change",
+        "retry-new-holder",
+        "retry-other-item",
+        "retry-tampered-receipt",
+        "retry-dirty-tree",
     ],
 )
 def test_owned_full_gate_checkpoint(tmp_path, monkeypatch, capsys, scenario):
     import fcntl
     import shutil
 
-    from brigade import cli, worklore_client
-    from brigade.work_cmd import helpers, owned_verification, verification, verify_runtime
+    from brigade import cli, localio, worklore_client
+    from brigade.work_cmd import helpers, owned_verification, verification, verify_gate, verify_runtime
 
     monkeypatch.setenv("BRIGADE_WORKLORE_ENABLED", "1")
     repo = tmp_path / "candidate"
@@ -2018,6 +2036,94 @@ def test_owned_full_gate_checkpoint(tmp_path, monkeypatch, capsys, scenario):
     monkeypatch.setenv("BRIGADE_VERIFY_WAIT", "0")
     monkeypatch.delenv("BRIGADE_VERIFY_LOCK_HELD", raising=False)
     monkeypatch.setattr(verification, "_report_fleet_completion", lambda *args: None)
+
+    fault = scenario if scenario.startswith(("drop-", "invalid-")) else None
+    if scenario.startswith("retry-"):
+        fault = "drop-after-commit" if scenario == "retry-manual-copy" else "drop-before-commit"
+    if scenario in {"confirmed-policy-change", "newer-failure-pending"}:
+        fault = "drop-after-commit" if scenario == "confirmed-policy-change" else "drop-before-commit"
+    disconnected = False
+    workload = tmp_path / "workload"
+    if fault:
+        # Run the production gate and slot wrapper, with a bounded gate workload.
+        tools = tmp_path / "gate-tools"
+        tools.mkdir()
+        (tools / "python").symlink_to(sys.executable)
+        for name in ("ruff", "mypy"):
+            tool = tools / name
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
+        monkeypatch.setenv("PY", str(tools))
+        for name in (
+            "verify_env.py",
+            "version_sync.py",
+            "managed_snapshot.py",
+            "template_profile_snapshot.py",
+            "shipped_file_history.py",
+        ):
+            (repo / "scripts" / name).touch()
+        parallel = repo / "scripts" / "verify_parallel.py"
+        parallel.rename(parallel.with_name("fixture_parallel.py"))
+        parallel.write_text(
+            "import os\nfrom pathlib import Path\n"
+            "from fixture_parallel import positive_setting, shard_count\n"
+            "if __name__ == '__main__':\n"
+            "    assert int(os.environ['BRIGADE_VERIFY_LOCK_HELD']) == os.getpid()\n"
+            f"    with Path({str(workload)!r}).open('a') as log:\n        log.write('run\\n')\n"
+        )
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "commit",
+                "-qm",
+                "Gate workload",
+            ],
+            cwd=repo,
+            check=True,
+        )
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        make_handler = fleet_hub_http.make_handler
+
+        def faulted_handler(*args, **kwargs):
+            handler = make_handler(*args, **kwargs)
+            handle = handler._handle_worklore
+            send = handler._send_json
+
+            def handle_worklore(request):
+                nonlocal disconnected
+                publication = request.headers.get("Idempotency-Key", "").startswith("verify-full.")
+                holder_read = request.command == "GET" and request.headers.get("X-Worklore-Holder")
+                if fault and publication:
+                    disconnected = True
+                    if fault == "drop-before-commit":
+                        request.close_connection = True
+                        return True
+                if fault and disconnected and holder_read:
+                    request.close_connection = True
+                    return True
+                return handle(request)
+
+            def send_json(request, status, payload):
+                publication = request.headers.get("Idempotency-Key", "").startswith("verify-full.")
+                if fault and publication:
+                    assert status == 200
+                    if fault == "drop-after-commit":
+                        request.close_connection = True
+                        return
+                    if fault == "invalid-post-response":
+                        payload = {"ownership": payload["ownership"] | {"evidence_refs": []}}
+                send(request, status, payload)
+
+            handler._handle_worklore = handle_worklore
+            handler._send_json = send_json
+            return handler
+
+        monkeypatch.setattr(fleet_hub_http, "make_handler", faulted_handler)
 
     with _hub(tmp_path) as hub:
         with closing(fleet_hub.open_db(hub[2])) as conn:
@@ -2104,10 +2210,164 @@ def test_owned_full_gate_checkpoint(tmp_path, monkeypatch, capsys, scenario):
             "--json",
         ]
 
+        if fault:
+            expected_revision = 3 if fault == "drop-before-commit" else 4
+            first_rc = cli.main(verify)
+            first = capsys.readouterr()
+            original = json.loads(first.out)
+            assert original["status"] == "completed", original["commands"][0]["stderr_summary"]
+            assert workload.read_text() == "run\n"
+            assert disconnected
+            assert snapshot()["revision"] == expected_revision
+            assert first_rc == 2
+            assert "could not be confirmed" in first.err
+            assert cli.main(verify) == 2
+            assert "checkpoint not published" in capsys.readouterr().err
+            if fault == "drop-before-commit":
+                # Allow a holder read, then drop a second write before commit.
+                disconnected = False
+                assert cli.main(verify) == 2
+                assert "could not be confirmed" in capsys.readouterr().err
+                assert disconnected and snapshot()["revision"] == expected_revision
+            fault = None
+            if scenario == "confirmed-policy-change":
+                # A current policy miss must not prevent exact Hub read-back.
+                monkeypatch.setattr(verify_gate, "reuse_gating", lambda *args, **kwargs: None)
+            if scenario == "newer-failure-pending":
+                with monkeypatch.context() as patch:
+                    patch.setattr(verify_runtime, "_run_verify_child_process", lambda *a, **k: ("failed", 1, "", ""))
+                    assert verification.verify_run(target=repo, commands=["./scripts/verify"], reuse=False) == 1
+                    capsys.readouterr()
+                    assert cli.main(verify) == 1
+                failed = json.loads(capsys.readouterr().out)
+                assert failed["run_id"] != original["run_id"]
+                assert snapshot()["revision"] == 3
+                assert workload.read_text() == "run\n"
+                return
+            if scenario.startswith("retry-"):
+                if scenario in {"retry-manual-copy", "retry-scope-change"}:
+                    latest = snapshot()
+                    changed = scope | {"write_scope": ["docs"]} if scenario == "retry-scope-change" else scope
+                    action(
+                        latest["revision"],
+                        "checkpoint",
+                        "node-a",
+                        generation=1,
+                        next_action=ready,
+                        evidence_refs=latest["evidence_refs"],
+                        **changed,
+                    )
+                elif scenario == "retry-source-change":
+                    subprocess.run(
+                        [
+                            "git",
+                            "-c",
+                            "user.name=Fixture",
+                            "-c",
+                            "user.email=fixture@example.com",
+                            "commit",
+                            "--allow-empty",
+                            "-qm",
+                            "New source",
+                        ],
+                        cwd=repo,
+                        check=True,
+                    )
+                    changed = scope | {
+                        "source_revision": subprocess.check_output(
+                            ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+                        ).strip()
+                    }
+                    action(
+                        3, "checkpoint", "node-a", generation=1, next_action=ready, evidence_refs=unrelated, **changed
+                    )
+                elif scenario == "retry-new-holder":
+                    action(3, "handoff", "node-a", generation=1, target_node="node-b")
+                    action(4, "accept", "node-b", generation=1)
+                    current_node = "node-b"
+                    holder_file.write_text(nonces["node-b"])
+                elif scenario == "retry-other-item":
+                    # Release the original item's overlapping path reservation.
+                    action(3, "release", "node-a", generation=1)
+                    with closing(fleet_hub.open_db(hub[2])) as conn:
+                        other = store.create_item(
+                            conn, {"title": "Other fixture", "kind": "repo"}, actor_id="admin", actor_type="operator"
+                        )
+                    work_id = other["work_id"]
+                    path = f"/work/items/{work_id}/ownership"
+                    verify[4] = work_id
+                    action(
+                        0,
+                        "offer",
+                        target_node="node-a",
+                        exclusions=[],
+                        authorization_ref="fixture-grant",
+                        attempt_budget={"cap": 2, "source_ref": "fixture-budget"},
+                    )
+                    action(1, "accept", "node-a", generation=0)
+                    action(2, "checkpoint", "node-a", generation=1, next_action=ready, evidence_refs=unrelated, **scope)
+                elif scenario == "retry-tampered-receipt":
+                    receipt_path = Path(original["path"]) / "receipt.json"
+                    with receipt_path.open() as f:
+                        changed_receipt = json.load(f)
+                    changed_receipt["duration_seconds"] += 1
+                    changed_receipt["digests"]["receipt_sha256"] = localio.canonical_json_digest(
+                        changed_receipt, exclude_keys={"digests"}
+                    )
+                    receipt_path.write_text(json.dumps(changed_receipt))
+                elif scenario == "retry-dirty-tree":
+                    (repo / ".gitignore").write_text("changed\n")
+                fenced = snapshot()
+                if scenario in {"retry-dirty-tree", "retry-tampered-receipt"}:
+                    assert cli.main(verify) == 2
+                    assert "checkpoint not published" in capsys.readouterr().err
+                else:
+                    # The old binding cannot publish under the new checkpoint.
+                    # A newly admitted gate must execute under that checkpoint.
+                    with monkeypatch.context() as patch:
+                        patch.setattr(
+                            verify_runtime, "_run_verify_child_process", lambda *a, **k: ("failed", 1, "", "")
+                        )
+                        assert cli.main(verify) == 1
+                    failed = json.loads(capsys.readouterr().out)
+                    assert failed["run_id"] != original["run_id"]
+                assert snapshot() == fenced
+                assert workload.read_text() == "run\n"
+                return
+
+            from datetime import timedelta
+
+            now = helpers._now
+            with monkeypatch.context() as patch:
+                patch.setattr(helpers, "_now", lambda: now() - timedelta(days=1))
+                assert cli.main(verify) == 0
+            recovered = json.loads(capsys.readouterr().out)
+            assert recovered == original
+            visible = snapshot()
+            assert visible["revision"] == 4
+            refs = [entry for entry in visible["evidence_refs"] if entry not in unrelated]
+            assert len(refs) == 1
+            assert original["run_id"] in refs[0]["ref"]
+            assert cli.main(["fleet", "work", "handoff", "show", work_id, "--json"]) == 0
+            handoff = json.loads(capsys.readouterr().out)
+            assert handoff["checkpoint"]["evidence_refs"] == visible["evidence_refs"]
+            for _ in range(3):
+                assert cli.main(verify) == 0
+                assert json.loads(capsys.readouterr().out) == original
+            assert len(list((repo / ".brigade/work/verify-runs").iterdir())) == 1
+            with closing(fleet_hub.open_db(hub[2])) as conn:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM work_events WHERE work_id=? AND event_type='ownership-checkpoint'",
+                    (work_id,),
+                ).fetchone()[0]
+            assert count == 2  # Original checkpoint plus exactly one publication.
+            assert workload.read_text() == "run\n"
+            return
+
         def local_result(code, *, delay=False, missing_marker=False):
             with monkeypatch.context() as patch:
                 # Ordering scenarios require a new execution for each synthetic result.
-                patch.setattr(verification, "_latest_verify_receipt", lambda target: None)
+                patch.setattr(owned_verification.OwnedVerification, "recover", lambda *args, **kwargs: False)
                 if code != 75 or missing_marker:
                     command_rc = 75 if missing_marker else code
                     status = "completed" if command_rc == 0 else "failed"
@@ -2157,19 +2417,139 @@ def test_owned_full_gate_checkpoint(tmp_path, monkeypatch, capsys, scenario):
             return
 
         if scenario in {"reuse", "legacy-reuse"}:
-            original, _ = local_result(0, delay=True)
-            before = snapshot()
+            monkeypatch.setattr(
+                verify_runtime, "_run_verify_child_process", lambda *args, **kwargs: ("completed", 0, "", "")
+            )
+            assert verification.verify_run(target=repo, commands=["./scripts/verify"], json_output=True) == 0
+            original = json.loads(capsys.readouterr().out)
             if scenario == "legacy-reuse":
+                # A legacy receipt can still serve ordinary local reuse.
                 original.pop("run_id")
-                monkeypatch.setattr(verification, "_latest_verify_receipt", lambda target: original)
+                original.pop("gating")
+                localio.write_json(Path(original["path"]) / "receipt.json", original)
+            assert verification.verify_run(target=repo, commands=["./scripts/verify"], json_output=True) == 0
+            reused = json.loads(capsys.readouterr().out)
+            assert reused["commands"] == original["commands"]
+            assert cli.main(verify) == 0
+            fresh = json.loads(capsys.readouterr().out)
+            assert fresh["commands"] != original["commands"]
+            assert not fresh.get("reused_from")
+            assert any(fresh["run_id"] in entry["ref"] for entry in snapshot()["evidence_refs"])
+            return
+
+        if scenario == "plan-error":
+            stamp_gating = verify_gate.stamp_gating
+
+            def plan_error(*args, **kwargs):
+                stamp_gating(*args, **kwargs)
+                args[1]["gating"].update(eligible=False, reason="plan_error")
+
+            monkeypatch.setattr(
+                verify_runtime, "_run_verify_child_process", lambda *args, **kwargs: ("completed", 0, "", "")
+            )
+            with monkeypatch.context() as patch:
+                patch.setattr(verify_gate, "stamp_gating", plan_error)
+                assert cli.main(verify) == 2
+                ineligible = json.loads(capsys.readouterr().out)
+                assert snapshot()["revision"] == 3
+            assert cli.main(verify) == 0
+            fresh = json.loads(capsys.readouterr().out)
+            assert not fresh.get("reused_from")
+            assert fresh["run_id"] != ineligible["run_id"]
+            assert any(fresh["run_id"] in entry["ref"] for entry in snapshot()["evidence_refs"])
+            return
+
+        if scenario == "newer-failure-before-callback":
+            local_result(0, delay=True)
+            with monkeypatch.context() as patch:
+                patch.setattr(verify_runtime, "_run_verify_child_process", lambda *a, **k: ("failed", 1, "", ""))
+                assert verification.verify_run(target=repo, commands=["./scripts/verify"], reuse=False) == 1
+            capsys.readouterr()
+            deferred.pop()()
+            assert "checkpoint not published" in capsys.readouterr().err
+            assert snapshot()["revision"] == 3
+            return
+
+        if scenario in {"interrupt-before-callback", "newer-failure-confirmed", "prune-archive", "prune-no-archive"}:
+            root = helpers._verify_runs_root(repo)
+            monkeypatch.setattr(
+                verify_runtime, "_run_verify_child_process", lambda *args, **kwargs: ("completed", 0, "", "")
+            )
+            if scenario == "newer-failure-confirmed":
+                assert cli.main(verify) == 0
+                original = json.loads(capsys.readouterr().out)
+            else:
+
+                class Interrupted(BaseException):
+                    pass
+
+                def interrupt(*args):
+                    raise Interrupted
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(verification, "_report_fleet_completion", interrupt)
+                    with pytest.raises(Interrupted):
+                        cli.main(verify)
+                assert not capsys.readouterr().out
+                assert snapshot()["revision"] == 3
+                (receipt_path,) = root.glob("*/receipt.json")
+                original = json.loads(receipt_path.read_text())
+                assert original["status"] == "completed"
+                assert "owned_publication" in original
+                assert original["digests"]["receipt_sha256"] == localio.canonical_json_digest(
+                    original, exclude_keys={"digests"}
+                )
+                assert nonces["node-a"] not in receipt_path.read_text()
+
+            if scenario == "newer-failure-confirmed":
+                monkeypatch.setattr(
+                    verify_runtime, "_run_verify_child_process", lambda *args, **kwargs: ("failed", 1, "", "")
+                )
+                assert verification.verify_run(target=repo, commands=["./scripts/verify"], reuse=False) == 1
+                capsys.readouterr()
+                before = snapshot()
+                assert cli.main(verify) == 1
+                failed = json.loads(capsys.readouterr().out)
+                assert failed["run_id"] != original["run_id"]
+                assert snapshot() == before
+                return
+
+            if scenario.startswith("prune-"):
+                archive = scenario == "prune-archive"
+                localio.write_json(
+                    repo / ".brigade/config.json",
+                    {
+                        "version": 1,
+                        "depth": "repo",
+                        "harnesses": ["codex"],
+                        "verify_runs_keep": 1,
+                        "verify_archive_enabled": archive,
+                    },
+                )
+                from datetime import timedelta
+
+                now = helpers._now
+                for offset in (1, 2):
+                    with monkeypatch.context() as patch:
+                        patch.setattr(helpers, "_now", lambda offset=offset: now() + timedelta(seconds=offset))
+                        assert (
+                            verification.verify_run(target=repo, commands=["git status --porcelain"], reuse=False) == 0
+                        )
+                    capsys.readouterr()
+                assert len(list(root.iterdir())) == 2
+            before = snapshot()
             monkeypatch.setattr(
                 verify_runtime, "_run_verify_child_process", lambda *args, **kwargs: pytest.fail("executed gate")
             )
             assert cli.main(verify) == 0
-            reused = json.loads(capsys.readouterr().out)
-            assert reused["commands"] == original["commands"]
-            assert reused.get("reused_from") == original.get("run_id")
-            assert snapshot() == before
+            assert json.loads(capsys.readouterr().out) == original
+            assert snapshot()["revision"] == before["revision"] + 1
+            if scenario.startswith("prune-"):
+                assert verification._prune_verify_runs(repo) == 1
+                assert not (root / original["run_id"]).exists()
+                archive_root = verification._verify_archive_root(repo)
+                if archive:
+                    assert (archive_root / original["run_id"] / "receipt.json").is_file()
             return
 
         with slot.open("rb") as lock:

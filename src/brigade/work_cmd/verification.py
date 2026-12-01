@@ -1024,9 +1024,16 @@ def _prune_verify_runs(target: Path, keep: int | None = None, archive_root: Path
         key=lambda p: p.name,
         reverse=True,
     )
+    if len(run_dirs) <= keep:
+        return 0
+    from .owned_verification import retained_pending_runs
+
+    retained = retained_pending_runs(target, run_dirs)
     removed = 0
     # Oldest first so the append-only archive index grows in chronological order.
     for stale in reversed(run_dirs[keep:]):
+        if stale in retained:
+            continue
         if resolved_archive is not None:
             try:
                 _archive_verify_run(stale, resolved_archive)
@@ -1482,6 +1489,7 @@ def _run_verify_commands(
     reuse_skipped: str | None = None,
     after_command: Callable[[], verify_manifest_git.VerifyGitFacts] | None = None,
     batch_receipt: verify_runtime.BatchReceipt | None = None,
+    owned_publication: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
     started = helpers._now()
     graph_capture_timeout = code_graph_timeout if code_graph_capture_timeout is None else code_graph_capture_timeout
@@ -1650,6 +1658,8 @@ def _run_verify_commands(
         rc = rc or 1
     finally:
         if receipt is not None:
+            if owned_publication is not None and not canceled and rc == 0:
+                receipt["owned_publication"] = owned_publication
             receipt, rc = _commit_verify_receipt(
                 target,
                 run_dir,
@@ -1931,6 +1941,7 @@ def verify_run(
     capture_kind: str = "skill",
     reuse: bool = True,
     on_receipt: Callable[[dict[str, Any], int, bool], None] | None = None,
+    owned_publication: dict[str, Any] | None = None,
 ) -> int:
     target = target.expanduser().resolve()
     if not target.is_dir():
@@ -2044,6 +2055,7 @@ def verify_run(
                     capture_meta=capture_meta,
                     reuse_skipped=reuse_skipped,
                     after_command=after_command,
+                    owned_publication=owned_publication,
                 )
         except KeyboardInterrupt:
             cancellation.raised = True
