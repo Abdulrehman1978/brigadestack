@@ -51,7 +51,7 @@ The code is split into focused modules:
 - `store` (`src/store/`): database access, locking, metadata, schema upgrades, repository policy, incremental sync, persisted pending calls, edge resolution, and edge lineage (`explain`).
 - `query` (`src/query/`): symbol search, graph traversal, context packs, stats, freshness checks, graph diffs, structural health, and affected-test attribution.
 - `mcp` (`src/mcp.rs`): JSON-RPC handling plus the MCP tool registry, argument policy, and dispatch.
-- `adapters` (`src/adapters/`): optional integrations enabled by the `codesearch` and `miseledger` Cargo features.
+- `adapters` (`src/adapters/`): the optional Code Search integration enabled by the `codesearch` Cargo feature.
 - `cli` (`src/cli.rs`): a thin command-line interface.
 - Binaries: `src/bin/brigade-code-graph.rs` and `src/bin/brigade-code-graph-mcp.rs`.
 
@@ -72,7 +72,7 @@ printf '%s\n%s\n' \
 
 ## Conventions
 
-- Keep the default build network-free and small. Network or cross-tool integrations go behind an optional cargo feature (see `codesearch` and `miseledger`), never in the default binary.
+- Keep the default build network-free and small. Network or cross-tool integrations go behind an optional cargo feature (see `codesearch`), never in the default binary.
 - MCP query connections must stay read-only. The single sanctioned graph write starts when a supported query receives `refresh: true`. Preserve the 10-second wait, fail-open `refresh_error` note, and possible overlap between a timed-out worker and its query.
 - Schema, JSON output shapes, and MCP tool contracts are stable contracts. Breaking changes need a conversation first.
 - Each language extractor owns an `EXTRACTOR_FINGERPRINT` constant. Bump that language's fingerprint whenever the extractor can produce different symbols, imports, calls, symbol ids, signatures, containers, body hashes, language labels, or filtering behavior for the same file content. Do not bump unrelated language fingerprints. One exception: a change to the SHARED symbol-id derivation in `extractors/common.rs` affects every language at once and must ship as a schema migration that rewrites ids in place (see the v7 rewrite in `store/schema.rs`), not as a fingerprint bump on every language.

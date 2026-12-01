@@ -648,7 +648,7 @@ def test_receipts_export_miseledger_import_runs_fake_binary_and_prints_summary(t
         "20260708-120000-work-verify-import",
         started_at="2026-07-08T12:00:00Z",
     )
-    fake = tmp_path / "miseledger"
+    fake = tmp_path / "brigade-evidence"
     fake.write_text(
         f"""#!{sys.executable}
 import json
@@ -709,7 +709,7 @@ def test_receipts_export_miseledger_import_skips_binary_on_zero_item_export(tmp_
         "20260708-120000-work-verify-nothing-new",
         started_at="2026-07-08T12:00:00Z",
     )
-    fake = tmp_path / "miseledger"
+    fake = tmp_path / "brigade-evidence"
     fake.write_text(
         f"""#!{sys.executable}
 import pathlib
@@ -739,7 +739,7 @@ def test_receipts_export_miseledger_import_all_malformed_exits_nonzero(tmp_path,
     bad_dir.mkdir(parents=True)
     (bad_dir / "receipt.json").write_text("{not json\n")
     marker = tmp_path / "import.json"
-    _write_fake_miseledger(tmp_path / "bin" / "miseledger", marker)
+    _write_fake_miseledger(tmp_path / "bin" / "brigade-evidence", marker)
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
 
     assert cli.main(["receipts", "export", "evidence", "--target", str(tmp_path), "--import"]) == 1
@@ -766,7 +766,7 @@ def test_receipts_export_miseledger_new_only_import_mixed_skip_and_malformed_exi
     bad_dir.mkdir(parents=True)
     (bad_dir / "receipt.json").write_text("{not json\n")
     marker = tmp_path / "import.json"
-    _write_fake_miseledger(tmp_path / "bin" / "miseledger", marker)
+    _write_fake_miseledger(tmp_path / "bin" / "brigade-evidence", marker)
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
 
     assert (
@@ -1156,7 +1156,7 @@ def test_receipts_export_miseledger_import_failure_is_failed_and_keeps_batch(tmp
         started_at="2026-07-08T12:00:00Z",
     )
     marker = tmp_path / "import.json"
-    _write_fake_miseledger(tmp_path / "miseledger", marker, exit_code=7)
+    _write_fake_miseledger(tmp_path / "brigade-evidence", marker, exit_code=7)
     monkeypatch.setenv("PATH", str(tmp_path))
     out_path = tmp_path / "failed-import.jsonl"
 
@@ -1195,7 +1195,7 @@ def test_receipts_export_miseledger_new_only_import_failure_keeps_cursor_pending
         started_at="2026-07-08T12:00:00Z",
     )
     marker = tmp_path / "import.json"
-    _write_fake_miseledger(tmp_path / "bin" / "miseledger", marker, exit_code=7)
+    _write_fake_miseledger(tmp_path / "bin" / "brigade-evidence", marker, exit_code=7)
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     cursor_path = tmp_path / ".brigade" / "work" / "miseledger-export-cursor.json"
 
@@ -1205,7 +1205,7 @@ def test_receipts_export_miseledger_new_only_import_failure_keeps_cursor_pending
     assert "miseledger import failed" in captured.err
     assert not cursor_path.exists()
 
-    _write_fake_miseledger(tmp_path / "bin" / "miseledger", marker)
+    _write_fake_miseledger(tmp_path / "bin" / "brigade-evidence", marker)
     assert cli.main(["receipts", "export", "evidence", "--target", str(tmp_path), "--new-only", "--import"]) == 0
     capsys.readouterr()
     cursor = json.loads(cursor_path.read_text())
@@ -1394,7 +1394,7 @@ def test_receipts_export_miseledger_fleet_preserves_failure_and_continues(tmp_pa
         [("good", "Good", good_repo, True), ("bad", "Bad", bad_repo, True)],
     )
     marker = tmp_path / "fleet-import.json"
-    _write_fake_miseledger(tmp_path / "bin" / "miseledger", marker)
+    _write_fake_miseledger(tmp_path / "bin" / "brigade-evidence", marker)
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
 
     assert (
@@ -1494,7 +1494,7 @@ def test_receipts_export_miseledger_fleet_import_failure_does_not_count_as_repo_
     )
     _write_repo_catalog(fleet, [("repo", "Repo", repo, True)])
     marker = tmp_path / "fleet-import.json"
-    _write_fake_miseledger(tmp_path / "bin" / "miseledger", marker, exit_code=7)
+    _write_fake_miseledger(tmp_path / "bin" / "brigade-evidence", marker, exit_code=7)
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
 
     assert (
@@ -1645,7 +1645,7 @@ def test_receipts_export_miseledger_fleet_requires_output_or_import_temp_path(tm
     assert "--fleet requires --out to name a file unless --import is set" in captured.err
 
     marker = tmp_path / "temp-import.json"
-    _write_fake_miseledger(tmp_path / "bin" / "miseledger", marker)
+    _write_fake_miseledger(tmp_path / "bin" / "brigade-evidence", marker)
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     assert (
         cli.main(
