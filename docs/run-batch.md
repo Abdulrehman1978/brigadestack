@@ -515,11 +515,10 @@ never touched or checked out, and Brigade never merges the new ref into another
 branch, pushes it, or publishes it. Inspect it with `git log <ref>` and take it
 yourself with `git merge <ref>`; the human output names both commands.
 
-`--check` runs every precondition and every quarantined merge, then stops: it
-writes no ref, no record and no journal fact. The merges it runs still leave
-unreachable objects in the object store, which a normal `git gc` removes. The
-command holds the caller workspace's run lock for its whole duration in either
-mode, so a live batch refuses it with `target-busy`.
+`--check` runs the preconditions, quarantined merges and merged-tree verification
+in disposable state. It leaves the caller's object store, refs, record and
+journal unchanged. The command holds the caller workspace's run lock for its
+whole duration in either mode, so a live batch refuses it with `target-busy`.
 
 Preconditions are checked before anything is written. Every named task must be
 terminal, unique, and accepted by the run. Its artifact sidecar must exist, be a
@@ -535,7 +534,7 @@ that base.
 
 A repository can define a merge driver in its config, and a tracked
 `.gitattributes` can name one. A worker can write either, so every merge runs in
-a temporary bare repository created under the batch run directory, with its own
+a temporary bare repository with its own
 empty config. With no driver definition to resolve, any attribute naming one
 falls back to Git's builtin text merge, and with no hook path no hook can run.
 `merge-tree --write-tree --name-only -z` (Git 2.38 or newer) merges each
@@ -544,13 +543,11 @@ whole integration and names the tasks merged so far and at most 50 conflicted
 paths, decoded leniently, so a path that is not valid UTF-8 still reports as a
 conflict. Nothing is partially integrated.
 
-Merges read and write the caller repository's object store directly through
-`GIT_OBJECT_DIRECTORY`, so the final commit is already in place when the merge
-finishes. Object transfer from quarantine uses no Git transport at all: no
-remote, no URL, and no transport or credential helper is resolved, so
-`url.*.insteadOf` rewrites, `core.sshCommand` and `core.fsmonitor` in the
-caller's config cannot run, and hooks stay pinned to the null device. The
-caller's branch is then created with an absent-ref compare-and-swap
+Check mode uses a private object store with the caller's as a Git alternate.
+Write mode puts new objects directly in the caller's store through
+`GIT_OBJECT_DIRECTORY`. This uses no Git transport, remote, URL, or helper.
+Hooks stay pinned to the null device. After verification passes, Brigade
+creates the integration branch with an absent-ref compare-and-swap
 (`git update-ref <ref> <commit> <zero>`), so an existing ref is never moved or
 replaced. The quarantine directory is removed afterwards; unreachable objects
 from a refused or superseded integration stay in the object store and are
@@ -560,18 +557,27 @@ Every commit Brigade writes here is stamped with the pinned base commit's
 timestamp rather than the current time, so the same selection over the same base
 always produces the same commit. That is what makes a crash repairable.
 
+### Merged-tree verification
+
+Both modes require a fresh passing coordinator receipt for the exact merged
+Git tree. Brigade takes the verification planner and runner configuration from
+the batch's pinned base and runs the selected checks on a disposable checkout
+using the batch verification sandbox. Each mode refuses if the receipt is
+missing, mismatches the tree or commit, or records a failure. A missing sandbox,
+missing planner, or plan requiring full CI also refuses. Component receipts
+cover their individual task trees.
+
 ### Recording and recovery
 
 The run directory gets one exclusive
 `batch-integration-<integration_id>.json` record, written *before* the ref is
 created, then the ref, then one `task.integrated` fact per task, in order.
-Rerunning the same command is the repair path for either crash window: a record
-whose ref is missing creates the ref, a ref that already holds the expected
-deterministic commit is recognized as this integration's own ref and gets its
-record and facts, and an already complete integration reports
-`already-integrated` and writes nothing. A record that does not match the
-selection, or a ref that later holds another commit, refuses with
-`ref-conflict` instead of rewriting anything.
+Rerunning the same command recomputes and verifies the deterministic merge
+before reporting success or repairing anything. A record with a missing ref
+restores it, a matching ref with no record gets its record and facts, and a
+complete integration reports `already-integrated`. A record that names a
+different commit refuses with `record-conflict`. A recorded ref that holds
+another commit refuses with `ref-conflict`.
 
 ### Refusal codes
 
@@ -595,12 +601,15 @@ selection, or a ref that later holds another commit, refuses with
 | `ref-conflict` | A recorded or expected ref now holds another commit |
 | `record-conflict` | An existing integration record does not match this selection |
 | `git-failed` | A Git read or write, or the quarantine cleanup, failed |
+| `verification-failed` | The verifier failed, or its receipt does not match the merged tree and commit |
+| `verification-unavailable` | The coordinator could not obtain a receipt |
 
 JSON output uses `brigade.runs_tasks_integrate.v1`, with `run_id`,
 `request_id`, `check`, `status` (`created`, `checked`, `already-integrated`),
-`base_sha`, `integration_id`, `ref`, `integration_commit`, `task_ids`,
-`candidate_commits`, and `refusal` (`null` on success). Human refusals print
-`error: <code>: <detail>` to stderr and exit 2.
+`base_sha`, `integration_id`, `ref`, `integration_commit`, `integration_tree`,
+`verification_receipt_sha256`, `task_ids`, `candidate_commits`, and `refusal`
+(`null` on success). The verification receipt is temporary. Verification
+refusals include `integration_tree` and exit 2.
 
 
 ## Disposal

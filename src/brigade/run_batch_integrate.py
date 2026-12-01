@@ -8,11 +8,11 @@ touches the caller's branch, index or working tree.
 
 The merge is quarantined. Repository config and a tracked ``.gitattributes`` can
 name a custom merge driver, and a worker can write either. Every merge therefore
-runs in a temporary bare repository under the batch run directory, with its own
+runs in a temporary bare repository, with its own
 empty config, so any attribute naming a custom driver falls back to Git's
-builtin text merge. The quarantine reads and writes the caller repository's
-object store directly through ``GIT_OBJECT_DIRECTORY``, so the final commit and
-its new trees are already in place when the merge finishes. Nothing is
+builtin text merge. Check mode writes objects only to quarantine. Write mode
+writes directly to the caller's object store, so the final commit and its new
+trees are already in place when the merge finishes. Nothing is
 transferred: no ``git fetch``, no URL, no remote and no transport helper, so no
 ``url.*.insteadOf`` rewrite or ``core.sshCommand`` in the caller config can run,
 and nothing in this path can run a hook or a driver.
@@ -45,6 +45,7 @@ from typing import Any, Iterator, Sequence
 from . import (
     localio,
     run_batch_artifacts,
+    run_batch_verification,
     run_batch_workspace,
     run_journal,
     run_lifecycle,
@@ -87,6 +88,8 @@ REF_EXISTS = "ref-exists"
 REF_CONFLICT = "ref-conflict"
 RECORD_CONFLICT = "record-conflict"
 GIT_FAILED = "git-failed"
+VERIFICATION_FAILED = "verification-failed"
+VERIFICATION_UNAVAILABLE = "verification-unavailable"
 ERROR_CODES = frozenset(
     {
         NO_TASK_JOURNAL,
@@ -107,6 +110,8 @@ ERROR_CODES = frozenset(
         REF_CONFLICT,
         RECORD_CONFLICT,
         GIT_FAILED,
+        VERIFICATION_FAILED,
+        VERIFICATION_UNAVAILABLE,
     }
 )
 
@@ -118,6 +123,7 @@ _MAX_READ_BYTES = 1024 * 1024
 _GIT_TIMEOUT = 60.0
 _ZERO_SHA = "0" * 40
 _SHA_RE = re.compile(r"[0-9a-f]{40}", re.ASCII)
+_DIGEST_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _VERSION_RE = re.compile(r"git version (\d+)\.(\d+)", re.ASCII)
 # The quarantine repository's whole configuration. An empty config is the point:
 # no merge driver, no hook path, no filter, no alias can be named in it.
@@ -134,6 +140,7 @@ class IntegrationError(RuntimeError):
         *,
         task_ids: Sequence[str] = (),
         paths: Sequence[str] = (),
+        tree: str | None = None,
     ):
         if code not in ERROR_CODES:
             raise ValueError(f"unknown integration error code {code!r}")
@@ -141,6 +148,7 @@ class IntegrationError(RuntimeError):
         self.detail = detail
         self.task_ids = tuple(task_ids)
         self.paths = tuple(paths)
+        self.tree = tree
         super().__init__(f"{code}: {detail}")
 
 
@@ -451,23 +459,26 @@ def _objects_dir(workspace: Path) -> Path:
 
 
 @contextlib.contextmanager
-def _quarantine(run_dir: Path, plan: Plan) -> Iterator[Path]:
+def _quarantine(plan: Plan, objects: Path) -> Iterator[Path]:
     """A private bare repository for every merge, removed afterwards.
 
     Its configuration is written by Brigade and holds nothing else, so no merge
     driver, hook path, filter or attribute helper can be named by the caller
-    repository or a tracked ``.gitattributes``. Merges read and write the
-    caller's object store through ``GIT_OBJECT_DIRECTORY``, so nothing is
-    transferred back over any Git transport afterwards.
+    repository or a tracked ``.gitattributes``. Its local object store can
+    read the caller's objects through a Git alternate.
     """
     root = QUARANTINE_ROOT if QUARANTINE_ROOT is not None else Path(tempfile.gettempdir())
     # mkdtemp creates a fresh 0700 directory and never follows or reuses an entry.
     path = Path(tempfile.mkdtemp(dir=str(root), prefix=f"{QUARANTINE_PREFIX}{plan.integration_id[:8]}-"))
     try:
-        init = _git(["init", "--bare", "-q", "--template=", str(path)], cwd=run_dir)
+        init = _git(["init", "--bare", "-q", "--template=", str(path)], cwd=plan.run_dir)
         if init.code != 0:
             raise IntegrationError(GIT_FAILED, "quarantine repository could not be created")
         (path / "config").write_text(QUARANTINE_CONFIG, encoding="utf-8")
+        alternate = os.fsencode(objects)
+        if b"\n" in alternate or b"\r" in alternate:
+            raise IntegrationError(GIT_FAILED, "repository object directory is unreadable")
+        (path / "objects" / "info" / "alternates").write_bytes(alternate + b"\n")
         yield path
     except BaseException:
         # A cleanup failure must never replace the refusal that caused it.
@@ -483,17 +494,19 @@ def _quarantine(run_dir: Path, plan: Plan) -> Iterator[Path]:
             raise IntegrationError(GIT_FAILED, "quarantine removal could not be recorded") from exc
 
 
-def _quarantine_env(plan: Plan) -> dict[str, str]:
-    """The quarantine's object store and the fixed stamp for every commit it makes.
+def _quarantine_env(plan: Plan, objects: Path, *, check: bool) -> dict[str, str]:
+    """The fixed stamp for every commit and the object store for write mode.
 
     Both are layered on after the hardened environment, which drops an ambient
     ``GIT_OBJECT_DIRECTORY`` and any commit dates the caller exported.
     """
-    return {
-        "GIT_OBJECT_DIRECTORY": str(_objects_dir(plan.workspace)),
+    env = {
         "GIT_AUTHOR_DATE": plan.commit_date,
         "GIT_COMMITTER_DATE": plan.commit_date,
     }
+    if not check:
+        env["GIT_OBJECT_DIRECTORY"] = str(objects)
+    return env
 
 
 def _merge(
@@ -719,7 +732,7 @@ def _verify_ref(plan: Plan, commit: str) -> None:
     raise IntegrationError(GIT_FAILED, "integration ref could not be restored")
 
 
-def _payload(plan: Plan, *, commit: str | None, status: str, check: bool) -> dict[str, Any]:
+def _payload(plan: Plan, *, commit: str | None, tree: str, digest: str, status: str, check: bool) -> dict[str, Any]:
     return {
         "schema": CLI_SCHEMA,
         "run_id": plan.run_id,
@@ -730,6 +743,8 @@ def _payload(plan: Plan, *, commit: str | None, status: str, check: bool) -> dic
         "integration_id": plan.integration_id,
         "ref": None if check else plan.ref,
         "integration_commit": commit,
+        "integration_tree": tree,
+        "verification_receipt_sha256": digest,
         "task_ids": list(plan.task_ids),
         "candidate_commits": [
             {"task_id": task_id, "candidate_commit": candidate}
@@ -741,6 +756,29 @@ def _payload(plan: Plan, *, commit: str | None, status: str, check: bool) -> dic
 
 def _ref_holds(plan: Plan, commit: str) -> bool:
     return _ref_commit(plan) == commit
+
+
+def _require_verification(plan: Plan, quarantine: Path, commit: str, tree: str) -> str:
+    result = run_batch_verification.verify_commit(quarantine, plan.base_sha, commit, tree, plan.integration_id)
+    summary = result.get("verification")
+    if isinstance(summary, dict):
+        if summary.get("status") == "completed":
+            digest = summary.get("receipt_sha256")
+            if (summary.get("tree"), summary.get("commit")) == (tree, commit) and (
+                isinstance(digest, str) and _DIGEST_RE.fullmatch(digest)
+            ):
+                return digest
+        code = summary.get("exit_code")
+        detail = (
+            f"verifier failed (exit {code})"
+            if type(code) is int and code
+            else "receipt did not pass for the merged tree"
+        )
+        raise IntegrationError(VERIFICATION_FAILED, detail, task_ids=plan.task_ids, tree=tree)
+    reason = result.get("verification_skipped", "no coordinator receipt")
+    raise IntegrationError(
+        VERIFICATION_UNAVAILABLE, f"merged tree could not be verified: {reason}", task_ids=plan.task_ids, tree=tree
+    )
 
 
 def _write_record(plan: Plan, commit: str) -> None:
@@ -770,32 +808,45 @@ def _write_record(plan: Plan, commit: str) -> None:
 
 def _integrate(plan: Plan, *, check: bool) -> dict[str, Any]:
     record = _read_record(plan)
-    if record is not None:
-        commit = _verify_record(plan, record)
-        if check:
-            # A check never creates the ref or appends facts, even to finish a
-            # recorded integration whose fact append crashed.
-            complete = len(_present(plan, commit)) == len(plan.task_ids) and _ref_holds(plan, commit)
-            return _payload(plan, commit=commit, status=STATUS_ALREADY if complete else STATUS_CHECKED, check=True)
-        _verify_ref(plan, commit)
-        appended = _append_facts(plan, commit)
-        return _payload(plan, commit=commit, status=STATUS_CREATED if appended else STATUS_ALREADY, check=False)
-    with _quarantine(plan.run_dir, plan) as quarantine:
-        extra_env = _quarantine_env(plan)
+    recorded = _verify_record(plan, record) if record is not None else None
+    objects = _objects_dir(plan.workspace)
+    with _quarantine(plan, objects) as quarantine:
+        extra_env = _quarantine_env(plan, objects, check=check)
         tree = _merge_all(plan, quarantine, extra_env)
-        if check:
-            return _payload(plan, commit=None, status=STATUS_CHECKED, check=True)
         commit = _final_commit(plan, quarantine, tree, extra_env)
-        _require_present(plan, commit)
-    existing = _ref_commit(plan)
-    if existing is not None and existing != commit:
-        # Read before the record so a foreign ref leaves no record behind.
-        raise IntegrationError(REF_EXISTS, f"{plan.ref} already exists at {existing}")
-    _write_record(plan, commit)
-    if existing is None:
-        _create_ref(plan, commit)
-    _append_facts(plan, commit)
-    return _payload(plan, commit=commit, status=STATUS_CREATED, check=False)
+        if recorded is not None and recorded != commit:
+            raise IntegrationError(RECORD_CONFLICT, "integration record names a different merged commit")
+        existing = _ref_commit(plan)
+        if existing is not None and existing != commit:
+            code = REF_CONFLICT if recorded is not None else REF_EXISTS
+            raise IntegrationError(code, f"{plan.ref} already exists at {existing}")
+        digest = _require_verification(plan, quarantine, commit, tree)
+        if not check:
+            _require_present(plan, commit)
+    if check:
+        complete = (
+            recorded is not None and _ref_holds(plan, commit) and len(_present(plan, commit)) == len(plan.task_ids)
+        )
+        return _payload(
+            plan,
+            commit=recorded,
+            tree=tree,
+            digest=digest,
+            status=STATUS_ALREADY if complete else STATUS_CHECKED,
+            check=True,
+        )
+    if recorded is None:
+        existing = _ref_commit(plan)
+        if existing is not None and existing != commit:
+            raise IntegrationError(REF_EXISTS, f"{plan.ref} already exists at {existing}")
+        _write_record(plan, commit)
+        if existing is None:
+            _create_ref(plan, commit)
+    else:
+        _verify_ref(plan, commit)
+    appended = _append_facts(plan, commit)
+    status = STATUS_CREATED if recorded is None or appended else STATUS_ALREADY
+    return _payload(plan, commit=commit, tree=tree, digest=digest, status=status, check=False)
 
 
 @contextlib.contextmanager
@@ -830,7 +881,7 @@ def integrate(
     """Integrate the named tasks' candidates into a new local branch.
 
     Refuses with one closed code before writing anything, except for the run
-    lock this command holds by design. ``check=True`` stops after the merges and
+    lock this command holds by design. ``check=True`` stops after verification and
     writes neither a ref nor a record nor a fact.
     """
     try:
@@ -851,6 +902,7 @@ def refusal_payload(error: IntegrationError, *, run_id: str | None = None, check
         "schema": CLI_SCHEMA,
         "run_id": run_id,
         "check": check,
+        **({"integration_tree": error.tree} if error.tree is not None else {}),
         "refusal": {
             "code": error.code,
             "detail": error.detail,
@@ -864,11 +916,14 @@ def render(payload: dict[str, Any]) -> str:
     """Human output: the result, and how to inspect or merge it yourself."""
     refusal = payload.get("refusal")
     if refusal is not None:
-        return f"error: {refusal['code']}: {refusal['detail']}"
+        tree = payload.get("integration_tree")
+        suffix = f" (merged tree {tree})" if tree is not None else ""
+        return f"error: {refusal['code']}: {refusal['detail']}{suffix}"
     lines = [
         f"run: {payload['run_id']}",
         f"base: {payload['base_sha']}",
         f"integration: {payload['integration_id']}",
+        f"verified tree: {payload['integration_tree']}",
         f"tasks ({len(payload['task_ids'])}): {', '.join(payload['task_ids'])}",
     ]
     for entry in payload["candidate_commits"]:
