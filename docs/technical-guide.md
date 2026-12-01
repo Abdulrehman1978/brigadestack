@@ -915,16 +915,24 @@ Use the exact owner and repository spelling shown on GitHub. BrigadeStack
 checks that the fork's direct parent is the repository configured as
 `origin`. The authenticated GitHub account needs access to both repositories
 and permission to push branches to the fork and open pull requests upstream.
+BrigadeStack checks both repository identities again just before pushing.
+GitHub still resolves the destination by name when it receives the push.
 
 Configure both the staging fork and upstream pull request CI so proposal code
 has no access to secrets, a write token, trusted caches, or protected
 environments. Review the workflows that run on pushes to the staging fork
 and on pull requests upstream before using the flag.
 
-Retries use the recorded fork and upstream. If a push succeeds and pull
-request creation fails, rerun the landing command to resume from the recorded
-commit. The command refuses to publish if either branch has moved and checks
-both refs before adopting an existing pull request.
+Retries use the recorded fork and upstream. Creating a pull request or
+resuming an open one requires both live refs to match the recorded commits.
+A merged pull request whose repository identities and refs match the recorded
+values can be recovered after the fork branch is deleted.
+
+GitHub can create a pull request if either branch moves during the request.
+If the response has different pins, BrigadeStack refuses to record it and
+reports the verified upstream pull request URL. Inspect the pull request. If
+it conflicts with the landing, close it, restore the recorded refs, and rerun
+the landing command.
 
 For detached Codex Cloud tasks, install the opt-in Care entry on the launching
 host, with `--target` set to the workspace that stores the task registry:

@@ -981,7 +981,7 @@ _PR_FIELDS = "url,state,headRefName,headRefOid"
 
 
 def _recover_pr(
-    found: str,
+    git: _LandingGit,
     repo: str,
     branch: str,
     commit: str,
@@ -998,6 +998,28 @@ def _recover_pr(
     commit instead. An open PR whose head is another commit is never recorded
     and never duplicated, so it refuses with the operator's next step.
     """
+    fields = _PR_FIELDS
+    if fork is not None:
+        fields += ",headRepository,baseRefName,baseRefOid"
+    found = git.tool(
+        "gh",
+        [
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--head",
+            branch,
+            "--state",
+            "all",
+            "--json",
+            fields,
+            "--limit",
+            str(_PR_QUERY_LIMIT),
+        ],
+        git.repository,
+        "pr-recovery-failed",
+    )
     try:
         inventory = json.loads(found)
     except ValueError as exc:
@@ -1012,11 +1034,13 @@ def _recover_pr(
             raise LandError("pr-recovery-failed")
         if item.get("headRefName") != branch:
             continue
+        state = str(item.get("state") or "").upper()
+        if fork is not None and state == "CLOSED":
+            continue
         url = item.get("url")
         if not isinstance(url, str):
             raise LandError("pr-recovery-failed")
         _validate_pr_url(url, repo)
-        state = str(item.get("state") or "").upper()
         if fork is not None:
             head_repo = item.get("headRepository")
             if (
@@ -1025,13 +1049,11 @@ def _recover_pr(
                 or item.get("headRefOid") != commit
                 or item.get("baseRefName") != "main"
                 or item.get("baseRefOid") != base
-                or state not in {"OPEN", "MERGED", "CLOSED"}
+                or state not in {"OPEN", "MERGED"}
+                or active is not None
             ):
                 raise LandError("pr-recovery-conflict")
-            if state in {"OPEN", "MERGED"}:
-                if active is not None:
-                    raise LandError("pr-recovery-conflict")
-                active = url
+            active = url
             continue
         if item.get("headRefOid") != commit:
             if state == "OPEN" and conflict is None:
@@ -1046,18 +1068,22 @@ def _recover_pr(
     return active if fork is not None else merged
 
 
-def _verify_fork_pr(data: dict[str, Any], publication: _StagingFork, branch: str, commit: str, base: str) -> str:
-    url = data.get("html_url")
-    if not isinstance(url, str):
-        raise LandError("invalid-pr-url")
-    _validate_pr_url(url, publication["upstream"])
+def _verify_fork_pr(
+    data: dict[str, Any],
+    publication: _StagingFork,
+    branch: str,
+    commit: str,
+    base: str,
+    *,
+    mismatch: str = "pr-ref-mismatch",
+) -> None:
     for side, name, repo_id, ref, sha in (
         ("base", publication["upstream"], publication["upstream_id"], "main", base),
         ("head", publication["repo"], publication["id"], branch, commit),
     ):
         actual = data.get(side)
         if not isinstance(actual, dict):
-            raise LandError("pr-ref-mismatch")
+            raise LandError(mismatch)
         repository = actual.get("repo")
         if (
             not isinstance(repository, dict)
@@ -1067,8 +1093,7 @@ def _verify_fork_pr(data: dict[str, Any], publication: _StagingFork, branch: str
             or actual.get("ref") != ref
             or actual.get("sha") != sha
         ):
-            raise LandError("pr-ref-mismatch")
-    return url
+            raise LandError(mismatch)
 
 
 def _read_fork_pr(git: _LandingGit, publication: _StagingFork, url: str, branch: str, commit: str, base: str) -> str:
@@ -1076,9 +1101,15 @@ def _read_fork_pr(git: _LandingGit, publication: _StagingFork, url: str, branch:
     _validate_pr_url(url, upstream)
     number = url.rsplit("/", 1)[1]
     pr = _github_json(git, [f"repos/{upstream}/pulls/{number}"], "pr-recovery-failed")
-    if _verify_fork_pr(pr, publication, branch, commit, base) != url:
+    if pr.get("html_url") != url:
         raise LandError("pr-ref-mismatch")
-    return url
+    state, merged = pr.get("state"), pr.get("merged")
+    if state == "closed" and merged is False:
+        return "CLOSED"
+    if not ((state == "closed" and merged is True) or (state == "open" and merged is False)):
+        raise LandError("pr-recovery-failed")
+    _verify_fork_pr(pr, publication, branch, commit, base)
+    return "MERGED" if merged else "OPEN"
 
 
 def _remote_ref(git: _LandingGit, url: str, ref: str, *, exact: bool) -> str | None:
@@ -1111,7 +1142,12 @@ def _create_fork_pr(
         ],
         "pr-create-failed",
     )
-    return _verify_fork_pr(pr, publication, branch, commit, base)
+    url = pr.get("html_url")
+    if not isinstance(url, str):
+        raise LandError("invalid-pr-url")
+    _validate_pr_url(url, publication["upstream"])
+    _verify_fork_pr(pr, publication, branch, commit, base, mismatch=f"pr-ref-mismatch: {url}")
+    return url
 
 
 def _land_locked(
@@ -1137,6 +1173,8 @@ def _land_locked(
     destination = f"https://github.com/{fork}.git" if fork is not None else canonical
     raw_base = entry.get("landing_base")
     base_pin = str(raw_base or "")
+    ref = f"refs/heads/{branch}"
+    open_fork_pr = None
     if publication is not None:
         if ("landing_base" in entry or commit or published or entry.get("pr_url")) and (
             not isinstance(raw_base, str) or not _COMMIT_SHA.fullmatch(raw_base)
@@ -1148,11 +1186,29 @@ def _land_locked(
             raise LandError("invalid-landing-commit")
         if commit and not entry.get("landing_branch"):
             raise LandError("invalid-landing-branch")
-        if entry.get("pr_url"):
+        if saved_url := entry.get("pr_url"):
             if not commit or entry.get("branch") != branch:
                 raise LandError("pr-ref-mismatch")
-            saved_url = _read_fork_pr(git, publication, entry["pr_url"], branch, commit, base_pin)
-            return {"task_id": entry["task_id"], "branch": branch, "pr_url": saved_url}
+            status = _read_fork_pr(git, publication, saved_url, branch, commit, base_pin)
+            if status != "CLOSED":
+                if status == "OPEN":
+                    remote_sha = _remote_ref(git, destination, ref, exact=True)
+                    if remote_sha is None:
+                        raise LandError(_missing_ref_message(destination, branch, commit, entry["task_id"], issue))
+                    if remote_sha != commit:
+                        raise LandError("landing-ref-mismatch")
+                    if _remote_ref(git, canonical, "refs/heads/main", exact=True) != base_pin:
+                        raise LandError("landing-base-mismatch")
+                return {"task_id": entry["task_id"], "branch": branch, "pr_url": saved_url}
+            _update(target, entry, pr_url=None)
+        if commit:
+            url = _recover_pr(git, repo, branch, commit, entry["task_id"], issue, fork=fork, base=base_pin)
+            if url is not None:
+                status = _read_fork_pr(git, publication, url, branch, commit, base_pin)
+                if status == "MERGED":
+                    return _record_pr(target, entry, url)
+                if status == "OPEN":
+                    open_fork_pr = url
     updates: dict[str, Any] = {"landing_branch": branch}
     if "landing_issue" not in entry:
         updates["landing_issue"] = issue
@@ -1162,7 +1218,6 @@ def _land_locked(
     if published and not commit:
         raise LandError(_missing_commit_message(destination, branch, entry["task_id"], issue))
     checkout = _reconcile_checkouts(git, root, branch, commit)
-    ref = f"refs/heads/{branch}"
     remote_sha = _remote_ref(git, destination, ref, exact=publication is not None)
     local = git.git(
         ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
@@ -1173,7 +1228,7 @@ def _land_locked(
     if commit:
         if remote_sha and remote_sha != commit:
             raise LandError("landing-ref-mismatch")
-        if not remote_sha and (published or (publication is not None and not local)):
+        if not remote_sha and (published or open_fork_pr or (publication is not None and not local)):
             # A published landing survives only on the remote. Rebuilding it
             # would publish different content under the same branch name.
             raise LandError(_missing_ref_message(destination, branch, commit, entry["task_id"], issue))
@@ -1195,33 +1250,13 @@ def _land_locked(
             _update(target, entry, landing_commit=None, landing_state=None)
             commit = None
             checkout = None
-        else:
-            fields = _PR_FIELDS
-            if publication is not None:
-                fields += ",headRepository,baseRefName,baseRefOid"
-            found = git.tool(
-                "gh",
-                [
-                    "pr",
-                    "list",
-                    "--repo",
-                    repo,
-                    "--head",
-                    branch,
-                    "--state",
-                    "all",
-                    "--json",
-                    fields,
-                    "--limit",
-                    str(_PR_QUERY_LIMIT),
-                ],
-                git.repository,
-                "pr-recovery-failed",
-            )
-            url = _recover_pr(found, repo, branch, commit, entry["task_id"], issue, fork=fork, base=base_pin)
+        elif open_fork_pr is not None:
+            if _remote_ref(git, canonical, "refs/heads/main", exact=True) != base_pin:
+                raise LandError("landing-base-mismatch")
+            return _record_pr(target, entry, open_fork_pr)
+        elif publication is None:
+            url = _recover_pr(git, repo, branch, commit, entry["task_id"], issue)
             if url is not None:
-                if publication is not None:
-                    _read_fork_pr(git, publication, url, branch, commit, base_pin)
                 return _record_pr(target, entry, url)
     elif local or remote_sha:
         if remote_sha:
@@ -1293,10 +1328,12 @@ def _land_locked(
         if git.git(["rev-parse", "HEAD^{tree}"], publish_tree, "inspect-failed").strip() != entry["landing_tree"]:
             raise LandError("commit-tree-mismatch")
         if not remote_sha:
-            if publication is not None and _remote_ref(git, canonical, "refs/heads/main", exact=True) != base:
-                raise LandError("landing-base-mismatch")
             # The empty expected ref makes this a create-only push even if another writer races us.
             lease = [f"--force-with-lease={ref}:"] if publication is not None else []
+            if publication is not None:
+                if _remote_ref(git, canonical, "refs/heads/main", exact=True) != base:
+                    raise LandError("landing-base-mismatch")
+                _validate_staging_fork(git, repo, publication["repo"], publication)
             git.git(["push", *lease, destination, f"{commit}:{ref}"], publish_tree, "push-failed")
         _update(target, entry, landing_state="branch-pushed", landing_commit=commit)
         if publication is not None:
