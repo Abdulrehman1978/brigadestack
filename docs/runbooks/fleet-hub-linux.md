@@ -28,9 +28,12 @@ disposable Python container.
 Install Python 3.11 or newer, its `venv` support, and `curl` with the host's
 package manager. The Python interpreter must load SQLite with the WAL-reset
 fix. This check accepts SQLite 3.51.3 or later and the upstream backport
-releases 3.50.7 and 3.44.6. For a distribution backport with an older version
-string, confirm the fix in the vendor package changelog before continuing.
-See the [linked runtime check](fleet-hub-proxmox.md#check-the-sqlite-runtime-before-starting-the-hub).
+releases 3.50.7 and 3.44.6. For older version strings, the command prints the
+linked version and exits nonzero, including on a distribution backport.
+Use the [linked runtime check](fleet-hub-proxmox.md#check-the-sqlite-runtime-before-starting-the-hub)
+to identify the package that supplied the library. If that package's changelog
+confirms the WAL-reset fix, proceed to step 2. Otherwise, select a fixed
+runtime and repeat this check.
 
 ```bash
 python3 - <<'PY'
