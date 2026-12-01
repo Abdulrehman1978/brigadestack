@@ -30,6 +30,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode
 
 from . import fleet_command_deck
+from .fleet_center_links import render_center_link
 from .fleet_command_deck import is_terminal_state
 
 REFRESH_SECONDS = 10
@@ -546,6 +547,7 @@ def _machine_card(
     sort: str,
     unread_count: int = 0,
     truncated_history: bool = False,
+    center_url: str | None = None,
 ) -> str:
     last_seen = _parse_stamp((node_info or {}).get("last_received_at"))
     last_age = (now - last_seen).total_seconds() if last_seen is not None else None
@@ -566,12 +568,14 @@ def _machine_card(
         else ""
     )
     table = _run_table(sort_rows(rows, sort), f"node-{short_node(node_id)}", with_node=False)
+    center_link = render_center_link(center_url)
+    center_html = f" · {center_link}" if center_link else ""
     return (
         f'<article class="machine-card" data-node="{esc(node_id)}">'
         f'<header class="machine-card-header">{_machine_glyph()}'
         f'<div class="machine-card-meta">'
         f'<h2 class="machine-card-title" title="{esc(node_id)}">{esc(short_node(node_id))}</h2>'
-        f'<div class="machine-card-line">{esc(" · ".join(meta))}</div>'
+        f'<div class="machine-card-line">{esc(" · ".join(meta))}{center_html}</div>'
         f"{_count_strip(rows)}</div></header>"
         f"{holds}{history_note}{table}</article>"
     )
@@ -651,6 +655,7 @@ def _machine_board(
     unread_only_page: bool = False,
     complete_base_node_ids: set[str] | None = None,
     truncated_node_ids: set[str] | None = None,
+    center_urls: dict[str, str] | None = None,
 ) -> str:
     info = {str(node.get("node_id") or ""): node for node in nodes}
     by_node: dict[str, list[RunRow]] = {}
@@ -681,6 +686,7 @@ def _machine_board(
                 sort=query.sort,
                 unread_count=unread_counts.get(node_id, 0),
                 truncated_history=node_id in (truncated_node_ids or set()),
+                center_url=(center_urls or {}).get(node_id),
             )
         )
     if not cards:
@@ -836,6 +842,7 @@ def render_page(
     unread_only_page: bool = False,
     complete_base_node_ids: set[str] | None = None,
     truncated_node_ids: set[str] | None = None,
+    center_urls: dict[str, str] | None = None,
 ) -> str:
     """Render the full dashboard document for one board.
 
@@ -869,6 +876,7 @@ def render_page(
             unread_only_page=unread_only_page,
             complete_base_node_ids=complete_base_node_ids,
             truncated_node_ids=truncated_node_ids,
+            center_urls=center_urls,
         )
         board += _agent_board(agent_unread_counts or {}, agent_unread_more)
         title = "Fleet: Machines"

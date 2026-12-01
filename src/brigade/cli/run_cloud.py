@@ -76,7 +76,7 @@ def add_cloud_subcommands(parser: argparse.ArgumentParser) -> None:
         help="Apply a ready Codex Cloud task in isolation and open a PR for review.",
         description=(
             "Apply one pinned task attempt for review. Target PR CI must give proposal code no secrets, "
-            "write token or trusted caches. Staging-fork mode is tracked in #2512."
+            "write token or trusted caches. Use a staging fork with the same CI restrictions."
         ),
     )
     p_land.add_argument("--target", type=Path, default=Path("."))
@@ -84,6 +84,11 @@ def add_cloud_subcommands(parser: argparse.ArgumentParser) -> None:
     p_land.add_argument("--task-id", required=True)
     p_land.add_argument("--issue", type=int, help="Reference this issue in the pull request.")
     p_land.add_argument("--closes", action="store_true", help="Use Closes #N instead of Refs #N in the PR body.")
+    p_land.add_argument(
+        "--staging-fork",
+        metavar="OWNER/REPO",
+        help="Push to this GitHub fork and open the PR against origin/main. Retries reuse the recorded fork.",
+    )
     p_land.add_argument("--json", action="store_true")
 
     p_register = cloud_sub.add_parser("register", help="Register a dispatched cloud task.")
@@ -479,12 +484,13 @@ def dispatch(args) -> int:
     if command == "land":
         from .. import codex_cloud_land
 
+        options: dict[str, Any] = {}
+        if args.closes:
+            options["closes"] = True
+        if args.staging_fork is not None:
+            options["staging_fork"] = args.staging_fork
         try:
-            result = (
-                codex_cloud_land.land(target, args.task_id, args.issue, closes=True)
-                if args.closes
-                else codex_cloud_land.land(target, args.task_id, args.issue)
-            )
+            result = codex_cloud_land.land(target, args.task_id, args.issue, **options)
         except codex_cloud_land.LandError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
