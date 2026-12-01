@@ -120,6 +120,8 @@ The user store is `$BRIGADE_HOME/memory/cards`, with handoffs in `$BRIGADE_HOME/
 
 User-store handoffs are plain Markdown files under `$BRIGADE_HOME/memory/handoffs`. Read them directly, and check one with `brigade handoff lint <file>`.
 
+See [Share a personal preference across repositories](personal-memory.md) for a two-repo example and guidance on client access.
+
 ## Loopback HTTP for MCP gateways
 
 Put a bearer token of at least 32 characters in `BRIGADE_MCP_HTTP_TOKEN`, then start the server:
