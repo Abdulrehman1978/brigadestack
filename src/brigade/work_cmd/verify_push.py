@@ -31,7 +31,7 @@ from .verify_push_input import INPUT_BYTES, branch_updates
 _BUDGET_SECONDS = 2.0
 _RECEIPT_LIMIT = 128
 _RECEIPT_BYTES = 4 * 1024 * 1024
-# Legacy writers duplicated GraphTrail's raw output inside the receipt. Bound
+# Legacy writers duplicated the code graph engine's output in the receipt. Bound
 # the exceptional read, its decoded object count, and its scan-wide I/O.
 _LEGACY_RECEIPT_BYTES = 32 * 1024 * 1024
 _LEGACY_SCAN_BYTES = 128 * 1024 * 1024
