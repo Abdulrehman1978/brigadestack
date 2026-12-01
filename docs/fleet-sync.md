@@ -81,6 +81,25 @@ The override has no reset command. Set it explicitly to the desired value to
 change it again. Explicit null limits are rejected. For direct policy API writes,
 omitted reason and subscription fields remain even when enabling a provider.
 
+### Manually submitted Codex Cloud web jobs
+
+For #1794, an operator on the Standard account observed that jobs submitted
+from the web composer in Cloud > brigade returned stable
+`chatgpt.com/local/<uuid>` URLs, while `codex cloud list` showed only legacy
+`task_e_*` runs. Record the web URL and observation time in the conductor's
+notes as **observed, untracked**. Keep the job's current state unknown unless
+there is a fresh observation, and describe any observed state as operator-reported.
+The URL is a reference to the observation. Keep it out of the provider task ID
+and lease fields. `brigade run cloud register` can acquire a lease when a hub
+is configured, so use the conductor's notes for this record.
+
+A hub-managed Brigade launch requests admission before submission and binds the
+lease when it has a recognized provider task ID. Fleet's Provider leases view
+counts unexpired, unreleased leases, including admissions awaiting a bind.
+Center's Cloud card reflects registry activity and can display pending rows as
+running. Read Fleet usage as Brigade lease occupancy. An empty lease list or
+absence from CLI inventory leaves web-job activity and account headroom unknown.
+
 ## Native launch model bindings
 
 A hub seat's canonical `model` can differ from the exact model ID accepted by
