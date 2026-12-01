@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Validate fixed comparison source and mark workflow start
         run: |
@@ -40,7 +40,7 @@ jobs:
           esac
           test "$GITHUB_EVENT_NAME" = push
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$CANARY_BASE_SHA"
+          test "$(git rev-parse HEAD~2)" = "$CANARY_BASE_SHA"
           printf 'canary_1767_workflow_start_epoch_ns=%s\n' "$(date +%s%N)"
       - name: Read locked feature matrix from the comparison base
         id: feature-matrix
@@ -354,6 +354,8 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev,connector]"
+      - name: Prepare repository-local sandbox scratch parent
+        run: mkdir -p .brigade
       - name: Pytest shard
         if: matrix.python != '3.12'
         run: python scripts/ci_pytest_shard.py --shard-index "${{ matrix.shard }}" --shard-count 4 -- -q -n 4 --dist=worksteal
