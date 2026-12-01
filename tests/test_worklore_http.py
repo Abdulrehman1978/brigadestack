@@ -2763,7 +2763,7 @@ def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, reques
         f"    with Path({str(workload)!r}).open('a') as log: log.write('run\\n')\n"
         f"    sock = socket.create_connection(('127.0.0.1', {port}), timeout=5)\n"
         "    sock.settimeout(None)\n"
-        "    sock.sendall(b'entered')\n"
+        "    sock.sendall(b'e')\n"
         f"    if not Path({str(success)!r}).exists(): sock.recv(1)\n"
     )
     tools = tmp_path / "gate-tools"
@@ -2794,7 +2794,7 @@ def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, reques
     slot = tmp_path / "same-seat-slot"
     slot.touch(mode=0o600)
     base_env = {
-        **os.environ,
+        "PATH": os.environ.get("PATH", os.defpath),
         "BRIGADE_NO_UPDATE_CHECK": "1",
         "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
         "PY": str(tools),
@@ -2804,7 +2804,6 @@ def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, reques
         "BRIGADE_VERIFY_SLOTS": "1",
         "BRIGADE_VERIFY_WAIT": "0",
     }
-    base_env.pop("BRIGADE_VERIFY_LOCK_HELD", None)
 
     with _hub(tmp_path) as hub:
         with closing(fleet_hub.open_db(hub[2])) as conn:
@@ -2867,7 +2866,7 @@ def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, reques
             "--target",
             str(repo),
             "--timeout",
-            "8",
+            "15",
             "--json",
         ]
 
@@ -2888,15 +2887,21 @@ def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, reques
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        try:
-            connection, _ = entered.accept()
-        except TimeoutError:
-            stdout, stderr = original.communicate(timeout=5)
-            pytest.fail(
-                f"original gate did not enter workload: rc={original.returncode} stdout={stdout!r} stderr={stderr!r}"
-            )
+
+        def reap_original():
+            if original.poll() is None:
+                original.terminate()
+            try:
+                original.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                original.kill()
+                original.communicate(timeout=5)
+
+        request.addfinalizer(reap_original)
+        connection, _ = entered.accept()
         request.addfinalizer(connection.close)
-        assert connection.recv(7) == b"entered"
+        connection.settimeout(3)
+        assert connection.recv(1) == b"e"
         assert workload.read_text() == "run\n"
 
         busy_a = subprocess.run(
@@ -2914,9 +2919,13 @@ def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, reques
 
         action(4, "handoff", "node-a", generation=1, target_node="node-b")
         action(5, "accept", "node-b", generation=1)
-        status, prepared = _request(hub, "GET", f"/work/items/{work_id}/prepared-handoff", token=tokens["node-b"])
-        assert status == 200
-        checkpoint = prepared["prepared_handoff"]["checkpoint"]
+
+        def prepared_handoff():
+            status, prepared = _request(hub, "GET", f"/work/items/{work_id}/prepared-handoff", token=tokens["node-b"])
+            assert status == 200
+            return prepared["prepared_handoff"]
+
+        checkpoint = prepared_handoff()["checkpoint"]
         assert checkpoint["next_action"]["kind"] == "blocked"
         assert any(busy_receipt["run_id"] in ref["ref"] for ref in checkpoint["evidence_refs"])
 
@@ -2933,13 +2942,20 @@ def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, reques
         assert json.loads(busy_b.stdout)["status"] == "busy"
         assert workload.read_text() == "run\n"
 
-        stdout, stderr = original.communicate(timeout=10)
+        before_timeout = prepared_handoff()
+        assert before_timeout["checkpoint"]["next_action"]["kind"] == "blocked"
+        stdout, stderr = original.communicate(timeout=20)
         connection.close()
         assert original.returncode == 124, stderr
         timed_out = json.loads(stdout)
         assert timed_out["status"] == "failed"
         assert timed_out["commands"][0]["status"] == "timed_out"
         assert timed_out["commands"][0]["failure_kind"] == "timeout"
+
+        after_timeout = prepared_handoff()
+        assert after_timeout["ownership"]["revision"] == before_timeout["ownership"]["revision"]
+        for field in ("next_action", "evidence_refs"):
+            assert after_timeout["checkpoint"][field] == before_timeout["checkpoint"][field]
 
         success.touch()
         fresh = subprocess.run(
@@ -2950,13 +2966,10 @@ def test_owned_full_gate_timeout_handoff_same_slot(tmp_path, monkeypatch, reques
             capture_output=True,
             timeout=10,
         )
-        final_connection, _ = entered.accept()
-        assert final_connection.recv(7) == b"entered"
-        final_connection.close()
-        entered.close()
         assert fresh.returncode == 0, fresh.stderr
+        with closing(entered.accept()[0]) as final_connection:
+            final_connection.settimeout(3)
+            assert final_connection.recv(1) == b"e"
         assert json.loads(fresh.stdout)["status"] == "completed"
         assert workload.read_text() == "run\nrun\n"
-        status, prepared = _request(hub, "GET", f"/work/items/{work_id}/prepared-handoff", token=tokens["node-b"])
-        assert status == 200
-        assert prepared["prepared_handoff"]["checkpoint"]["next_action"] == {"kind": "verify", "resume_condition": ""}
+        assert prepared_handoff()["checkpoint"]["next_action"] == {"kind": "verify", "resume_condition": ""}
