@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import pytest
 
 from types import SimpleNamespace
 
-from brigade import fleet_hub, fleet_hub_sessions
+from brigade import cli, fleet_client, fleet_hub, fleet_hub_sessions
 from brigade import fleet_session_presence as presence
 
 
@@ -370,6 +371,53 @@ def hub_conn() -> sqlite3.Connection:
     fleet_hub_sessions.init_schema(conn)
     yield conn
     conn.close()
+
+
+def test_rex_presence_round_trips_to_fleet_sessions(git_repo, hub_conn, monkeypatch, capsys):
+    monkeypatch.setattr(presence, "_hub_url_configured", lambda: True)
+    monkeypatch.setenv("REX_SESSION", "session-a")
+    monkeypatch.setenv("REX_BLOCK", "block-b")
+    monkeypatch.setenv("REX_SERVER", "unix:rex.sock")
+    fields = {"rex_session": "session-a", "rex_block": "block-b", "rex_server": "unix:rex.sock"}
+
+    def upsert(snapshot):
+        body = fleet_client._session_request_body(snapshot, action="upsert")
+        status, reply = fleet_hub_sessions.handle_session(hub_conn, body, caller_node=HUB_NODE)
+        assert {key: reply["session"].get(key) for key in fields} == {key: body.get(key) for key in fields}
+        return status == 200
+
+    monkeypatch.setattr(fleet_client, "upsert_session", upsert)
+    monkeypatch.setattr(fleet_client, "fetch_sessions", lambda **_: fleet_hub_sessions.list_sessions(hub_conn))
+    assert presence._publish_presence("SessionStart", git_repo, "rex-agent") is None
+
+    monkeypatch.setenv("REX_SESSION", "")
+    monkeypatch.setenv("REX_BLOCK", "x" * 257)
+    monkeypatch.setenv("REX_SERVER", "unix:rex.sock\x1b")
+    assert presence._publish_presence("SessionStart", git_repo, "plain-agent") is None
+
+    assert cli.main(["fleet", "sessions", "--json"]) == 0
+    rows = {row["session_id"]: row for row in json.loads(capsys.readouterr().out)}
+    assert {key: rows["rex-agent"][key] for key in fields} == fields
+    assert fields.keys().isdisjoint(rows["plain-agent"])
+
+    monkeypatch.setenv("REX_BLOCK", "block-c")
+    assert presence._publish_presence("heartbeat", git_repo, "rex-agent") is None
+    rows = {row["session_id"]: row for row in fleet_hub_sessions.list_sessions(hub_conn)}
+    assert {key: rows["rex-agent"][key] for key in fields if key in rows["rex-agent"]} == {"rex_block": "block-c"}
+
+    assert cli.main(["fleet", "sessions"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert next(line for line in lines if "rex-agent" in line).endswith("rex_block=block-c")
+    assert "rex_" not in next(line for line in lines if "plain-agent" in line)
+
+
+@pytest.mark.parametrize("value", [True, None, " ", "x" * 257, "block\n", "block\x85"])
+def test_hub_rejects_malformed_rex_metadata(value, hub_conn, git_repo):
+    snapshot = presence.build_snapshot(git_repo, harness="claude", session_id="rex-agent")
+    body = fleet_client._session_request_body(snapshot, action="upsert")
+    with pytest.raises(fleet_hub.FleetHubError, match=r"session field 'rex_block' must"):
+        fleet_hub_sessions.handle_session(hub_conn, {**body, "rex_block": value}, caller_node=HUB_NODE)
+    assert fleet_hub_sessions.list_sessions(hub_conn) == []
 
 
 def _upsert_at(conn: sqlite3.Connection, monkeypatch, when: float) -> None:
