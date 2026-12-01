@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -636,21 +637,21 @@ def test_a_crash_after_the_ref_and_record_is_repaired_by_rerunning(site, capsys,
 
 def explode_quarantine_cleanup(monkeypatch) -> None:
     """Make only the quarantine cleanup's directory fsync fail."""
-    real_rmtree = shutil.rmtree
     real_fsync = run_journal._fsync_directory
-    state = {"cleanup": False}
-
-    def rmtree(path, **kwargs):
-        state["cleanup"] = True
-        return real_rmtree(path, **kwargs)
 
     def fsync(path):
-        if state["cleanup"]:
+        if path == INTEGRATE.QUARANTINE_ROOT:
             raise run_journal.RunJournalError("simulated directory fsync failure")
         return real_fsync(path)
 
-    monkeypatch.setattr(shutil, "rmtree", rmtree)
     monkeypatch.setattr(run_journal, "_fsync_directory", fsync)
+
+
+def patch_quarantine_rmtree(monkeypatch, rmtree):
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    # Some Python versions bind shutil.rmtree when tempfile is imported.
+    if hasattr(tempfile, "_rmtree"):
+        monkeypatch.setattr(tempfile, "_rmtree", rmtree)
 
 
 def test_a_symlinked_batch_request_marker_is_refused_not_followed(site, capsys, monkeypatch):
@@ -724,7 +725,7 @@ def test_check_removes_quarantine_when_a_read_only_loose_object_blocks_unlink(si
                     kwargs["onerror"](unlink, str(loose), (PermissionError, error, None))
         return real_rmtree(path, **kwargs)
 
-    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    patch_quarantine_rmtree(monkeypatch, rmtree)
     rc, payload = integrate(site, capsys, "a", check=True)
     assert rc == 0, payload
     assert len(rejected) == 1
@@ -752,7 +753,7 @@ def test_quarantine_removal_error_preserves_the_primary_result(site, capsys, mon
 
     refs_before = refs(site.repo)
     with monkeypatch.context() as context:
-        context.setattr(shutil, "rmtree", rmtree)
+        patch_quarantine_rmtree(context, rmtree)
         rc, payload = integrate(site, capsys, "a", "b")
     assert rc == 2, payload
     assert payload["refusal"]["code"] == (primary or "git-failed")
