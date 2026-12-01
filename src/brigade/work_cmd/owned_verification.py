@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from contextlib import suppress
 from datetime import datetime, timezone
-from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any
@@ -25,17 +26,21 @@ _WAIT = {
     "resume_condition": "Retry the local full verification gate when a local verification slot is available.",
 }
 _RUN_ID = r"[0-9]{8}-[0-9]{6}-work-verify-[0-9a-f]{6}"
+_RUN_ID_PATTERN = re.compile(_RUN_ID)
 _COUNTER = r"[1-9][0-9]{0,9}"
 _OBSERVATION = rf"({_COUNTER})\.([0-9]{{20}})\.(busy|observed)\.({_RUN_ID})"
 _LEGACY_REF = re.compile(rf"verify-full\.v1\.{_OBSERVATION}")
 _REF = re.compile(rf"verify-full\.v2\.{_OBSERVATION}\.({_COUNTER})\.({_COUNTER})")
 _MAX_PUBLISH_ATTEMPTS = 3
+_BINDING = "owned_publication"
+_PUBLICATION_STATE = "owned-publication.json"
 _PENDING_MESSAGE = "verification checkpoint not published or could not be confirmed; see local receipt"
 _PUBLICATION_ERRORS = (
     client.FleetClientError,
     WorkloreValidationError,
     ValueError,
     OSError,
+    OverflowError,
     KeyError,
     TypeError,
     RecursionError,
@@ -51,6 +56,101 @@ def _clean(target: Path) -> bool:
 def _matches_origin(target: Path, repo_identity: str) -> bool:
     origin = canonical_identity(verify_ci._github_repository(target) or "")
     return origin is not None and origin == canonical_identity(repo_identity)
+
+
+def _gate_subject(receipt: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Identify an executed full gate that observed one stable candidate."""
+    target = receipt.get("target")
+    source = receipt.get("baseline_commit")
+    tree = receipt.get("tree_fingerprint")
+    git = receipt.get("git")
+    commands = receipt.get("commands")
+    if (
+        not isinstance(target, str)
+        or not isinstance(source, str)
+        or not isinstance(tree, str)
+        or not isinstance(git, dict)
+        or git.get("head") != source
+        or receipt.get("tree_fingerprint_after") != tree
+        or receipt.get("tree_stable") is False
+        or receipt.get("bookkeeping_error")
+        or receipt.get("reused_from")
+        or receipt.get("planned_commands") != [_GATE]
+        or not isinstance(commands, list)
+        or len(commands) != 1
+        or not isinstance(commands[0], dict)
+        or commands[0].get("argv") != [_GATE]
+        or commands[0].get("env") != []
+    ):
+        return None
+    return target, source, tree
+
+
+def _gate_order(receipt: dict[str, Any]) -> tuple[str, str]:
+    command = receipt["commands"][0]
+    completed = datetime.fromisoformat(command["completed_at"])
+    started = datetime.fromisoformat(command["started_at"])
+    run_id = receipt.get("run_id")
+    if (
+        completed.tzinfo is None
+        or started.tzinfo is None
+        or completed < started
+        or not isinstance(run_id, str)
+        or not _RUN_ID_PATTERN.fullmatch(run_id)
+    ):
+        raise ValueError("invalid full-gate ordering")
+    return completed.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S%f"), run_id
+
+
+def _local_gate_observations(
+    receipts: list[dict[str, Any]],
+) -> Iterator[tuple[tuple[str, str, str], tuple[str, str], dict[str, Any]]]:
+    for receipt in receipts:
+        subject = _gate_subject(receipt)
+        if subject is None or receipt.get("status") not in ("completed", "failed"):
+            continue
+        try:
+            order = _gate_order(receipt)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        yield subject, order, receipt
+
+
+def _publication_state(run_dir: Path, receipt: dict[str, Any]) -> bool | None:
+    try:
+        state = receipt_json.read(run_dir / _PUBLICATION_STATE)
+    except FileNotFoundError:
+        return None
+    if (
+        not isinstance(state, dict)
+        or state.get("receipt_digest") != localio.canonical_json_digest(receipt)
+        or type(state.get("confirmed")) is not bool
+    ):
+        raise ValueError("publication state does not match its receipt")
+    return state["confirmed"]
+
+
+def retained_pending_runs(target: Path, run_dirs: list[Path]) -> set[Path]:
+    """Retain the latest gate while any matching owned receipt is outstanding."""
+    receipts = [receipt for path in run_dirs if (receipt := verification._verify_read_receipt(path)) is not None]
+    pending_subjects = set()
+    latest: dict[tuple[str, str, str], tuple[tuple[str, str], Path]] = {}
+    for subject, order, receipt in _local_gate_observations(receipts):
+        run_dir = helpers._verify_runs_root(target) / order[1]
+        if str(run_dir) != receipt.get("path"):
+            continue
+        if subject not in latest or order > latest[subject][0]:
+            latest[subject] = order, run_dir
+        if receipt.get("status") != "completed" or not isinstance(receipt.get(_BINDING), dict):
+            continue
+        try:
+            if _publication_state(run_dir, receipt) is True:
+                continue
+        except _PUBLICATION_ERRORS:
+            pass  # Leave suspect local evidence available for diagnosis.
+        pending_subjects.add(subject)
+    # Keep a newer failure even when the older pass could not be archived.
+    return {latest[subject][1] for subject in pending_subjects}
 
 
 @dataclass(frozen=True)
@@ -176,23 +276,18 @@ class OwnedVerification:
             raise ValueError("checkpoint does not match the verification target")
         return cls(work_id, nonce, target, before, git[1], before.observation_anchor(record))
 
+    @property
+    def gate_subject(self) -> tuple[str, str, str]:
+        return str(self.target), self.before.source_revision, self.tree
+
     def observation(self, receipt: dict[str, Any], rc: int) -> tuple[str, str, str]:
-        run_id = receipt["run_id"]
-        if not isinstance(run_id, str) or not re.fullmatch(_RUN_ID, run_id):
-            raise ValueError("invalid receipt identifier")
+        if _gate_subject(receipt) != self.gate_subject:
+            raise ValueError("no receipt for the bound candidate")
+        stamp, run_id = _gate_order(receipt)
         run_dir = helpers._verify_runs_root(self.target) / run_id
         if (
-            receipt["target"] != str(self.target)
-            or receipt["baseline_commit"] != self.before.source_revision
-            or receipt["git"]["head"] != self.before.source_revision
-            or receipt["tree_fingerprint"] != self.tree
-            or receipt["tree_fingerprint_after"] != self.tree
-            or receipt.get("tree_stable") is False
-            or receipt.get("bookkeeping_error")
-            or receipt["digests"]["receipt_sha256"] != localio.canonical_json_digest(receipt, exclude_keys={"digests"})
+            receipt["digests"]["receipt_sha256"] != localio.canonical_json_digest(receipt, exclude_keys={"digests"})
             or receipt["path"] != str(run_dir)
-            or receipt.get("reused_from")
-            or receipt["planned_commands"] != [_GATE]
             or receipt_json.read(run_dir / "receipt.json") != receipt
             or verify_ci._head_identity(self.target) != (self.before.source_revision, self.tree)
             or not _matches_origin(self.target, self.before.repo_identity)
@@ -200,110 +295,90 @@ class OwnedVerification:
         ):
             raise ValueError("no committed receipt for the bound candidate")
         (command,) = receipt["commands"]
-        if command["argv"] != [_GATE] or command["env"]:
-            raise ValueError("unexpected full-gate command")
         status = receipt["status"]
         if status == "busy" and command["status"] == "busy" and rc == command["exit_code"] == 75:
             with (run_dir / "command-1-stderr.log").open("rb") as log:
                 if verify_receipt_details.BUSY_MARKER.encode() not in log.read(4096).splitlines():
                     raise ValueError("missing full-gate contention marker")
-            outcome = "busy"
-        elif (status, command["status"], rc, command["exit_code"]) == ("completed", "completed", 0, 0):
-            outcome = "observed"
-        else:
-            raise ValueError("no applicable terminal full-gate observation")
-        completed = datetime.fromisoformat(command["completed_at"])
-        if completed.tzinfo is None or completed < datetime.fromisoformat(command["started_at"]):
-            raise ValueError("invalid command completion time")
-        return completed.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S%f"), outcome, run_id
+            return stamp, "busy", run_id
+        if (status, command["status"], rc, command["exit_code"]) == ("completed", "completed", 0, 0):
+            return stamp, "observed", run_id
+        raise ValueError("no applicable terminal full-gate observation")
 
-    @property
-    def intent_name(self) -> str:
-        work_key = sha256(self.work_id.encode()).hexdigest()
-        return f"owned-verify-{work_key}.json"
+    def binding(self) -> dict[str, Any]:
+        subject = localio.canonical_json_digest(
+            {
+                "version": 1,
+                "work_id": self.work_id,
+                "generation": self.before.generation,
+                "repo_identity": canonical_identity(self.before.repo_identity),
+                "source_revision": self.before.source_revision,
+                "write_scope": self.before.write_scope,
+                "tree": self.tree,
+                "anchor": self.anchor,
+            }
+        )
+        return {"subject": subject, "revision": self.before.revision}
 
-    def intent_fields(self) -> dict[str, Any]:
-        return {
-            "version": 1,
-            "work_id": self.work_id,
-            "generation": self.before.generation,
-            "repo_identity": canonical_identity(self.before.repo_identity),
-            "source_revision": self.before.source_revision,
-            "write_scope": self.before.write_scope,
-            "tree": self.tree,
-            "anchor": self.anchor,
-        }
-
-    def read_intent(self, path: Path, record: ObservationRef | None) -> PublicationIntent | None:
-        try:
-            intent = receipt_json.read(path)
-        except FileNotFoundError:
+    def original_binding(self, receipt: dict[str, Any]) -> OwnedVerification | None:
+        binding = receipt.get(_BINDING)
+        expected = self.binding()
+        if not isinstance(binding, dict) or binding.get("subject") != expected["subject"]:
             return None
-        if not isinstance(intent, dict) or any(intent.get(key) != value for key, value in self.intent_fields().items()):
-            return None
-        revision = ownership._integer(intent["revision"], minimum=1)
+        revision = ownership._integer(binding["revision"], minimum=1)
         if not self.anchor <= revision <= self.before.revision:
             return None
-        run_id = path.parent.name
-        if not re.fullmatch(_RUN_ID, run_id) or type(intent["pending"]) is not bool:
-            raise ValueError("invalid publication intent")
-        if not intent["pending"] and (record is None or record.run_id != run_id):
-            return None
-        receipt = receipt_json.read(path.with_name("receipt.json"))
-        if (
-            receipt["run_id"] != run_id
-            or intent["run_id"] != run_id
-            or localio.canonical_json_digest(receipt) != intent["receipt_digest"]
-        ):
-            raise ValueError("publication intent does not match its receipt")
-        original = replace(self, before=replace(self.before, revision=revision))
-        stamp, _, _ = original.observation(receipt, 0)
-        return PublicationIntent(original, path, intent, receipt, stamp, run_id)
+        return replace(self, before=replace(self.before, revision=revision))
+
+    def latest_gate(self) -> dict[str, Any] | None:
+        return max(
+            (
+                (order, receipt)
+                for subject, order, receipt in _local_gate_observations(verification._verify_receipts(self.target))
+                if subject == self.gate_subject
+            ),
+            key=lambda item: item[0],
+            default=(("", ""), None),
+        )[1]
 
     def recover(self, *, json_output: bool) -> bool:
-        record = self.before.wait_record()
-        root = helpers._verify_runs_root(self.target)
-        # Intents follow local receipt retention. Delivery retries do not
-        # create another receipt or replace the original completion time.
-        candidates = []
-        for path in root.glob(f"*/{self.intent_name}"):
-            intent = self.read_intent(path, record)
-            if intent is None:
-                continue
-            confirmed = intent.bound._confirmed(self.before, intent.stamp, intent.run_id)
-            if not intent.data["pending"]:
-                # On ordinary reuse, keep honoring the latest local gate result.
-                latest = verification._latest_verify_receipt(self.target)
-                if (
-                    not confirmed
-                    or latest is None
-                    or latest.get("commands") != intent.receipt["commands"]
-                    or not self.reusable(latest)
-                ):
-                    continue
-            elif (
-                not confirmed and record and (self.before.generation, intent.stamp) <= (record.generation, record.stamp)
-            ):
-                continue
-            candidates.append(intent)
-        if not candidates:
+        receipt = self.latest_gate()
+        if receipt is None or receipt.get("status") != "completed":
             return False
-        intent = max(candidates, key=lambda candidate: (candidate.stamp, candidate.run_id))
-        if not self.reusable(intent.receipt):
-            raise ValueError("original receipt does not meet current reuse policy")
-        intent.bound._publish(intent.stamp, "observed", intent.run_id)
-        if intent.data["pending"]:
-            intent.acknowledge()
+        bound = self.original_binding(receipt)
+        if bound is None:
+            return False
+        stamp, _, run_id = bound.observation(receipt, 0)
+        if not bound._deliver(receipt, stamp, run_id):
+            return False
         if json_output:
-            print(json.dumps(intent.receipt, indent=2, sort_keys=True))
+            print(json.dumps(receipt, indent=2, sort_keys=True))
         else:
-            print(f"verification checkpoint confirmed for original run: {intent.run_id}")
-            print(f"receipt: {intent.path.with_name('receipt.json')}")
+            print(f"verification checkpoint confirmed for original run: {run_id}")
+            print(f"receipt: {Path(receipt['path']) / 'receipt.json'}")
         return True
 
     def reusable(self, receipt: dict[str, Any]) -> bool:
         reusable, _ = verify_argv_files.reusable_receipt(self.target, [[_GATE]], [_GATE], self.tree, receipt)
         return reusable and verify_gate.reuse_gating(self.target, receipt, current_tree=self.tree) is not None
+
+    def _deliver(self, receipt: dict[str, Any], stamp: str, run_id: str) -> bool:
+        run_dir = helpers._verify_runs_root(self.target) / run_id
+        state = _publication_state(run_dir, receipt)
+        digest = localio.canonical_json_digest(receipt)
+        # Record the first attempt before touching the Hub. This also preserves
+        # a second integrity check after the first publication attempt.
+        if state is None:
+            with suppress(FileExistsError):
+                localio.write_json_exclusive(
+                    run_dir / _PUBLICATION_STATE, {"receipt_digest": digest, "confirmed": False}
+                )
+            state = _publication_state(run_dir, receipt)
+        if not self._publish(stamp, "observed", run_id, receipt=receipt):
+            return False
+        if state is not True:
+            localio.write_json(run_dir / _PUBLICATION_STATE, {"receipt_digest": digest, "confirmed": True})
+        return True
 
     def publish(self, receipt: dict[str, Any], rc: int, executed: bool) -> int:
         try:
@@ -315,17 +390,10 @@ class OwnedVerification:
             if outcome == "busy":
                 self._publish(stamp, outcome, run_id)
                 return rc
-            path = helpers._verify_runs_root(self.target) / run_id / self.intent_name
-            intent = self.intent_fields() | {
-                "revision": self.before.revision,
-                "run_id": run_id,
-                "receipt_digest": localio.canonical_json_digest(receipt),
-                "pending": True,
-            }
-            publication = PublicationIntent(self, path, intent, receipt, stamp, run_id)
-            localio.write_json(path, intent)
-            self._publish(stamp, outcome, run_id)
-            publication.acknowledge()
+            if receipt.get(_BINDING) != self.binding():
+                raise ValueError("receipt lacks its original ownership binding")
+            if not self._deliver(receipt, stamp, run_id):
+                raise ValueError("passing receipt is ineligible or has been superseded")
         except _PUBLICATION_ERRORS:
             # Refusals can contain untrusted server text.
             print(_PENDING_MESSAGE, file=sys.stderr)
@@ -343,13 +411,18 @@ class OwnedVerification:
             and current.next_action == _VERIFY
         )
 
-    def _publish(self, stamp: str, outcome: str, run_id: str) -> None:
+    def _publish(self, stamp: str, outcome: str, run_id: str, *, receipt: dict[str, Any] | None = None) -> bool:
         for attempt in range(_MAX_PUBLISH_ATTEMPTS):
             current = Checkpoint.read(self.work_id, self.nonce)
             if not self.before.same_subject(current):
                 raise ValueError("checkpoint subject changed")
-            if outcome == "observed" and self._confirmed(current, stamp, run_id):
-                return
+            if receipt is not None:
+                if self.latest_gate() != receipt:
+                    return False
+                if self._confirmed(current, stamp, run_id):
+                    return True
+                if not self.reusable(receipt):
+                    return False
             record = current.wait_record()
             if not current.allows_observation(record):
                 raise ValueError("checkpoint changed during verification")
@@ -357,9 +430,7 @@ class OwnedVerification:
             if not self.anchor == anchor <= self.before.revision <= current.revision:
                 raise ValueError("checkpoint changed during verification")
             if record and (current.generation, stamp) <= (record.generation, record.stamp):
-                if outcome == "observed":
-                    raise ValueError("passing observation has been superseded")
-                return
+                return False
             if current.revision == ownership.COUNTER_MAX:
                 raise ValueError("checkpoint revision exhausted")
             ref = f"verify-full.v2.{current.generation}.{stamp}.{outcome}.{run_id}.{anchor}.{current.revision + 1}"
@@ -371,7 +442,8 @@ class OwnedVerification:
                 continue
             if outcome == "observed" and not self._confirmed(Checkpoint.read(self.work_id, self.nonce), stamp, run_id):
                 raise ValueError("current checkpoint did not confirm receipt")
-            return
+            return True
+        return False
 
     def _write_checkpoint(self, current: Checkpoint, record: ObservationRef | None, outcome: str, ref: str) -> None:
         evidence = [
@@ -410,19 +482,6 @@ class OwnedVerification:
             raise ValueError("checkpoint response did not confirm receipt")
 
 
-@dataclass(frozen=True)
-class PublicationIntent:
-    bound: OwnedVerification
-    path: Path
-    data: dict[str, Any]
-    receipt: dict[str, Any]
-    stamp: str
-    run_id: str
-
-    def acknowledge(self) -> None:
-        localio.write_json(self.path, self.data | {"pending": False})
-
-
 def run(work_id: str, holder_file: Path, target: Path, *, timeout: int, json_output: bool) -> int:
     target = target.expanduser().resolve()
     try:
@@ -454,6 +513,8 @@ def run(work_id: str, holder_file: Path, target: Path, *, timeout: int, json_out
         commands=[[_GATE]],
         timeout=timeout,
         json_output=json_output,
+        reuse=False,
+        owned_publication=bound.binding(),
         on_receipt=publish,
     )
     return result or publication_rc

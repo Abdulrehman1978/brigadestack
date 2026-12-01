@@ -95,9 +95,8 @@ origin repository, exact HEAD revision, and an unconditional `verify` next
 action or a wait recorded by this command. The target is the repository root
 and the gate is exactly `./scripts/verify` with no arguments. If the holder or
 checkpoint does not match, the command returns exit 2 before entering the gate.
-Otherwise it produces the ordinary local verification receipt and follows
-normal local receipt reuse rules. Ordinary `brigade work verify run` does not
-publish ownership checkpoints.
+The ownership command recovers an applicable owned receipt or runs the
+gate. Ordinary `brigade work verify run` keeps its own local reuse rules.
 
 When the committed receipt records exit 75 and the full gate's exact
 `brigade-verify: busy` stderr marker, the command records a blocked checkpoint
@@ -114,16 +113,21 @@ cannot be confirmed, the command keeps the local receipt, writes a diagnostic
 to stderr, and returns exit 2. Gate failures and slot contention retain their
 local exit codes.
 
-Retry the same command from the original checkout. Before submitting a
-passing receipt, the command saves a publication intent next to it in the
-local verification run directory. The retry validates the receipt and its
-binding to the work item, holder generation, checkpoint revision, repository,
-HEAD, and path scope. It submits the original receipt if it is still pending,
-or confirms it without another write if the Hub already committed it. Either
-path reuses the original run ID and skips the gate. Keep the receipt and
-intent in the local run directory until the Hub confirms publication. A
-cached result without a matching intent can still be reused locally but
-returns exit 2 for the ownership command.
+Retry the same command from the original checkout. A passing terminal
+receipt includes an ownership binding covered by its digest before the command
+reports the result or attempts to publish the checkpoint. The binding covers
+the work item, holder generation, checkpoint revision, repository, HEAD, and
+path scope.
+The retry submits the original eligible receipt or confirms the exact
+checkpoint the Hub already committed. Both paths keep the original run ID and
+skip the gate, including after an interruption before the publication attempt.
+
+The command uses the newest applicable full-gate result on the checkout.
+A newer failure rules out delivery of an older pass. An unbound receipt or a
+receipt ineligible for publication calls for a fresh owned gate run. Local
+pruning keeps the latest applicable result while an owned receipt is pending,
+even with archival disabled. Once the Hub confirms the receipt, the normal
+retention settings apply.
 
 The command keeps one ordering reference per candidate and gate. It orders
 observations by holder generation, then by command completion time recorded on
