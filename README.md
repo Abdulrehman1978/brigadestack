@@ -12,6 +12,7 @@
   <a href="https://brigadestack.com/docs">Docs</a> ·
   <a href="#quick-start-with-a-shared-handoff">Quickstart</a> ·
   <a href="https://brigadestack.com/compare">Compare</a> ·
+  <a href="#contributing">Contributing</a> ·
   <a href="https://github.com/escoffier-labs/brigadestack/blob/main/CHANGELOG.md">Changelog</a>
 </p>
 
@@ -47,6 +48,18 @@ npm install -g brigadestack
 ```
 
 Install only one npm package globally. `brigadestack` and `@escoffier-labs/brigade` both link `brigade`, so npm stops with `EEXIST` on the second one. If `@escoffier-labs/brigade` is installed and you want the new name, run `npm uninstall --global @escoffier-labs/brigade` first, then `npm install --global brigadestack`. Keeping `@escoffier-labs/brigade` and running `npm update --global @escoffier-labs/brigade` also works.
+
+## Contributing
+
+Start with a reserved issue and follow the [contributor guide](CONTRIBUTING.md#your-first-pr). These issues are for human contributors, including people working with coding agents. Comment on an issue to claim it or ask a question.
+
+| Good first issues | Help wanted |
+| --- | --- |
+| [Clarify quickstart scheduler behavior](https://github.com/escoffier-labs/brigadestack/issues/3169) | [Add a historical approval example](https://github.com/escoffier-labs/brigadestack/issues/1619) |
+| [Add a memory search example](https://github.com/escoffier-labs/brigadestack/issues/3170) | [Refresh the npm first-run walkthrough](https://github.com/escoffier-labs/brigadestack/issues/3174) |
+| [Validate context pack limits](https://github.com/escoffier-labs/brigadestack/issues/3171) | |
+| [Validate memory search limits](https://github.com/escoffier-labs/brigadestack/issues/3172) | |
+| [Reject an empty receipt selector](https://github.com/escoffier-labs/brigadestack/issues/3173) | |
 
 ## Quick start with a shared handoff
 
@@ -165,7 +178,6 @@ See [verification modes and receipts](docs/verify-gate.md) for recording checks,
 <p align="center">
   <a href="https://github.com/escoffier-labs/brigadestack/blob/main/docs/command-inventory.md">Commands</a> ·
   <a href="https://github.com/escoffier-labs/brigadestack/blob/main/docs/execution-model.md">Execution model</a> ·
-  <a href="https://github.com/escoffier-labs/brigadestack/blob/main/CONTRIBUTING.md">Contributing</a> ·
   <a href="https://github.com/escoffier-labs/brigadestack/issues">Issues</a> ·
   <a href="https://github.com/escoffier-labs/brigadestack/blob/main/LICENSE">MIT license</a>
 </p>
