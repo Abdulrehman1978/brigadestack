@@ -762,6 +762,38 @@ Use `memory reflect rollback <proposal-id>` to open a compensating proposal.
 After a separate review and acceptance, it restores the exact prior bytes.
 Non-clean cards remain skipped until a separate scan updates their receipts.
 
+## Local rollback preview
+
+```sh
+brigade memory care rollback-preview run:20260817-120000-example-aaaaaa --target . --json
+```
+
+Use any causal receipt `KIND:ID` as the subject. Omit `--json` for a text
+report. Preview reads the local journal and live revisions without creating
+workspace state. It reports only committed writes. Each affected path uses
+the SHA-256 of its workspace-relative name, and each write shows its decision
+ID, the saved before-image hash, and the journaled after hash. JSON `null`
+denotes an absent file.
+A missing before-image is reported separately from absence.
+
+`attributable` means the subject is the handoff retained by the decision or is
+reachable through recorded, digest-checked parents. `shared_derivation` marks
+a relationship established through the recorded branch point and lifecycle
+journals of an explicit run child. Shared derivation does not establish that
+a write occurred in the prefix shared by the runs. The report lists repeated
+writes and later same-path journal decisions, including those outside causal
+coverage. A live digest mismatch reports drift with the latest recorded
+after-image.
+
+Coverage is always partial. It starts with [bound card drafts](handoff-promotion.md#causal-parent-for-card-drafts)
+filed through ingest's content policy. Legacy rows and missing, compacted,
+unreadable, or truncated evidence leave gaps. Parent links require a recorded
+digest. Run children with only a copied causal receipt can show shared
+derivation through the verified branch relationship. A source workspace's
+parents may be unavailable when previewing the memory owner's journal. Hub
+history is outside the report. Preview neither changes files nor determines
+who made an unjournaled edit.
+
 ## Unused agent cards (#2603)
 
 The daily scheduled care runbook runs `memory care tend --stage lifecycle`.

@@ -427,6 +427,7 @@ def ingest_into(
                     if filing_eligible and outcome.kind in {"promoted", "reinforced"}
                     else None,
                     policy_origin=origin if content_policy else None,
+                    source=source,
                 )
                 if not dry_run and sidecar is not None and not unstamped and action.kind in _HANDLED_KINDS:
                     handoff_origin.remove_stamp(sidecar)
@@ -1191,6 +1192,7 @@ def _execute(
     claim_origin: Callable[[], bool] | None = None,
     pending: list[ingest_near_duplicate.Pending] | None = None,
     policy_origin: handoff_origin.VerifiedOrigin | None = None,
+    source: Path | None = None,
 ) -> Action:
     from .inbox_lock import InboxLockTimeout
     from .memory_evidence_log import log_match
@@ -1204,12 +1206,14 @@ def _execute(
     if policy_origin is not None and outcome.kind == "promoted":
         from .ingest_content_policy import file_card
 
-        assert card_ids is not None and claim_origin is not None
+        assert card_ids is not None and claim_origin is not None and source is not None
         refusal = file_card(
             outcome,
             target,
             sections,
             policy_origin,
+            source=source,
+            handoff=handoff_path,
             claim_origin=claim_origin,
             card_ids=card_ids,
             dry_run=dry_run,
