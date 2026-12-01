@@ -11,6 +11,8 @@ Every refusal's text and the lifecycle tombstones are then compared with
 from __future__ import annotations
 
 import os
+import shlex
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
@@ -124,10 +126,41 @@ def _plan(args: Any, helper: Any) -> tuple[bool, str | None, str | None]:
     return external, lifecycle.DEFAULT_CLOCK_HUB_CMD, None
 
 
+def _fixture_commands(helper: Any) -> tuple[list[str], str]:
+    """Pin the opt-in fixture to the checkout and ignore executable overrides."""
+    source = helper.REPO_ROOT / "src"
+    if not (source / "brigade" / "__main__.py").is_file():
+        raise helper.HelperError("--worklore-fixture requires the Brigade source checkout")
+    prefix = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+    brigade = [
+        sys.executable,
+        "-I",
+        "-c",
+        prefix + "runpy.run_module('brigade', run_name='__main__', alter_sys=True)",
+        str(source),
+    ]
+    clock = shlex.join(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            prefix + "runpy.run_path(sys.argv.pop(1), run_name='__main__')",
+            str(source),
+        ]
+    )
+    return brigade, lifecycle.DEFAULT_CLOCK_HUB_CMD.replace("{python}", clock, 1)
+
+
 def _dry_run(
-    args: Any, helper: Any, root: Path, external: bool, url: str | None, clocked: str | None, skip: str | None
+    args: Any,
+    helper: Any,
+    root: Path,
+    external: bool,
+    url: str | None,
+    clocked: str | None,
+    skip: str | None,
+    brigade: list[str],
 ) -> int:
-    brigade = helper.brigade_args(args)
     work = None if external and not clocked else workdir(args, helper, root, dry_run=True)
     would_launch = None
     template = args.hub_cmd or hc.DEFAULT_HUB_CMD
@@ -187,14 +220,18 @@ def command(args: Any, helper: Any) -> int:
         return helper.load_sibling("hub_readonly").command(args, helper)
     if profile == "memory":
         return helper.load_sibling("hub_contract_memory").command(args, helper)
-    root = helper.state_root(args)
     external, clocked, skip = _plan(args, helper)
+    if args.worklore_fixture:
+        brigade, clocked = _fixture_commands(helper)
+    else:
+        brigade = helper.brigade_args(args)
+    root = helper.state_root(args)
     try:
         url = hc.guard_hub_url(args.hub_url) if external else None
     except hc.ContractError as exc:
         raise helper.HelperError(str(exc)) from exc
     if args.dry_run:
-        return _dry_run(args, helper, root, external, url, clocked, skip)
+        return _dry_run(args, helper, root, external, url, clocked, skip, brigade)
     startup_timeout = float(args.startup_timeout)
     if not (0 < startup_timeout < float("inf")):
         raise helper.HelperError(
@@ -205,7 +242,6 @@ def command(args: Any, helper: Any) -> int:
         raise helper.HelperError("--operator-recipient applies to --hub-url; a launched hub gets a fresh operator")
     if args.claim_floor and not external:
         raise helper.HelperError("--claim-floor applies to --hub-url; a launched hub is fresh, so its floor is 0")
-    brigade = helper.brigade_args(args)
     work = None if external and not clocked else workdir(args, helper, root, dry_run=False)
     try:
         hub, result = hc.drive(

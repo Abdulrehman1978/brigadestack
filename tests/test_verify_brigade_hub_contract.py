@@ -202,7 +202,13 @@ def test_hub_contract_holds_on_the_in_repo_hub(tmp_path):
 
 def test_hub_contract_worklore_fixture_is_explicit_isolated_and_enabled(tmp_path):
     root = tmp_path / "state"
-    code, payload = control("hub-contract", "--worklore-fixture", root=root)
+    code, payload = control(
+        "hub-contract",
+        "--worklore-fixture",
+        root=root,
+        brigade="must-not-launch-explicit-override",
+        env_extra={"BRIGADE_BIN": "must-not-launch-environment-override"},
+    )
     assert code == 0, payload
     assert payload["ok"] is True
     worklore = payload["worklore"]

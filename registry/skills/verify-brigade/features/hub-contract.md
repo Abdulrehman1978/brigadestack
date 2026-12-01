@@ -330,8 +330,9 @@ digest change and all four controls writing. Each of the seven mutation kinds
 - **Enabled Worklore is explicit and disposable.** `--worklore-fixture`
   launches a separate in-repo Python Hub with a fresh database, isolated home,
   generated credentials, and `BRIGADE_WORKLORE_ENABLED=1`. It refuses
-  other profiles and custom Hub launch options. The default contract and
-  production read-only profile retain their own behavior. The HTTP-only slice covers `POST /work/items`,
+  other profiles and custom Hub launch options. This mode pins the core,
+  clock, and Worklore Hub commands to the helper's source checkout. It ignores
+  `--brigade` and `BRIGADE_BIN`. The HTTP-only slice covers `POST /work/items`,
   item transitions and completions, `POST /work/edges`, and
   `GET /work/queue/ready`: an open stored prerequisite blocks a take,
   completion exposes the dependent as ready, and a reverse edge is refused
