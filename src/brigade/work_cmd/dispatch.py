@@ -299,9 +299,7 @@ def dispatch(
             localio.write_json_exclusive(directory / "plan.json", plan)
             localio.write_json_exclusive(directory / "session.json", session)
             if not dry_run:
-                dispatch_state.event(
-                    directory, "work.dispatch.planned", {"dispatch_id": dispatch_id, "plan_digest": plan["plan_digest"]}
-                )
+                dispatch_state.record_plan(directory, session, plan)
                 if watch:
                     from .dispatch_watch import Watch
 
@@ -353,6 +351,7 @@ def dispatch(
                                 "plan_digest": tick_plan["plan_digest"],
                             },
                         )
+                        dispatch_state.record_plan(tick_dir, tick_session, tick_plan)
                         return max(reconciled, engine.session(tick_dir, no_wait=True))
 
                     result = supervisor.run(tick)

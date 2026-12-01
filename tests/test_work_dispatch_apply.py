@@ -694,7 +694,37 @@ def test_status_show_reads_intents_and_receipts(apply_target, capsys):
     assert cli.main(["work", "dispatch-show", result["dispatch_id"], "--target", str(apply_target), "--json"]) == 0
     (session,) = json.loads(capsys.readouterr().out)["sessions"]
     assert session["intents"][0]["state"] == "completed"
-    assert session["events"][-1]["payload"]["state"] == "completed"
+    assert [event for event in session["events"] if event["event_type"] == "work.dispatch.intent"][-1]["payload"][
+        "state"
+    ] == "completed"
+
+
+@requires_dispatch_apply
+def test_dispatch_show_reconstructs_an_apply_from_only_its_event_log(apply_target, capsys, tmp_path):
+    result = _apply(apply_target, capsys)
+    source = apply_target / ".brigade" / "dispatch" / result["dispatch_id"]
+    session = json.loads((source / "session.json").read_text())
+    (intent,) = _intents(apply_target)
+    target = tmp_path / "receipt-only"
+    directory = target / ".brigade" / "dispatch" / source.name
+    directory.mkdir(parents=True)
+    log = (source / "events.jsonl").read_bytes() + b'{"sequence":'
+    (directory / "events.jsonl").write_bytes(log)
+
+    assert cli.main(["work", "dispatch-show", source.name[:20], "--target", str(target), "--json"]) == 0
+    (shown,) = json.loads(capsys.readouterr().out)["sessions"]
+    assert shown["plan"] == result["plan"]
+    for key in ("dispatch_id", "created_at", "base_sha", "plan_digest", "finished_at"):
+        assert shown["session"][key] == session[key]
+    (replayed,) = shown["intents"]
+    for key in ("intent_id", "attempt_no", "task_item_revision", "claimed_item_revision", "seat", "state", "state_seq"):
+        assert replayed[key] == intent[key]
+    assert "worktree" not in replayed and "run_dir" not in replayed
+    assert "diff_stat" not in replayed["terminal"]["changes"]
+    assert [
+        event["payload"]["state"] for event in shown["events"] if event["event_type"] == "work.dispatch.intent"
+    ] == ["planned", "claimed", "workspace_ready", "workspace_ready", "launching", "running", "completed"]
+    assert (directory / "events.jsonl").read_bytes() == log
 
 
 @requires_dispatch_apply
