@@ -612,11 +612,13 @@ def test_ci_ledger_history_uses_first_parent_decision_transitions(ledger_repo, m
     git("checkout", "-qb", "proposal")
     install = _subject("install", None, "promoted", "candidate", "helped", None)
     install["trials"][0]["jobs"][0]["run_id"] = 103
+    install["decision"]["reason"] = "vérifié"
     record(_subject("hold", "proposal", "candidate", "unseen", "hurt", None))
     proposal = record(install)
     git("checkout", "-q", main_branch)
     git("merge", "--no-ff", "-qm", "land decision", "proposal")
     merged_install = git("rev-parse", "--short=12", "HEAD")
+    assert not outcome_rank.fetch(target)["ledger_history_incomplete"]
 
     rollback["trials"][0]["jobs"][0]["run_id"] = 104
     later_rollback = record(rollback)
@@ -665,9 +667,56 @@ def test_ci_ledger_history_reports_shallow_boundary(ledger_repo, tmp_path):
     target, commit_ledger = ledger_repo
     commit_ledger(_ledger_bytes({"skill:alpha": _subject("install", None, "promoted", "promoted", "helped", None)}))
     clone = tmp_path / "shallow"
-    subprocess.run(["git", "clone", "--quiet", "--depth=1", target.as_uri(), str(clone)], check=True)
+    subprocess.run(["git", "clone", "--quiet", "--depth=2", target.as_uri(), str(clone)], check=True)
 
     fragment = outcome_rank.render(outcome_rank.fetch(clone), "unused")
 
     assert "History is limited to this shallow checkout" in fragment
     assert "Promotion" in fragment
+
+
+def test_ci_ledger_history_does_not_credit_shallow_tip_for_inherited_decision(ledger_repo, tmp_path):
+    target, commit_ledger = ledger_repo
+    commit_ledger(_ledger_bytes({"skill:alpha": _subject("install", None, "promoted", "promoted", "helped", None)}))
+    subprocess.run(["git", "-C", str(target), "commit", "--allow-empty", "-qm", "unrelated"], check=True)
+    clone = tmp_path / "shallow"
+    subprocess.run(["git", "clone", "--quiet", "--depth=1", target.as_uri(), str(clone)], check=True)
+
+    fragment = outcome_rank.render(outcome_rank.fetch(clone), "unused")
+
+    assert "History is limited to this shallow checkout" in fragment
+    assert "Promotion" not in fragment
+    assert "Decision <strong>install</strong>" in fragment
+
+
+def test_ci_ledger_history_preserves_baseline_across_malformed_decisions(ledger_repo):
+    target, commit_ledger = ledger_repo
+    install = _subject("install", None, "promoted", "promoted", "helped", None)
+    commit_ledger(_ledger_bytes({"skill:alpha": install}))
+    malformed = _subject("hold", None, None, "candidate", "hurt", None)
+    malformed["decision"].update(reason=["bad reason"], decided_at=None)
+    commit_ledger(_ledger_bytes({"skill:alpha": malformed}))
+    install["decision"]["decided_at"] = "2026-11-18T07:30:00Z"
+    commit_ledger(_ledger_bytes({"skill:alpha": install}))
+
+    fragment = outcome_rank.render(outcome_rank.fetch(target), "unused")
+
+    assert fragment.count("<strong>Promotion</strong>") == 1
+    assert "<strong>Hold</strong>" not in fragment
+    assert "Some ledger snapshots could not be read" in fragment
+
+
+def test_ci_ledger_history_limits_scan_and_uses_older_snapshot_as_baseline(ledger_repo, monkeypatch):
+    target, commit_ledger = ledger_repo
+    monkeypatch.setattr(outcome_rank, "_LEDGER_HISTORY_MAX_SNAPSHOTS", 2, raising=False)
+    for index, action in enumerate(("rollback", "install", "install", "hold")):
+        subject = _subject(action, None, "promoted", "candidate", "helped", None)
+        subject["trials"][0]["jobs"][0]["run_id"] += index
+        commit_ledger(_ledger_bytes({"skill:alpha": subject}))
+
+    payload = outcome_rank.fetch(target)
+    fragment = outcome_rank.render(payload, "unused")
+
+    assert len(payload["ledger_history"]) == 1
+    assert "<strong>Hold</strong>" in fragment
+    assert "History is limited to the latest 2 ledger snapshots" in fragment

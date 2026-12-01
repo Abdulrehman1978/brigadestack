@@ -8,7 +8,8 @@ from pathlib import Path
 from brigade import ci_attestation, instruction_staleness, outcome_ledger, outcome_ratchet_report
 from brigade.center_cmd.dashboard import data
 from brigade.center_cmd.dashboard import render as html
-from brigade.outcome_ledger_git import GitError, Repo
+from brigade.outcome_ledger_actions import parse_time
+from brigade.outcome_ledger_git import GitError, Repo, is_sha
 
 NAME = "outcomes"
 TITLE = "Outcomes"
@@ -24,6 +25,7 @@ _RATCHET_EMPTY_MESSAGE = (
 )
 _RATCHET_STALE_DAYS = 7
 _LEDGER_MAX_BYTES = 1024 * 1024
+_LEDGER_HISTORY_MAX_SNAPSHOTS = 64
 _HISTORY_ACTIONS = {"install": "Promotion", "rollback": "Rollback", "hold": "Hold"}
 
 
@@ -47,10 +49,12 @@ def fetch(target: Path) -> dict:
     except (GitError, outcome_ledger.LedgerError):
         payload["ledger_error"] = True
     try:
-        rows, incomplete = _read_ledger_history(repo, commit)
+        shallow = repo._run("rev-parse", "--is-shallow-repository").stdout.strip() == b"true"
+        payload["ledger_history_shallow"] = shallow
+        rows, incomplete, limited = _read_ledger_history(repo, commit, shallow=shallow)
         payload["ledger_history"] = rows
         payload["ledger_history_incomplete"] = incomplete
-        payload["ledger_history_shallow"] = repo._run("rev-parse", "--is-shallow-repository").stdout.strip() == b"true"
+        payload["ledger_history_limited"] = limited
     except GitError:
         payload["ledger_history_incomplete"] = True
     return payload
@@ -86,6 +90,16 @@ def _read_committed_ledger(repo: Repo, commit: str) -> bytes | None:
 def _decision_identity(subject: dict) -> tuple:
     decision = subject["decision"]
     restore = subject["restore"]
+    if (
+        not isinstance(decision["action"], str)
+        or (decision["code"] is not None and not isinstance(decision["code"], str))
+        or not isinstance(decision["reason"], str)
+        or parse_time(decision["decided_at"]) is None
+        or subject["status"] not in outcome_ledger.STATUSES
+        or not isinstance(subject["band"], str)
+        or (restore is not None and not (is_sha(restore["from_commit"]) and is_sha(restore["to_commit"])))
+    ):
+        raise ValueError("invalid historical decision")
     # Coverage advances the decision timestamp, current commit and restore source commit.
     # Compare the decision and the skill content it applies to across adjacent snapshots.
     current = subject.get("current", {})
@@ -105,7 +119,16 @@ def _decision_identity(subject: dict) -> tuple:
     )
 
 
-def _read_ledger_history(repo: Repo, head: str) -> tuple[list[tuple[str, str, dict]], bool]:
+def _is_shallow_boundary(repo: Repo, commit: str) -> bool:
+    parents = repo._run("rev-list", "--parents", "-n", "1", commit).stdout.split()
+    if len(parents) != 1:
+        return False
+    # Git hides shallow parents during traversal, but the commit headers still name them.
+    headers = repo._run("cat-file", "commit", commit).stdout.partition(b"\n\n")[0]
+    return any(line.startswith(b"parent ") for line in headers.splitlines())
+
+
+def _read_ledger_history(repo: Repo, head: str, *, shallow: bool) -> tuple[list[tuple[str, str, dict]], bool, bool]:
     # Compare merges to parent one so a ledger landed by a merge is seen at that
     # merge, even when its tree matches the proposal branch's tree.
     commits = (
@@ -113,7 +136,8 @@ def _read_ledger_history(repo: Repo, head: str) -> tuple[list[tuple[str, str, di
             "log",
             "--first-parent",
             "--diff-merges=first-parent",
-            "--reverse",
+            "--no-patch",
+            f"--max-count={_LEDGER_HISTORY_MAX_SNAPSHOTS + 1}",
             "--format=%H",
             head,
             "--",
@@ -122,10 +146,13 @@ def _read_ledger_history(repo: Repo, head: str) -> tuple[list[tuple[str, str, di
         .stdout.decode("ascii")
         .splitlines()
     )
+    limited = len(commits) > _LEDGER_HISTORY_MAX_SNAPSHOTS
+    # Use the boundary snapshot as context without claiming its inherited decisions.
+    baseline = commits[-1] if commits and (limited or (shallow and _is_shallow_boundary(repo, commits[-1]))) else None
     previous: dict[str, tuple] = {}
     rows: list[tuple[str, str, dict]] = []
     incomplete = False
-    for commit in commits:
+    for commit in reversed(commits):
         try:
             raw = _read_committed_ledger(repo, commit)
             subjects = {} if raw is None else outcome_ledger.parse_ledger(raw, allow_empty=True)["subjects"]
@@ -137,16 +164,19 @@ def _read_ledger_history(repo: Repo, head: str) -> tuple[list[tuple[str, str, di
         for key, subject in sorted(subjects.items()):
             try:
                 identity = _decision_identity(subject)
-            except (AttributeError, KeyError, TypeError):
+                changed = identity != previous.get(key) and identity[0] in _HISTORY_ACTIONS
+                if changed:
+                    _ledger_subject_details(subject, None)
+            except (AttributeError, KeyError, TypeError, ValueError):
                 incomplete = True
                 if key in previous:
                     decisions[key] = previous[key]
                 continue
             decisions[key] = identity
-            if identity != previous.get(key) and isinstance(identity[0], str) and identity[0] in _HISTORY_ACTIONS:
+            if changed and commit != baseline:
                 rows.append((commit, key.removeprefix("skill:"), subject))
         previous = decisions
-    return rows[::-1], incomplete
+    return rows[::-1], incomplete, limited
 
 
 def render(payload: dict, nonce: str) -> str:
@@ -180,6 +210,8 @@ def _ledger_history_panel(payload: dict) -> str:
     notes = []
     if payload.get("ledger_history_shallow"):
         notes.append("<p>History is limited to this shallow checkout.</p>")
+    if payload.get("ledger_history_limited"):
+        notes.append(f"<p>History is limited to the latest {_LEDGER_HISTORY_MAX_SNAPSHOTS} ledger snapshots.</p>")
     if incomplete:
         notes.append("<p>Some ledger snapshots could not be read.</p>")
     if not (body or notes):
