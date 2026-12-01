@@ -689,12 +689,20 @@ def test_ci_ledger_history_does_not_credit_shallow_tip_for_inherited_decision(le
     assert "Decision <strong>install</strong>" in fragment
 
 
-def test_ci_ledger_history_preserves_baseline_across_malformed_decisions(ledger_repo):
+@pytest.mark.parametrize("fault", ["reason", "action", "fingerprint", "restore_fingerprint"])
+def test_ci_ledger_history_preserves_baseline_across_malformed_decisions(ledger_repo, fault):
     target, commit_ledger = ledger_repo
     install = _subject("install", None, "promoted", "promoted", "helped", None)
     commit_ledger(_ledger_bytes({"skill:alpha": install}))
-    malformed = _subject("hold", None, None, "candidate", "hurt", None)
-    malformed["decision"].update(reason=["bad reason"], decided_at=None)
+    malformed = _subject("hold", None, "candidate", "candidate", "hurt", None)
+    if fault == "reason":
+        malformed["decision"].update(reason=["bad reason"], decided_at=None)
+    elif fault == "action":
+        malformed["decision"]["action"] = "h0ld"
+    elif fault == "fingerprint":
+        malformed["current"] = {"fingerprint": [], "commit": _MAIN}
+    else:
+        malformed["restore"] = {"from_commit": _MAIN, "to_commit": _RESTORE, "to_fingerprint": "bad"}
     commit_ledger(_ledger_bytes({"skill:alpha": malformed}))
     install["decision"]["decided_at"] = "2026-11-18T07:30:00Z"
     commit_ledger(_ledger_bytes({"skill:alpha": install}))

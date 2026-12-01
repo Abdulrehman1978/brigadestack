@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,6 +28,7 @@ _RATCHET_STALE_DAYS = 7
 _LEDGER_MAX_BYTES = 1024 * 1024
 _LEDGER_HISTORY_MAX_SNAPSHOTS = 64
 _HISTORY_ACTIONS = {"install": "Promotion", "rollback": "Rollback", "hold": "Hold"}
+_LEDGER_ACTIONS = _HISTORY_ACTIONS.keys() | {"bump"}
 
 
 def fetch(target: Path) -> dict:
@@ -87,28 +89,42 @@ def _read_committed_ledger(repo: Repo, commit: str) -> bytes | None:
     return repo.show(commit, path, strict=True)
 
 
+def _valid_fingerprint(value: object) -> bool:
+    return value is None or (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None)
+
+
 def _decision_identity(subject: dict) -> tuple:
     decision = subject["decision"]
     restore = subject["restore"]
+    fingerprint = subject.get("current", {}).get("fingerprint")
     if (
         not isinstance(decision["action"], str)
+        or decision["action"] not in _LEDGER_ACTIONS
         or (decision["code"] is not None and not isinstance(decision["code"], str))
         or not isinstance(decision["reason"], str)
         or parse_time(decision["decided_at"]) is None
         or subject["status"] not in outcome_ledger.STATUSES
         or not isinstance(subject["band"], str)
-        or (restore is not None and not (is_sha(restore["from_commit"]) and is_sha(restore["to_commit"])))
+        or not _valid_fingerprint(fingerprint)
+        or (
+            restore is not None
+            and not (
+                is_sha(restore["from_commit"])
+                and is_sha(restore["to_commit"])
+                and _valid_fingerprint(restore.get("from_fingerprint"))
+                and _valid_fingerprint(restore.get("to_fingerprint"))
+            )
+        )
     ):
         raise ValueError("invalid historical decision")
     # Coverage advances the decision timestamp, current commit and restore source commit.
     # Compare the decision and the skill content it applies to across adjacent snapshots.
-    current = subject.get("current", {})
     return (
         decision["action"],
         decision["code"],
         decision["reason"],
         subject["status"],
-        current.get("fingerprint"),
+        fingerprint,
         None
         if restore is None
         else (
