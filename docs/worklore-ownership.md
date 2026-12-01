@@ -92,7 +92,7 @@ supported expiry or recovery path applies. See [capacity and recovery](#capacity
 
 ### Required-check observations
 
-`GET /work/items/<id>/required-checks` always returns `waiting`: its `subject`
+`GET /work/items/<id>/required-checks` always returns `waiting`. Its `subject`
 and `checks` describe the last recorded evidence. It also
 returns a `binding` for the next observation and, for a complete fresh record,
 an `evidence_binding` for a point-of-use comparison. It uses the existing
