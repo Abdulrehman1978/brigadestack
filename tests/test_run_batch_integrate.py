@@ -695,6 +695,71 @@ def test_a_failing_cleanup_fsync_with_nothing_else_in_flight_refuses_git_failed(
     assert not list(INTEGRATE.QUARANTINE_ROOT.glob(f"{INTEGRATE.QUARANTINE_PREFIX}*"))
 
 
+def test_check_removes_quarantine_when_a_read_only_loose_object_blocks_unlink(site, capsys, monkeypatch):
+    run_batch(site, capsys, monkeypatch, {"a": {"alpha.txt": "alpha\n"}})
+    real_rmtree = shutil.rmtree
+    real_unlink = os.unlink
+    rejected = []
+
+    def rmtree(path, **kwargs):
+        path = Path(path)
+        if path.parent == INTEGRATE.QUARANTINE_ROOT:
+            loose = next(path.glob("objects/[0-9a-f][0-9a-f]/*"))
+            loose.chmod(0o444)
+            rejected.append(loose)
+            error = PermissionError("simulated Windows read-only unlink")
+            if kwargs.get("ignore_errors"):
+                return
+
+            def unlink(target, **unlink_kwargs):
+                if Path(target) == loose:
+                    assert loose.stat().st_mode & 0o200
+                return real_unlink(target, **unlink_kwargs)
+
+            with monkeypatch.context() as context:
+                context.setattr(os, "unlink", unlink)
+                if "onexc" in kwargs:
+                    kwargs["onexc"](unlink, str(loose), error)
+                else:
+                    kwargs["onerror"](unlink, str(loose), (PermissionError, error, None))
+        return real_rmtree(path, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    rc, payload = integrate(site, capsys, "a", check=True)
+    assert rc == 0, payload
+    assert len(rejected) == 1
+    assert not list(INTEGRATE.QUARANTINE_ROOT.iterdir())
+
+
+@pytest.mark.parametrize("primary", [None, "conflict", "verification-unavailable"])
+def test_quarantine_removal_error_preserves_the_primary_result(site, capsys, monkeypatch, primary):
+    changes = {"a": {"alpha.txt": "alpha\n"}, "b": {"beta.txt": "beta\n"}}
+    if primary == "conflict":
+        changes = {"a": {"README.md": "alpha\n"}, "b": {"README.md": "beta\n"}}
+    elif primary == "verification-unavailable":
+        monkeypatch.setattr(
+            run_batch_verification, "verify_commit", lambda *args: {"verification_skipped": "sandbox-unavailable"}
+        )
+    run_batch(site, capsys, monkeypatch, changes)
+    real_rmtree = shutil.rmtree
+
+    def rmtree(path, **kwargs):
+        if Path(path).parent == INTEGRATE.QUARANTINE_ROOT:
+            if kwargs.get("ignore_errors"):
+                return
+            raise PermissionError("simulated quarantine removal failure")
+        return real_rmtree(path, **kwargs)
+
+    refs_before = refs(site.repo)
+    with monkeypatch.context() as context:
+        context.setattr(shutil, "rmtree", rmtree)
+        rc, payload = integrate(site, capsys, "a", "b")
+    assert rc == 2, payload
+    assert payload["refusal"]["code"] == (primary or "git-failed")
+    assert refs(site.repo) == refs_before
+    assert not list(site.run_dir().glob("batch-integration-*"))
+
+
 def test_a_record_without_a_ref_is_completed_by_rerunning(site, capsys, monkeypatch):
     run_batch(site, capsys, monkeypatch, {"a": {"alpha.txt": "alpha\n"}, "b": {"beta.txt": "beta\n"}})
     identity = identity_for(site, "a", "b")

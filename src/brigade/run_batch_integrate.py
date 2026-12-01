@@ -33,7 +33,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import tempfile
 from dataclasses import dataclass
@@ -477,8 +476,9 @@ def _quarantine(plan: Plan, objects: Path) -> Iterator[Path]:
     read the caller's objects through a Git alternate.
     """
     root = QUARANTINE_ROOT if QUARANTINE_ROOT is not None else Path(tempfile.gettempdir())
-    # mkdtemp creates a fresh 0700 directory and never follows or reuses an entry.
-    path = Path(tempfile.mkdtemp(dir=str(root), prefix=f"{QUARANTINE_PREFIX}{plan.integration_id[:8]}-"))
+    # TemporaryDirectory handles read-only loose Git objects on Windows.
+    scratch = tempfile.TemporaryDirectory(dir=root, prefix=f"{QUARANTINE_PREFIX}{plan.integration_id[:8]}-")
+    path = Path(scratch.name)
     try:
         init = _git(["init", "--bare", "-q", "--template=", str(path)], cwd=plan.run_dir)
         if init.code != 0:
@@ -491,12 +491,15 @@ def _quarantine(plan: Plan, objects: Path) -> Iterator[Path]:
         yield path
     except BaseException:
         # A cleanup failure must never replace the refusal that caused it.
-        shutil.rmtree(path, ignore_errors=True)
         with contextlib.suppress(OSError, run_journal.RunJournalError):
+            scratch.cleanup()
             run_journal._fsync_directory(path.parent)
         raise
     else:
-        shutil.rmtree(path, ignore_errors=True)
+        try:
+            scratch.cleanup()
+        except OSError as exc:
+            raise IntegrationError(GIT_FAILED, "quarantine could not be removed") from exc
         try:
             run_journal._fsync_directory(path.parent)
         except (OSError, run_journal.RunJournalError) as exc:
