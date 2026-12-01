@@ -21,7 +21,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 from time import monotonic
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 from .. import config, localio, verify_manifest_git
 from ..verify_command import split_verify_command
@@ -347,16 +347,24 @@ class _Receipts:
         try:
             if not stat.S_ISREG(path.lstat().st_mode):
                 return self._entry_problem(name, "is not a regular file", receipt=True)
-            with path.open("rb") as stream:
+            with path.open("rb", buffering=0) as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    return self._entry_problem(name, "is not a regular file", receipt=True)
                 _remaining(self.deadline)
-                raw = stream.read(_RECEIPT_BYTES + 1)
-                _remaining(self.deadline)
-                if len(raw) > _RECEIPT_BYTES:
-                    data = self._load_legacy(name, raw, stream)
+                if info.st_size > _RECEIPT_BYTES:
+                    data = self._load_legacy(name, stream, info.st_size)
                     if isinstance(data, _Indeterminate):
                         return data
                 else:
+                    raw = stream.read(info.st_size)
+                    _remaining(self.deadline)
+                    if len(raw) != info.st_size:
+                        return self._entry_problem(name, "changed during the read", receipt=True)
                     data = json.loads(raw)
+                after = os.fstat(stream.fileno())
+                if (after.st_size, after.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
+                    return self._entry_problem(name, "changed during the read", receipt=True)
         except (ValueError, RecursionError):
             _remaining(self.deadline)
             return self._entry_problem(name, "is malformed", receipt=True)
@@ -408,22 +416,20 @@ class _Receipts:
             ],
         }
 
-    def _load_legacy(self, name: str, prefix: bytes, stream: io.BufferedReader) -> Any:
-        # Read to EOF on the same descriptor. Never classify a prefix as evidence.
+    def _load_legacy(self, name: str, stream: BinaryIO, size: int) -> Any:
+        # Reserve known bytes before any read, including when a later read fails.
         limit = min(_LEGACY_RECEIPT_BYTES, self._legacy_bytes_left)
-        raw = bytearray(prefix)
-        try:
-            while len(raw) <= limit:
-                _remaining(self.deadline)
-                chunk = stream.read(min(_LEGACY_READ_CHUNK, limit + 1 - len(raw)))
-                if not chunk:
-                    break
-                raw.extend(chunk)
-        finally:
-            self._legacy_bytes_left = max(0, self._legacy_bytes_left - len(raw))
-        _remaining(self.deadline)
-        if len(raw) > limit:
+        if size > limit:
             return self._entry_problem(name, "exceeds the size limit for legacy receipts", receipt=True)
+        self._legacy_bytes_left -= size
+        raw = bytearray()
+        while len(raw) < size:
+            _remaining(self.deadline)
+            chunk = stream.read(min(_LEGACY_READ_CHUNK, size - len(raw)))
+            if not chunk:
+                return self._entry_problem(name, "changed during the read", receipt=True)
+            raw.extend(chunk)
+        _remaining(self.deadline)
         # The writer emits ASCII JSON. Counting structural bytes (even inside
         # strings) conservatively caps allocations when decoding a large file.
         if not raw.isascii() or sum(raw.count(token) for token in (b",", b"{", b"[")) > _LEGACY_JSON_ITEMS:

@@ -904,6 +904,53 @@ def test_legacy_graph_receipt_failures_are_not_ignored(push_repo, capsys, monkey
     assert reason in result["reason"]
 
 
+def test_legacy_scan_never_reads_past_budget(push_repo, capsys, monkeypatch):
+    _policy(push_repo)
+    tree = _tree(push_repo)
+    paths = {}
+    for second in range(1, 5):
+        path = _receipt(push_repo, tree, second=second)
+        data = json.loads(path.read_bytes())
+        data["code_graph_delta"] = {"commands": {"diff": {"stdout": "x" * 8192}}}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        paths[path] = 0
+
+    newest = sorted(paths, reverse=True)
+    budget = sum(path.stat().st_size for path in newest[:2])
+    monkeypatch.setattr(verify_push, "_RECEIPT_BYTES", 4096)
+    monkeypatch.setattr(verify_push, "_LEGACY_SCAN_BYTES", budget)
+    real_open = Path.open
+
+    class Tracked:
+        def __init__(self, path, stream):
+            self.path = path
+            self.stream = stream
+
+        def __enter__(self):
+            self.stream.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def read(self, size):
+            data = self.stream.read(size)
+            paths[self.path] += len(data)
+            return data
+
+    def open_receipt(path, *args, **kwargs):
+        stream = real_open(path, *args, **kwargs)
+        return Tracked(path, stream) if path in paths else stream
+
+    monkeypatch.setattr(Path, "open", open_receipt)
+    _single(push_repo, capsys)
+    assert sum(paths.values()) == budget
+    assert [paths[path] for path in newest[2:]] == [0, 0]
+
+
 def test_receipt_store_scan_error_cannot_be_treated_as_empty(push_repo, capsys, monkeypatch):
     _policy(push_repo)
     receipt = _receipt(push_repo, _tree(push_repo))
@@ -1022,14 +1069,14 @@ def test_legacy_receipt_reader_checks_deadline_between_chunks(push_repo, monkeyp
     monkeypatch.setattr(verify_push, "_RECEIPT_BYTES", 32)
     monkeypatch.setattr(verify_push, "_LEGACY_READ_CHUNK", 16)
 
-    class ExpiringStream(io.BytesIO):
+    class ExpiringStream(io.BufferedReader):
         def read(self, size):
             if size == 16:
                 monkeypatch.setattr(verify_push, "monotonic", lambda: receipts.deadline)
             return super().read(size)
 
-    raw = path.read_bytes()
-    monkeypatch.setattr(type(path), "open", lambda *args, **kwargs: ExpiringStream(raw))
+    real_open = Path.open
+    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: ExpiringStream(real_open(self, *args, **kwargs)))
     with pytest.raises(verify_push._Indeterminate, match="two-second time limit"):
         receipts._load(path.parent.name)
 
