@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -61,7 +62,11 @@ def _machine_pressure(
         return {}
     routing = document.get("routing") or {}
     weight = routing.get("agent_session_weight", fleet_policy.DEFAULT_AGENT_SESSION_WEIGHT)
-    standalone = fleet_hub_sessions.count_standalone_by_node(conn, now_epoch=now.timestamp()) if weight else {}
+    standalone: dict[str, int] | None
+    try:
+        standalone = fleet_hub_sessions.count_standalone_by_node(conn, now_epoch=now.timestamp())
+    except Exception:
+        standalone = None
     health = fleet_t3_health.classify_nodes(conn, now)
     memory = fleet_t3_health.memory_by_node(conn, now) or {}
     pressure = {}
@@ -71,7 +76,7 @@ def _machine_pressure(
         capacity = int(machine.capacity) if machine.capacity.isdigit() else 0
         ratio = (
             fleet_hub_placement.session_load_ratio(sessions, standalone.get(node, 0), capacity, weight)
-            if capacity > 0
+            if capacity > 0 and standalone is not None
             else None
         )
         pressure[node] = (memory.get(node), ratio)
@@ -92,8 +97,11 @@ def build_view(
     interactive_sessions = deck.fetch_interactive_sessions(conn, now=now)
     now_epoch = now.timestamp()
     plane = control_plane_from_hub(conn)
-    breakdown = fleet_hub_sessions.live_breakdown_by_node(conn, now_epoch=now_epoch)
-    session_counts = {node: sum(group[1] for group in groups) for node, groups in breakdown.items()}
+    # Keep the total and standalone counts on the same read snapshot as each other.
+    with nullcontext() if conn.in_transaction else fleet_hub_placement._read_snapshot(conn):
+        breakdown = fleet_hub_sessions.live_breakdown_by_node(conn, now_epoch=now_epoch)
+        session_counts = {node: sum(group[1] for group in groups) for node, groups in breakdown.items()}
+        machine_pressure = _machine_pressure(conn, plane, session_counts, now) if plane is not None else {}
     view = deck.build_view(
         config,
         live_runs=live_runs,
@@ -121,7 +129,7 @@ def build_view(
     view = replace(
         view,
         session_breakdown=breakdown,
-        machine_pressure=_machine_pressure(conn, plane, session_counts, now) if plane is not None else {},
+        machine_pressure=machine_pressure,
     )
     return view, live_runs, interactive_sessions
 
