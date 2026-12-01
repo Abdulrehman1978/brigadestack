@@ -293,11 +293,13 @@ class GitHubReader:
         max_bytes: int,
         max_age: int = 120,
         merge_gating_reason: str | None = None,
+        revalidate_etag: bool = True,
     ) -> ReadResult:
         """Read one page. Pagination and its completion budgets stay with callers.
 
         Rejected, deferred and exhausted calls do not issue an API request. No
         hidden retries or sleeps are performed. Inspect state and retry_at.
+        Set revalidate_etag=False when completeness depends on response headers.
         """
         fresh = merge_gating_reason is not None
         if fresh and (
@@ -366,7 +368,18 @@ class GitHubReader:
                 )
                 credential = "octopool" if route == "octopool" else self.credential_class
                 if self.ledger.admission(conn, credential, route, endpoint_key, now, self.caps[credential]):
-                    return self._read(conn, path, query, endpoint, endpoint_key, route, max_bytes, max_age, fresh)
+                    return self._read(
+                        conn,
+                        path,
+                        query,
+                        endpoint,
+                        endpoint_key,
+                        route,
+                        max_bytes,
+                        max_age,
+                        fresh,
+                        revalidate_etag=revalidate_etag,
+                    )
                 route = "octopool" if self.visibility == "public" and self._healthy(now) else "gh"
                 fallback = self.visibility == "public" and route == "gh"
                 if fallback and not self.allow_public_fallback:
@@ -381,11 +394,31 @@ class GitHubReader:
                     )
                     return ReadResult(502, b"", state="inconclusive", route="octopool")
                 result = self._read(
-                    conn, path, query, endpoint, endpoint_key, route, max_bytes, max_age, fresh, fallback=fallback
+                    conn,
+                    path,
+                    query,
+                    endpoint,
+                    endpoint_key,
+                    route,
+                    max_bytes,
+                    max_age,
+                    fresh,
+                    fallback=fallback,
+                    revalidate_etag=revalidate_etag,
                 )
                 if route == "octopool" and result.state == "inconclusive" and self.allow_public_fallback:
                     return self._read(
-                        conn, path, query, endpoint, endpoint_key, "gh", max_bytes, max_age, fresh, fallback=True
+                        conn,
+                        path,
+                        query,
+                        endpoint,
+                        endpoint_key,
+                        "gh",
+                        max_bytes,
+                        max_age,
+                        fresh,
+                        fallback=True,
+                        revalidate_etag=revalidate_etag,
                     )
                 return result
         except sqlite3.OperationalError as exc:
@@ -409,6 +442,7 @@ class GitHubReader:
         fresh: bool,
         *,
         fallback: bool = False,
+        revalidate_etag: bool = True,
     ) -> ReadResult:
         credential = "octopool" if route == "octopool" else self.credential_class
         now = self.clock()
@@ -450,7 +484,7 @@ class GitHubReader:
                 "--header",
                 f"Cache-Control: max-age={age}",
             ]
-            if endpoint in self._cache:
+            if revalidate_etag and endpoint in self._cache:
                 argv += ["--header", f"If-None-Match: {self._cache[endpoint][0]}"]
         status: int | None = None
         headers: dict[str, str] = {}
@@ -480,7 +514,7 @@ class GitHubReader:
             if route == "octopool":
                 self._health = self.clock(), False
             state = "inconclusive" if route == "octopool" else "transport-unavailable"
-        etag_hit = status == 304 and route == "gh" and endpoint in self._cache
+        etag_hit = revalidate_etag and status == 304 and route == "gh" and endpoint in self._cache
         if status == 304:
             if etag_hit:
                 data = self._cache[endpoint][1]

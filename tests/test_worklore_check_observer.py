@@ -10,7 +10,7 @@ import pytest
 from brigade import fleet_hub, worklore_edges, worklore_store as store
 from brigade.github_read_ledger import BudgetLedger
 from brigade.github_reader import CommandResult, GitHubReader
-from brigade.worklore_check_observer import ExpectedCheck, observe
+from brigade.worklore_check_observer import ExpectedCheck, current_comparison, observe
 from tests.test_fleet_cloud import ADMIN_TOKEN, _hub, _request
 
 REPO = "example/widget"
@@ -191,26 +191,60 @@ def collect(hub, path, github):
     return observe(github.reader, read(hub, path)["binding"], POLICY)
 
 
+def compare_now(hub, path, github, *, token=ADMIN_TOKEN):
+    evidence = read(hub, path)
+    payload = current_comparison(github.reader, evidence)
+    status, result = _request(hub, "POST", path + "/compare", token=token, body=payload)
+    assert status == 200, result
+    return result
+
+
 def test_matching_evidence_requires_operator_and_replay_writes_one_event(setup):
     hub, path, github, holder_token, operator_token, holder = setup
     payload = collect(hub, path, github)
     assert read(hub, path)["state"] == "waiting"
+    assert compare_now(hub, path, github)["state"] == "waiting"
     assert submit(hub, path, payload, token=holder_token, holder=holder)[0] == 403
     status, view = submit(hub, path, payload, token=operator_token)
     assert status == 200, view
-    assert view["state"] == "green"
+    assert view["state"] == "waiting"
+    assert view["waiting_reason"] == "current-comparison-required"
+    assert compare_now(hub, path, github, token=operator_token)["state"] == "green"
     assert view["subject"] == {
         "repository": REPO,
         "pr_number": 10,
         "target_branch": "main",
+        "target_base_sha": BASE,
         "head_sha": HEAD,
-        "tree_sha": TREE,
+        "pr_head_tree_sha": TREE,
         "predecessors": [],
     }
     assert view["checks"][0]["context"] == "ci-gate"
     assert submit(hub, path, payload, token=operator_token) == (200, view)
     history = read(hub, path.removesuffix("/required-checks") + "/events")["events"]
     assert sum(event["event_type"] == "required-checks-observed" for event in history) == 1
+
+
+def test_pr_head_tree_is_distinct_from_trustworthy_actions_merge_tree(setup):
+    hub, path, github, *_ = setup
+    merge_sha, merge_tree = "1" * 40, "2" * 40
+    check = github.responses[f"/commits/{HEAD}/check-runs"]["check_runs"][0]
+    check["head_sha"] = merge_sha
+    run = github.responses["/actions/runs/13"]
+    run["head_sha"] = merge_sha
+    run["path"] = f"{WORKFLOW}@refs/pull/10/merge"
+    github.responses["/actions/runs/13/attempts/2/jobs"]["jobs"][0]["head_sha"] = merge_sha
+    github.responses[f"/git/commits/{merge_sha}"] = {
+        "sha": merge_sha,
+        "tree": {"sha": merge_tree},
+        "parents": [{"sha": BASE}, {"sha": HEAD}],
+    }
+
+    _, recorded = submit(hub, path, collect(hub, path, github))
+    assert recorded["subject"]["pr_head_tree_sha"] == TREE
+    assert recorded["checks"][0]["actions_commit_sha"] == merge_sha
+    assert recorded["checks"][0]["actions_tree_sha"] == merge_tree
+    assert compare_now(hub, path, github)["state"] == "green"
 
 
 @pytest.mark.parametrize(
@@ -295,7 +329,8 @@ def test_changed_head_or_predecessor_leaves_old_green_as_history(setup):
     original = collect(hub, path, github)
     status, view = submit(hub, path, original)
     assert status == 200, view
-    assert view["state"] == "green"
+    assert view["state"] == "waiting"
+    assert compare_now(hub, path, github)["state"] == "green"
     assert view["subject"]["predecessors"][0]["merge_sha"] == INTEGRATION
 
     with closing(fleet_hub.open_db(hub[2])) as conn:
@@ -314,7 +349,8 @@ def test_changed_head_or_predecessor_leaves_old_green_as_history(setup):
     github.responses["/pulls/9"]["merged"] = False
     assert submit(hub, path, collect(hub, path, github), key="predecessor-wait")[1]["state"] == "waiting"
     github.responses["/pulls/9"]["merged"] = True
-    assert submit(hub, path, collect(hub, path, github), key="new-green")[1]["state"] == "green"
+    assert submit(hub, path, collect(hub, path, github), key="new-green")[1]["state"] == "waiting"
+    assert compare_now(hub, path, github)["state"] == "green"
 
     new_head = "f" * 40
     github.responses["/pulls/10"] = pull(10, head=new_head)
@@ -324,6 +360,48 @@ def test_changed_head_or_predecessor_leaves_old_green_as_history(setup):
     assert submit(hub, path, original)[1]["state"] == "waiting"
     history = read(hub, path.removesuffix("/required-checks") + "/events")["events"]
     assert sum(event["event_type"] == "required-checks-observed" for event in history) == 4
+
+
+@pytest.mark.parametrize("change", ["push", "retarget", "base-advance"])
+def test_candidate_change_after_delivery_fails_point_of_use_without_worklore_write(setup, change):
+    hub, path, github, *_ = setup
+    submit(hub, path, collect(hub, path, github))
+    before = read(hub, path.removesuffix("/required-checks"))["item"]["version"]
+    if change == "push":
+        new_head = "f" * 40
+        github.responses["/pulls/10"] = pull(10, head=new_head)
+        github.responses[f"/git/commits/{new_head}"] = {"sha": new_head, "tree": {"sha": "3" * 40}}
+    else:
+        changed = pull(10)
+        if change == "retarget":
+            changed["base"]["ref"] = "release"
+        else:
+            changed["base"]["sha"] = "f" * 40
+        github.responses["/pulls/10"] = changed
+    assert compare_now(hub, path, github)["state"] == "waiting"
+    assert read(hub, path.removesuffix("/required-checks"))["item"]["version"] == before
+
+
+def test_worklore_race_after_revalidation_fails_hub_comparison(setup):
+    hub, path, github, *_ = setup
+    submit(hub, path, collect(hub, path, github))
+    comparison = current_comparison(github.reader, read(hub, path))
+    item_path = path.removesuffix("/required-checks")
+    version = read(hub, item_path)["item"]["version"]
+    assert (
+        _request(
+            hub,
+            "PATCH",
+            item_path,
+            token=ADMIN_TOKEN,
+            body={"title": "Changed inside the race fixture"},
+            extra_headers={"If-Match": str(version)},
+        )[0]
+        == 200
+    )
+    status, verdict = _request(hub, "POST", path + "/compare", token=ADMIN_TOKEN, body=comparison)
+    assert status == 200
+    assert verdict["state"] == "waiting"
 
 
 @pytest.mark.parametrize("change", ["item", "holder", "observation"])
@@ -384,9 +462,15 @@ def test_observation_waits_for_replaced_integration_in_candidate_ancestry(setup)
                 "type": "blocks",
             },
         )
-    assert submit(hub, path, collect(hub, path, github))[1]["state"] == "green"
+    assert submit(hub, path, collect(hub, path, github))[1]["state"] == "waiting"
+    assert compare_now(hub, path, github)["state"] == "green"
     replacement = "f" * 40
     github.responses["/pulls/9"]["merge_commit_sha"] = replacement
+    github.responses[f"/compare/{replacement}...{HEAD}"] = {
+        "status": "ahead",
+        "merge_base_commit": {"sha": replacement},
+    }
+    assert compare_now(hub, path, github)["state"] == "waiting"
     github.responses[f"/compare/{replacement}...{HEAD}"] = {
         "status": "diverged",
         "merge_base_commit": {"sha": INTEGRATION},
@@ -413,11 +497,14 @@ def test_existing_client_runs_observer_as_configured_operator(setup, monkeypatch
     binding = worklore_client.get_required_checks(work_id)["binding"]
     payload = observe(github.reader, binding, POLICY)
     view = worklore_client.record_required_checks(work_id, payload, idempotency_key="operator-client")
-    assert view["state"] == "green"
+    assert view["state"] == "waiting"
+    comparison = current_comparison(github.reader, view)
+    assert worklore_client.compare_required_checks(work_id, comparison)["state"] == "green"
 
 
 def test_fresh_native_etag_revalidation_can_confirm_unchanged_candidate(setup):
     hub, path, github, *_ = setup
-    replies = iter([(200, pull(10), {"ETag": '"candidate"'}), (304, {})])
+    replies = iter([(200, pull(10), {"ETag": '"candidate"'}), *((304, {}) for _ in range(3))])
     github.responses["/pulls/10"] = lambda: next(replies)
-    assert submit(hub, path, collect(hub, path, github))[1]["state"] == "green"
+    assert submit(hub, path, collect(hub, path, github))[1]["state"] == "waiting"
+    assert compare_now(hub, path, github)["state"] == "green"

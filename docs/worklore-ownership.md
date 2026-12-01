@@ -92,13 +92,15 @@ supported expiry or recovery path applies. See [capacity and recovery](#capacity
 
 ### Required-check observations
 
-`GET /work/items/<id>/required-checks` returns `state`, `waiting_reason`,
-the current `subject` and `checks` when available, and a `binding` for the
-next observation. It uses the existing Worklore read authority. The observer
-uses one canonical GitHub PR link and an active ownership generation. The
-subject records the PR's repository, number, target branch, full head and tree
-SHAs, and predecessor merge SHAs. Direct and inherited blockers each need a
-linked, merged PR in the same repository and target branch. The observer
+`GET /work/items/<id>/required-checks` always returns `waiting`: its `subject`
+and `checks` describe the last recorded evidence. It also
+returns a `binding` for the next observation and, for a complete fresh record,
+an `evidence_binding` for a point-of-use comparison. It uses the existing
+Worklore read authority. The observer uses one canonical GitHub PR link and an active ownership
+generation. Each subject records the repository, PR number, target branch and
+base SHA, full head, PR-head tree SHA, and predecessor merge SHAs. Direct and
+inherited blockers each need a linked, merged PR in the same repository and
+target branch. The observer
 checks that each merge SHA is an ancestor of the candidate head.
 
 Use the existing trusted operator node to collect an observation through a
@@ -112,15 +114,35 @@ unknown rules, missing predecessors, incomplete listings and ambiguous check
 sources yield `waiting`. This slice supports GitHub Actions PR runs with a
 complete PR association and a nonempty set of required status checks.
 
+The check proof records `actions_commit_sha` and `actions_tree_sha` from
+the GitHub Actions association. For a distinct PR merge commit, the observer
+requires the merge workflow ref and exact base and head parents. Those SHAs
+describe the run's associated commit and tree. They provide no attestation of
+the files the job checked out or tested. The named candidate still points to
+`pr_head_tree_sha`.
+
+At the point of use, the trusted observer first obtains the current
+`evidence_binding`, then freshly re-reads the PR target branch, base, head, PR-head tree, and
+every predecessor merge identity. `POST /work/items/<id>/required-checks/compare`
+compares that full subject with the recorded immutable subject while fencing the
+same Worklore item version, owner generation, links, and evidence revision. Only
+that response can be `green`. A push, retarget, changed predecessor merge,
+expired evidence, revoked holder, ambiguous read, or Worklore race returns
+`waiting`. The Hub neither receives GitHub credentials nor performs GitHub I/O.
+The comparison is not atomic with later GitHub changes and does not complete or
+otherwise transition the item.
+
 An operator integration can use the existing Worklore Python client.
 
 ```python
-from brigade.worklore_client import get_required_checks, record_required_checks
-from brigade.worklore_check_observer import observe
+from brigade.worklore_client import compare_required_checks, get_required_checks, record_required_checks
+from brigade.worklore_check_observer import current_comparison, observe
 
 binding = get_required_checks(work_id)["binding"]
 observation = observe(reader, binding, expected_checks)
-view = record_required_checks(work_id, observation, idempotency_key=delivery_id)
+recorded = record_required_checks(work_id, observation, idempotency_key=delivery_id)
+evidence = get_required_checks(work_id)
+verdict = compare_required_checks(work_id, current_comparison(reader, evidence))
 ```
 
 `record_required_checks` posts the collector payload with `Idempotency-Key`.
@@ -128,11 +150,13 @@ The Hub accepts this assertion from a configured Worklore operator or Hub
 admin. It checks the item version, ownership revision and generation, PR
 link, predecessor bindings, and latest observation in one write transaction.
 If the binding changed, read again and collect a new observation. Reuse the
-key and payload together on transport retry. A replay returns current
-readiness without extending freshness or appending an event.
+key and payload together on transport retry. A replay returns the current
+advisory evidence without extending freshness or appending an event.
+Run a fresh comparison each time you use a verdict.
 
 The collector allows up to 64 GETs, 12 required checks, 12 predecessors and
-one page per listing. The Hub exposes matching evidence for up to five
+one page per listing. It requests full listing responses to check their
+pagination headers. The Hub exposes matching evidence for up to five
 minutes from collection start and keeps up to 200 observation events per
 item. Collect again before relying on evidence for a new candidate or
 integration revision. `green` describes only the recorded subject and

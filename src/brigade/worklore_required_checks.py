@@ -124,21 +124,30 @@ def _snapshot(conn: sqlite3.Connection, work_id: str, now: str) -> tuple[str, bo
     return state, active, {**identity, "link": link[1] if link else None, "predecessors": predecessors}
 
 
-def _fresh(observed_at: str, now: str) -> bool:
-    age = (datetime.fromisoformat(now) - datetime.fromisoformat(observed_at)).total_seconds()
+def _fresh(observed_at: object, now: str) -> bool:
+    if not isinstance(observed_at, str):
+        return False
+    try:
+        age = (datetime.fromisoformat(now) - datetime.fromisoformat(observed_at)).total_seconds()
+    except (TypeError, ValueError):
+        return False
     return 0 <= age <= MAX_AGE_SECONDS
 
 
 def _view(conn: sqlite3.Connection, work_id: str, now: str) -> dict[str, Any]:
     state, active, binding = _snapshot(conn, work_id, now)
     latest_id, latest = _latest(conn, work_id)
+    matching = active and latest.get("state") == state and _fresh(latest.get("observed_at"), now)
+    recorded = matching and latest.get("waiting_reason") is None and bool(latest.get("checks"))
     reason = "observation-required"
-    matching = active and latest.get("state") == state and _fresh(latest["observed_at"], now)
     if matching:
-        reason = latest["waiting_reason"]
+        reason = latest.get("waiting_reason") or "current-comparison-required"
     return {
         "binding": {**binding, "token": _digest([state, latest_id])},
-        "state": "green" if matching and reason is None else "waiting",
+        "evidence_binding": _digest([state, latest_id, latest.get("fingerprint")]) if recorded else None,
+        # Ordinary readback is advisory evidence. Only compare() can make a
+        # call-local verdict after fresh GitHub reads.
+        "state": "waiting",
         "subject": latest["subject"] if matching else None,
         "checks": latest["checks"] if matching else [],
         "waiting_reason": reason,
@@ -149,6 +158,64 @@ def _view(conn: sqlite3.Connection, work_id: str, now: str) -> dict[str, Any]:
 def read(conn: sqlite3.Connection, work_id: str) -> dict[str, Any]:
     with store._read_snapshot(conn):
         return _view(conn, work_id, store._utc_now())
+
+
+def compare(
+    conn: sqlite3.Connection,
+    work_id: str,
+    raw: object,
+    *,
+    actor_id: str,
+    is_admin: bool,
+    is_operator: bool,
+) -> dict[str, Any]:
+    """Return a call-local verdict for fresh identities supplied by a trusted observer.
+
+    The Hub performs no GitHub I/O. Its read fence only makes the Worklore
+    item, ownership, links, evidence revision, and comparison mutually
+    consistent; it cannot make the independently read GitHub state atomic.
+    """
+    if not (is_admin or is_operator):
+        raise store.WorkloreForbidden("operator token required", code="forbidden")
+    body = ownership._object(raw, {"evidence_binding", "observed_at", "subject"})
+    evidence_binding = body["evidence_binding"]
+    if evidence_binding is not None and (
+        not isinstance(evidence_binding, str) or not re.fullmatch(r"[0-9a-f]{64}", evidence_binding)
+    ):
+        raise ownership._invalid("invalid evidence binding")
+    stamp = _timestamp(body["observed_at"])
+    subject = _subject(body["subject"])
+    if stamp is None:
+        raise ownership._invalid("invalid current comparison timestamp")
+    with store._read_snapshot(conn):
+        if not is_admin:
+            ownership._enrolled(conn, actor_id)
+        now = store._utc_now()
+        state, active, binding = _snapshot(conn, work_id, now)
+        latest_id, latest = _latest(conn, work_id)
+        recorded_binding = _digest([state, latest_id, latest.get("fingerprint")])
+        valid = (
+            active
+            and binding["link"] is not None
+            and latest.get("state") == state
+            and latest.get("waiting_reason") is None
+            and bool(latest.get("checks"))
+            and _fresh(latest.get("observed_at"), now)
+            and _fresh(stamp, now)
+            and evidence_binding == recorded_binding
+            and subject is not None
+            and subject["predecessors"] is not None
+            and subject == latest.get("subject")
+        )
+        if valid:
+            _assert_subject(subject, binding)
+        return {
+            "state": "green" if valid else "waiting",
+            "waiting_reason": None if valid else "current-comparison-mismatch",
+            "subject": subject if valid else None,
+            "checks": latest["checks"] if valid else [],
+            "observed_at": stamp,
+        }
 
 
 def _ref(raw: Any) -> dict[str, Any]:
@@ -162,13 +229,14 @@ def _subject(raw: object) -> dict[str, Any] | None:
     if raw is None:
         return None
     subject = ownership._object(
-        raw, {"repository", "pr_number", "target_branch", "head_sha", "tree_sha", "predecessors"}
+        raw,
+        {"repository", "pr_number", "target_branch", "target_base_sha", "head_sha", "pr_head_tree_sha", "predecessors"},
     )
     _ref(subject)
     branch = ownership._text(subject["target_branch"], "target_branch", 255)
     if not BRANCH.fullmatch(branch):
         raise ownership._invalid("invalid target branch")
-    for key in ("head_sha", "tree_sha"):
+    for key in ("target_base_sha", "head_sha", "pr_head_tree_sha"):
         subject[key] = ownership._source_revision(subject[key])
     if subject["predecessors"] is not None:
         for row in ownership._array(subject["predecessors"], MAX_PREDECESSORS):
@@ -185,13 +253,18 @@ def _proofs(raw: object) -> list[dict[str, Any]]:
     check_ids: set[int] = set()
     fields = {"app_id", "workflow_id", "check_run_id", "run_id", "run_attempt", "job_id"}
     for row in ownership._array(raw, MAX_CHECKS):
-        proof = ownership._object(row, fields | {"context", "workflow_path", "workflow_blob"})
+        proof = ownership._object(
+            row,
+            fields | {"context", "workflow_path", "workflow_blob", "actions_commit_sha", "actions_tree_sha"},
+        )
         context = ownership._text(proof["context"], "context", 255)
         if any(_provider_id(proof[field]) is None for field in fields):
             raise ownership._invalid("invalid check provenance identity")
         if not WORKFLOW_PATH.fullmatch(ownership._text(proof["workflow_path"], "workflow_path", 128)):
             raise ownership._invalid("invalid check workflow path")
         ownership._source_revision(proof["workflow_blob"])
+        ownership._source_revision(proof["actions_commit_sha"])
+        ownership._source_revision(proof["actions_tree_sha"])
         if context in contexts or proof["check_run_id"] in check_ids:
             raise ownership._invalid("duplicate required check provenance")
         contexts.add(context)

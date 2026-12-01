@@ -95,7 +95,7 @@ class _Lookup:
         self.remaining = MAX_LOOKUPS
         self.deadline = time.monotonic() + MAX_AGE_SECONDS
 
-    def get(self, suffix: str, **params: str | int) -> tuple[Any, Mapping[str, str]]:
+    def get(self, suffix: str, *, complete_page: bool = False, **params: str | int) -> tuple[Any, Mapping[str, str]]:
         if self.remaining <= 0 or time.monotonic() >= self.deadline:
             raise _Unknown("lookup-incomplete")
         self.remaining -= 1
@@ -106,9 +106,13 @@ class _Lookup:
                 max_bytes=2 * 1024 * 1024,
                 max_age=0,
                 merge_gating_reason="revision-bound Worklore checks",
+                revalidate_etag=not complete_page,
             )
             validated = response.state == "ok" or (
-                response.state == "not-modified" and response.route == "gh" and response.upstream_status == 304
+                not complete_page
+                and response.state == "not-modified"
+                and response.route == "gh"
+                and response.upstream_status == 304
             )
             if not validated or response.status != 200 or response.truncated:
                 raise _Unknown("lookup-unavailable")
@@ -120,7 +124,8 @@ class _Lookup:
 
     def rows(self, suffix: str, key: str | None = None, **params: str | int) -> list[dict[str, Any]]:
         # One page per collection. At the bound, completion must be explicit.
-        raw, headers = self.get(suffix, per_page=100, page=1, **params)
+        # A cached body cannot prove completeness without its original Link header.
+        raw, headers = self.get(suffix, complete_page=True, per_page=100, page=1, **params)
         rows = _obj(raw).get(key) if key else raw
         if (
             not isinstance(rows, list)
@@ -239,6 +244,7 @@ def _proof(
     repo = lookup.reader.repository
     context = check["name"]
     check_id = _provider_id(check.get("id"))
+    tested = _sha(check.get("head_sha"))
     app = _obj(check.get("app"))
     suite = _provider_id(_obj(check.get("check_suite")).get("id"))
     details = _text(check.get("details_url"), 255) or ""
@@ -248,7 +254,7 @@ def _proof(
     if (
         check_id is None
         or suite is None
-        or _sha(check.get("head_sha")) != head
+        or tested is None
         or check.get("status") != "completed"
         or check.get("conclusion") != "success"
         or _provider_id(app.get("id")) != expected.app_id
@@ -269,7 +275,7 @@ def _proof(
         or run.get("status") != "completed"
         or run.get("path") not in (expected.path, f"{expected.path}@refs/pull/{number}/merge")
         or run.get("event") != "pull_request"
-        or _sha(run.get("head_sha")) != head
+        or _sha(run.get("head_sha")) != tested
         or attempt is None
         or not isinstance(pulls, list)
         or len(pulls) != 1
@@ -286,11 +292,24 @@ def _proof(
     job = matches[0]
     if (
         _provider_id(job.get("run_id")) != run_id
-        or _sha(job.get("head_sha")) != head
+        or _sha(job.get("head_sha")) != tested
         or job.get("name") != context
         or job.get("status") != "completed"
         or job.get("conclusion") != "success"
         or job.get("check_run_url") != f"https://api.github.com/repos/{repo}/check-runs/{check_id}"
+    ):
+        raise _Unknown("check-unproven")
+    tested_commit, _ = lookup.get(f"/git/commits/{tested}")
+    tested_tree = _sha(_obj(_obj(tested_commit).get("tree")).get("sha"))
+    raw_parents = _obj(tested_commit).get("parents")
+    parents = [_sha(_obj(row).get("sha")) for row in raw_parents] if isinstance(raw_parents, list) else []
+    if (
+        _sha(_obj(tested_commit).get("sha")) != tested
+        or tested_tree is None
+        or (
+            tested != head
+            and (run.get("path") != f"{expected.path}@refs/pull/{number}/merge" or parents != [base, head])
+        )
     ):
         raise _Unknown("check-unproven")
     for sha in dict.fromkeys((head, base)):
@@ -307,6 +326,8 @@ def _proof(
         "job_id": job_id,
         "workflow_path": expected.path,
         "workflow_blob": expected.blob,
+        "actions_commit_sha": tested,
+        "actions_tree_sha": tested_tree,
     }
 
 
@@ -378,8 +399,9 @@ def observe(
         subject = {
             **pr,
             "target_branch": branch,
+            "target_base_sha": base,
             "head_sha": head,
-            "tree_sha": tree,
+            "pr_head_tree_sha": tree,
             "predecessors": None,
         }
         result["subject"] = subject
@@ -397,4 +419,51 @@ def observe(
         result["checks"] = proofs
     except _Unknown as error:
         result["waiting_reason"] = str(error)
+    return result
+
+
+def current_comparison(reader: GitHubReader, evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """Freshly re-read only mutable candidate identities for a point-of-use comparison.
+
+    Successful checks remain immutable recorded evidence. This second pass
+    deliberately does not claim that a PR-head tree was the Actions checkout
+    tree; it only binds the current named PR candidate to that evidence.
+    """
+    result: dict[str, Any] = {
+        "evidence_binding": evidence.get("evidence_binding"),
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "subject": None,
+    }
+    if result["evidence_binding"] is None:
+        return result
+    binding = _obj(evidence.get("binding"))
+    pr = binding.get("link")
+    refs = binding.get("predecessors")
+    if not isinstance(pr, dict) or not isinstance(refs, list) or reader.repository != pr.get("repository"):
+        return result
+    lookup = _Lookup(reader)
+    try:
+        number = pr["pr_number"]
+        identity = lookup.pull(number, merged=False)
+        branch, head, base = identity
+        raw, _ = lookup.get(f"/git/commits/{head}")
+        tree = _sha(_obj(_obj(raw).get("tree")).get("sha"))
+        if _sha(_obj(raw).get("sha")) != head or tree is None:
+            raise _Unknown("candidate-unavailable")
+        predecessors = _integrations(lookup, refs, branch, head)
+        # Detect a push or retarget during revalidation. GitHub can still
+        # change after this read; the returned verdict is intentionally local
+        # to this comparison, not a durable readiness transition.
+        if lookup.pull(number, merged=False) != identity:
+            raise _Unknown("candidate-changed")
+        result["subject"] = {
+            **pr,
+            "target_branch": branch,
+            "target_base_sha": base,
+            "head_sha": head,
+            "pr_head_tree_sha": tree,
+            "predecessors": predecessors,
+        }
+    except (KeyError, _Unknown):
+        pass
     return result

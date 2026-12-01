@@ -57,6 +57,7 @@ __all__ = [
     "get_prepared_handoff",
     "get_required_checks",
     "record_required_checks",
+    "compare_required_checks",
     "ownership_action",
     "new_ownership_nonce",
     "import_batch",
@@ -380,6 +381,16 @@ def record_required_checks(
         token=_token(admin=admin),
         body=observation,
         idempotency_key=idempotency_key,
+    )
+
+
+def compare_required_checks(work_id: str, comparison: Mapping[str, Any], *, admin: bool = False) -> dict[str, Any]:
+    """Ask the Hub for a call-local verdict after trusted fresh GitHub reads."""
+    return _request(
+        "POST",
+        _item_path(work_id, "required-checks", "compare"),
+        token=_token(admin=admin),
+        body=comparison,
     )
 
 
