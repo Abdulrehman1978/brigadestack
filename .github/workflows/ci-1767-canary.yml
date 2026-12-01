@@ -1,0 +1,1057 @@
+# Temporary experiment. Keep on the two canary refs only.
+name: CI 1767 hosted canary
+
+on:
+  push:
+    branches: [canary/1767-hash, canary/1767-duration]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-1767-canary-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CANARY_BASE_SHA: db23c9202c5008aeaf35ca16aef5618d42126b8a
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: 'false'
+      code_graph: 'true'
+      evidence_ledger: 'true'
+      notify: 'true'
+      fleet_hub_container: 'true'
+      hub: 'true'
+      code_graph_feature_matrix: ${{ steps.feature-matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate fixed comparison source and mark workflow start
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/canary/1767-hash|refs/heads/canary/1767-duration) ;;
+            *) exit 1 ;;
+          esac
+          test "$GITHUB_EVENT_NAME" = push
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$CANARY_BASE_SHA"
+          printf 'canary_1767_workflow_start_epoch_ns=%s\n' "$(date +%s%N)"
+      - name: Read locked feature matrix from the comparison base
+        id: feature-matrix
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import re
+          import subprocess
+
+          source = subprocess.check_output(
+              ["git", "show", f"{os.environ['CANARY_BASE_SHA']}:.github/workflows/ci.yml"], text=True
+          )
+          job = source.split("\n  code-graph-feature-configurations:\n", 1)[1].split("\n    defaults:", 1)[0]
+          entries = re.findall(r"^          - name: ([a-z0-9-]+)\n            cargo_args: ([a-z0-9 \"-]*)$", job, re.M)
+          if len(entries) != 6 or len({name for name, _ in entries}) != 6:
+              raise SystemExit("Unexpected comparison-base feature matrix")
+          rows = [{"name": name, "cargo_args": args.strip('"')} for name, args in entries]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"matrix={json.dumps({'include': rows}, separators=(',', ':'))}", file=output)
+          PYTHON
+
+  code-graph-msrv:
+    name: MSRV (Rust 1.85)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.code_graph == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engines/code-graph
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: 1.85.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/code-graph
+      - name: Check locked all-features build
+        run: cargo check --locked --all-features
+
+  code-graph-build-and-test:
+    name: build-and-test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.code_graph == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engines/code-graph
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/code-graph
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --all-features
+      - name: Build (default, no-network)
+        run: cargo build --release
+
+  code-graph-feature-configurations:
+    name: Feature configuration (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.code_graph == 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.code_graph_feature_matrix) }}
+    defaults:
+      run:
+        working-directory: engines/code-graph
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/code-graph
+      - name: Check locked feature configuration
+        run: cargo check --locked ${{ matrix.cargo_args }}
+
+  code-graph-windows:
+    name: Windows (stable, default features)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.code_graph == 'true' }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: engines/code-graph
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/code-graph
+      - name: Test locked default features
+        run: cargo test --locked
+
+  engine-rename-installer:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/code-graph
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: stable
+      - run: python -m pip install -e '.[dev]'
+      - name: Verify native installer transitions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/verify-engine-rename-installer
+
+  evidence-ledger-test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.evidence_ledger == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engines/evidence-ledger
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: stable
+      - run: go test ./...
+      - run: go vet ./...
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.3.0
+      - run: govulncheck ./...
+      - run: go build -o bin/brigade-evidence ./cmd/brigade-evidence
+      - run: go build -o bin/sessionfind ./cmd/sessionfind
+      - name: Smoke Brigade Evidence
+        run: |
+          scripts/smoke_archive.sh
+          scripts/smoke_mcp.sh
+          scripts/smoke_http.sh
+
+  notify-build-and-test:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    name: notify-build-and-test (ubuntu-latest)
+    needs: changes
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: stations/notify
+    steps:
+      - name: Skip notify tests (unchanged paths)
+        if: ${{ needs.changes.outputs.notify != 'true' }}
+        # Override job default: checkout is gated, so stations/notify is absent.
+        working-directory: ${{ github.workspace }}
+        run: echo "stations/notify unchanged; required check satisfied without running Go tests."
+      - uses: actions/checkout@v7
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        with:
+          go-version: '1.22'
+          cache-dependency-path: stations/notify/go.sum
+      - name: Build
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        run: go build ./...
+      - name: Vet
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        run: go vet ./...
+      - name: Test
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        run: go test -race ./...
+      - name: Test config (GOARCH=386)
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        env:
+          GOARCH: 386
+        run: go test ./internal/config/...
+      - name: Setup stable Go for govulncheck
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: stations/notify/go.sum
+      - name: Install govulncheck
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.3.0
+      - name: Vulncheck
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        run: govulncheck ./...
+
+  notify-windows:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    name: notify-build-and-test (windows-latest)
+    needs: changes
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: stations/notify
+    steps:
+      - name: Skip notify tests (unchanged paths)
+        if: ${{ needs.changes.outputs.notify != 'true' }}
+        # Override job default: checkout is gated, so stations/notify is absent.
+        working-directory: ${{ github.workspace }}
+        run: echo "stations/notify unchanged; required check satisfied without running Go tests."
+      - uses: actions/checkout@v7
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        with:
+          go-version: '1.22'
+          cache-dependency-path: stations/notify/go.sum
+      - name: Build
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        run: go build ./...
+      - name: Vet
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        run: go vet ./...
+      - name: Test
+        if: ${{ needs.changes.outputs.notify == 'true' }}
+        run: go test -race ./...
+
+  lint:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The direct parent is the fixed comparison base.
+          fetch-depth: 2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Ruff check
+        run: python -m ruff check .
+      - name: Ruff format
+        run: python -m ruff format --check .
+      - name: Mypy
+        run: python -m mypy
+      - name: Size ratchet baseline
+        run: python scripts/check_size_ratchet_baseline.py --base-ref "$CANARY_BASE_SHA"
+      - name: Windows allowlist ratchet
+        run: python scripts/windows_pytest.py --check-allowlist-only --base-ref "$CANARY_BASE_SHA"
+      - name: Version sync
+        run: python scripts/version_sync.py --check
+      - name: Managed snapshot
+        run: python scripts/managed_snapshot.py --check
+      - name: Template profile snapshot
+        run: python scripts/template_profile_snapshot.py --check
+      - name: Fetch release tags
+        # The shipped-file history check verifies each recorded digest against the tag that
+        # shipped it; the checkout above is shallow and carries no tags.
+        run: git fetch --force --depth=1 origin 'refs/tags/v*:refs/tags/v*'
+      - name: Shipped file history
+        run: |
+          BRIGADE_SHIPPED_HISTORY_BASE_REF="$CANARY_BASE_SHA" python scripts/shipped_file_history.py --check --require-provenance
+
+  test-shards:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    name: test shard (${{ matrix.python }}, ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up supported Node for npm launcher tests
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22.15.0"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        if: matrix.python != '3.12'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Install with connector extra
+        if: matrix.python == '3.12'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,connector]"
+      - name: Pytest shard
+        if: matrix.python != '3.12'
+        run: python scripts/ci_pytest_shard.py --shard-index "${{ matrix.shard }}" --shard-count 4 -- -q -n 4 --dist=worksteal
+      - name: Record covered shard environment
+        if: matrix.python == '3.12'
+        run: |
+          set -euo pipefail
+          printf 'ImageOS=%s\nImageVersion=%s\nnproc=%s\n' "${ImageOS:?}" "${ImageVersion:?}" "$(nproc)"
+          python - <<'PYTHON'
+          from importlib.metadata import version
+          import sys
+
+          print(f"Python: {sys.version}")
+          for name in ("pytest", "pytest-cov", "pytest-xdist", "coverage"):
+              print(f"{name}: {version(name)}")
+          PYTHON
+          printf '%s  %s\n' 'ffd5b975d2251902d7b2ad8263f05ee8fbabc276b0f2a0102889f8ccdb30c2cb' \
+            scripts/ci_1767_file-to-shard.json | sha256sum --check --strict
+      - name: Pytest shard with coverage
+        if: matrix.python == '3.12'
+        env:
+          COVERAGE_CORE: sysmon
+          COVERAGE_FILE: .coverage.${{ matrix.python }}.${{ matrix.shard }}
+          CANARY_SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/canary/1767-hash) arm='hash' ;;
+            refs/heads/canary/1767-duration) arm='duration' ;;
+            *) exit 1 ;;
+          esac
+          output="$RUNNER_TEMP/ci-1767"
+          mkdir -p "$output"
+          trap 'status=$?; printf "canary_1767_pytest_end_epoch_ns=%s exit_code=%s\n" "$(date +%s%N)" "$status"' EXIT
+          printf 'canary_1767_pytest_start_epoch_ns=%s arm=%s shard=%s\n' "$(date +%s%N)" "$arm" "$CANARY_SHARD"
+          python scripts/ci_pytest_shard.py --shard-index "$CANARY_SHARD" --shard-count 4 -- \
+            -q -n 4 --dist=worksteal --cov="$PWD/src/brigade" --cov-report= \
+            -p ci_1767_evidence --ci-1767-arm "$arm" \
+            --ci-1767-map scripts/ci_1767_file-to-shard.json --ci-1767-evidence "$output/shard-$CANARY_SHARD.json"
+      - name: Assert connector MCP tests run without skips
+        if: matrix.python == '3.12' && matrix.shard == 0
+        run: |
+          output=$(python -m pytest tests/test_cloud_agent_parity.py tests/test_cloud_agent_profile.py tests/test_connector_fix3.py tests/test_connector_registry.py tests/test_connector_review_fixes.py tests/test_dot_access_auth.py tests/test_dot_compat.py tests/test_dot_events.py tests/test_dot_inbox_argument_errors.py tests/test_dot_lifecycle.py tests/test_dot_transport.py tests/test_duet_dispatch.py tests/test_duet_profile.py tests/test_steward_connector_parity.py -q --no-header -p no:cacheprovider 2>&1)
+          pytest_exit=$?
+          echo "$output"
+          if [ $pytest_exit -ne 0 ]; then
+            echo "ERROR: connector MCP tests failed"
+            exit 1
+          fi
+          if grep -q 'skipped' <<< "$output"; then
+            echo "ERROR: connector MCP tests were skipped; install the connector extra"
+            exit 1
+          fi
+      - name: Upload coverage data
+        if: matrix.python == '3.12'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.python }}-${{ matrix.shard }}
+          path: .coverage.${{ matrix.python }}.${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Upload exact test accounting
+        if: ${{ !cancelled() && matrix.python == '3.12' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-1767-evidence-${{ github.run_attempt }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/ci-1767/shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 3
+
+  fleet-hub-container:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.fleet_hub_container == 'true' }}
+    name: Fleet Hub container (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Build and exercise the container image
+        run: python tests/fleet_hub_container_smoke.py --platform "${{ matrix.platform }}"
+
+  hub-rust:
+    # Rust hub suite lives in hub.yml. Calling it here puts it under ci-gate
+    # and the merge queue. It runs the suite on stable and compiles on MSRV
+    # 1.85.0; hub-nightly.yml runs the suite on both.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.hub == 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/hub.yml
+
+  coverage:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.test-shards.result == 'success' }}
+    needs: [changes, test-shards]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Download coverage data
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: coverage-*
+          path: .coverage-data
+          merge-multiple: true
+      - name: Combine coverage
+        run: python -m coverage combine .coverage-data
+      - name: Coverage report
+        run: python -m coverage report --fail-under=78
+
+  test:
+    name: test (${{ matrix.python }})
+    needs: [changes, test-shards, coverage, cosign-integration, fleet-hub-container]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - name: Require shards, coverage, and cosign integration
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          SHARDS_RESULT: ${{ needs.test-shards.result }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
+          COSIGN_RESULT: ${{ needs.cosign-integration.result }}
+          FLEET_HUB_RESULT: ${{ needs.fleet-hub-container.result }}
+          FLEET_HUB_REQUIRED: ${{ needs.changes.outputs.fleet_hub_container == 'true' }}
+        run: |
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "changes=$CHANGES_RESULT"
+            exit 1
+          fi
+          if [ "$SHARDS_RESULT" != "success" ] || [ "$COVERAGE_RESULT" != "success" ] || [ "$COSIGN_RESULT" != "success" ]; then
+            echo "test-shards=$SHARDS_RESULT coverage=$COVERAGE_RESULT cosign-integration=$COSIGN_RESULT fleet-hub-container=$FLEET_HUB_RESULT"
+            exit 1
+          fi
+          if [ "$FLEET_HUB_RESULT" != "success" ]; then
+            if [ "$FLEET_HUB_RESULT" != "skipped" ] || [ "$FLEET_HUB_REQUIRED" != "false" ]; then
+              echo "fleet-hub-container=$FLEET_HUB_RESULT required=$FLEET_HUB_REQUIRED"
+              exit 1
+            fi
+          fi
+
+  ci-gate:
+    name: CI 1767 canary gate
+    if: ${{ !cancelled() }}
+    needs:
+      - changes
+      - lint
+      - test
+      - test-shards
+      - coverage
+      - cosign-integration
+      - fleet-hub-container
+      - hub-rust
+      - component-manifest-provenance
+      - engine-rename-installer
+      - content-guard
+      - repo-metadata
+      - changelog-fragments
+      - ledger-recompute
+      - install-from-source
+      - quickstart-smoke
+      - windows-native-acceptance
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all protected jobs and their dependencies
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          EVENT_NAME: workflow_dispatch
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          # Full CI retains the existing exact native exceptions. Confirmed
+          # documentation-only runs may skip only the enumerated runtime jobs.
+          mandatory = {
+              "changes", "lint", "test", "test-shards", "coverage",
+              "cosign-integration", "fleet-hub-container", "hub-rust", "component-manifest-provenance", "engine-rename-installer",
+              "content-guard", "repo-metadata", "changelog-fragments", "ledger-recompute", "install-from-source",
+              "quickstart-smoke", "windows-native-acceptance",
+          }
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          errors = []
+          if set(needs) != mandatory:
+              errors.append(
+                  f"DAG mismatch: missing={mandatory - set(needs)}, "
+                  f"extra={set(needs) - mandatory}"
+              )
+          changes = needs.get("changes", {})
+          docs_flag = changes.get("outputs", {}).get("docs_only")
+          if docs_flag not in {"true", "false"}:
+              errors.append("changes: required success, got missing/invalid docs classification")
+          docs_only = changes.get("result") == "success" and docs_flag == "true"
+          docs_skips = {
+              "lint", "test", "test-shards", "coverage", "cosign-integration",
+              "fleet-hub-container", "hub-rust", "component-manifest-provenance", "engine-rename-installer", "install-from-source",
+              "quickstart-smoke", "windows-native-acceptance",
+          }
+          container_skip_allowed = (
+              changes.get("result") == "success"
+              and changes.get("outputs", {}).get("fleet_hub_container") == "false"
+              and os.environ["EVENT_NAME"] != "merge_group"
+          )
+          # `hub` is exactly 'false' only when its selector proved no hub path
+          # changed: in a merge group the trusted selector from main over the
+          # merge base with main, so the same rule applies on every event.
+          hub_skip_allowed = (
+              changes.get("result") == "success"
+              and changes.get("outputs", {}).get("hub") == "false"
+          )
+          for name in sorted(mandatory):
+              result = needs.get(name, {}).get("result")
+              if docs_only and name in docs_skips and result == "skipped":
+                  continue
+              if name == "fleet-hub-container" and result == "skipped" and container_skip_allowed:
+                  continue
+              if name == "hub-rust" and result == "skipped" and hub_skip_allowed:
+                  continue
+              if result != "success":
+                  errors.append(f"{name}: required success, got {result!r}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          print("All protected CI jobs and dependencies satisfied the shadow policy")
+          PY
+      - uses: actions/checkout@v7
+        if: ${{ !cancelled() }}
+        with:
+          persist-credentials: false
+      - name: Download covered shard accounting for this attempt
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: ci-1767-evidence-${{ github.run_attempt }}-shard-*
+          path: ${{ runner.temp }}/ci-1767-evidence
+          merge-multiple: true
+      - name: Verify disjoint exact-once corpus
+        if: ${{ !cancelled() }}
+        id: evidence
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/canary/1767-hash) arm='hash' ;;
+            refs/heads/canary/1767-duration) arm='duration' ;;
+            *) exit 1 ;;
+          esac
+          python3 scripts/ci_1767_evidence.py verify "$RUNNER_TEMP/ci-1767-evidence" "$arm" "$GITHUB_SHA" \
+            "$RUNNER_TEMP/ci-1767-summary.json"
+      - name: Upload verified corpus summary
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-1767-summary-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-1767-summary.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Mark canary workflow end
+        if: ${{ !cancelled() }}
+        run: printf 'canary_1767_workflow_end_epoch_ns=%s\n' "$(date +%s%N)"
+
+  component-manifest-provenance:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Exercise generated-release provenance contract
+        run: python -m pytest tests/test_component_manifest_provenance.py -q
+
+  cosign-integration:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    name: cosign (${{ matrix.cosign }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cosign: ["v2.6.5", "v3.1.3"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: ${{ matrix.cosign }}
+      - name: Display cosign version
+        run: cosign version
+      - name: Exercise real cosign bundle verification
+        run: |
+          set +e
+          output=$(python -m pytest tests/test_cosign_attestation.py::test_real_cosign_bundle_verifies_with_git_tree_subject -q --no-header -p no:cacheprovider 2>&1)
+          pytest_exit=$?
+          set -e
+          echo "$output"
+          if [ $pytest_exit -ne 0 ]; then
+            echo "ERROR: real cosign integration test failed"
+            exit 1
+          fi
+          if ! grep -q '1 passed' <<< "$output"; then
+            echo "ERROR: real cosign integration test did not pass"
+            exit 1
+          fi
+
+  content-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # Scans with the guard this repo ships, not a pinned copy of the retired
+      # standalone repo. Brigade has no runtime dependencies, so PYTHONPATH is
+      # enough and no install step is needed. --baseline accepts the findings
+      # recorded in .content-guard-baseline.json (synthetic fixtures, example
+      # hosts) so the gate fails on NEW leakage only.
+      - name: Scan
+        run: |
+          PYTHONPATH=src python -m brigade.guard audit . \
+            --scope tracked \
+            --strict \
+            --baseline .content-guard-baseline.json
+
+  repo-metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      # README.md is documentation, so a README-only diff skips every test
+      # suite. These tests assert the top-level README header and the wordmark
+      # asset, so they run here, where documentation-only diffs still reach
+      # Python. Keep the list limited to README content assertions.
+      - name: README content tests
+        run: |
+          python -m pytest \
+            tests/test_readme_brand_header.py \
+            tests/test_retired_connector_review.py::test_current_setup_references \
+            -q
+      - name: Command Inventory
+        run: |
+          set +e
+          brigade roadmap commands --check
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error file=docs/command-inventory.md::docs/command-inventory.md is stale; regenerate with BRIGADE_EXTRAS=1 brigade roadmap commands --write"
+          fi
+          exit "$status"
+        env:
+          BRIGADE_EXTRAS: "1"
+      - name: Roadmap Version
+        run: |
+          if [ ! -f ROADMAP.md ]; then
+            echo "::error file=ROADMAP.md::ROADMAP.md is missing; this repo must ship a roadmap with a **vX.Y.x on main** headline"
+            exit 1
+          fi
+          set +e
+          brigade roadmap audit --check
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error file=ROADMAP.md::ROADMAP.md version headline is stale or unparseable; update the Where things stand headline to **vX.Y.x on main** matching pyproject.toml major.minor"
+          fi
+          exit "$status"
+        env:
+          BRIGADE_EXTRAS: "1"
+      - name: Template Audit
+        run: brigade security template-audit --target . --json
+      # Ungated, so a documentation-only diff cannot add a retired engine name
+      # that the pytest ratchet would only reject on the next code PR.
+      - name: Retired Engine Names
+        run: python3 scripts/retired_engine_names.py
+
+  changelog-fragments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Runs on docs-only diffs too: a CHANGELOG.md edit alone classifies as
+      # documentation, and it is exactly what the guard below rejects.
+      - name: Validate changelog fragments
+        run: python3 scripts/changelog_fragments.py check
+      - name: Reject CHANGELOG.md edits outside a release commit
+        run: python3 scripts/changelog_fragments.py guard --base "$CANARY_BASE_SHA"
+
+  ledger-recompute:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recompute the outcome ledger from trusted main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The fixed canary parent is the trusted input for both runs.
+          trusted=$(git rev-parse --verify "$CANARY_BASE_SHA^{commit}")
+          if ! git cat-file -e "$trusted:scripts/ledger_recompute.py" 2>/dev/null; then
+            # The bootstrap pass is only for the change that introduces the logic, and that
+            # change carries no ledger. A ledger on trusted main or in the proposal means the
+            # check was removed or the ledger is trying to land unchecked, so this fails.
+            if git cat-file -e "$trusted:outcome-ledger/skills.json" 2>/dev/null; then
+              echo "Trusted main has an outcome ledger but no scripts/ledger_recompute.py. The check was removed, so this fails." >&2
+              exit 1
+            fi
+            if [ -n "$(git ls-tree -r --name-only HEAD -- outcome-ledger/)" ]; then
+              echo "The proposal carries an outcome ledger while trusted main has no scripts/ledger_recompute.py. Nothing can check it, so this fails." >&2
+              exit 1
+            fi
+            echo "Trusted main has no ledger recompute logic yet, so there is nothing to recompute against."
+            exit 0
+          fi
+          tree="$RUNNER_TEMP/ledger-trusted"
+          rm -rf "$tree"
+          mkdir -p "$tree"
+          git archive "$trusted" scripts/ledger_recompute.py src/brigade | tar -x -C "$tree"
+          GITHUB_EVENT_NAME=workflow_dispatch python3 -I -S "$tree/scripts/ledger_recompute.py" \
+            --repo "$GITHUB_WORKSPACE" --main-ref "$trusted" --head-ref HEAD
+
+  install-from-source:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        combo:
+          - name: "repo+claude"
+            flags: "--depth repo --harnesses claude"
+          - name: "repo+codex"
+            flags: "--depth repo --harnesses codex"
+          - name: "workspace+claude+openclaw"
+            flags: "--depth workspace --harnesses claude,openclaw"
+          - name: "workspace+codex+openclaw"
+            flags: "--depth workspace --harnesses codex,openclaw"
+          - name: "workspace+hermes"
+            flags: "--depth workspace --harnesses hermes"
+          - name: "kitchen-sink"
+            flags: "--depth workspace --harnesses claude,codex,openclaw,hermes"
+          - name: "workspace+none"
+            flags: "--depth workspace --harnesses none"
+          - name: "repo+claude+publisher"
+            flags: "--depth repo --harnesses claude --include publisher"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: pipx install
+        run: |
+          python -m pip install --upgrade pip pipx
+          pipx install .
+          brigade --version
+      - name: Init + doctor
+        run: |
+          target="$(mktemp -d)"
+          git init -q -b main "$target"
+          brigade init --target "$target" --no-care ${{ matrix.combo.flags }}
+          brigade doctor --target "$target"
+          case "${{ matrix.combo.flags }}" in
+            *hermes*)
+              test -f "$target/.hermes/memory-handoffs/TEMPLATE.md"
+              test -d "$target/.hermes/memory-handoffs/processed"
+              test -f "$target/.brigade/hermes/workspace.harness.json"
+              test -f "$target/.brigade/hermes/memory-handoff.harness.json"
+              grep -q '"handoff_inbox": ".hermes/memory-handoffs"' "$target/.brigade/hermes/workspace.harness.json"
+              grep -q '"inbox_dir": ".hermes/memory-handoffs"' "$target/.brigade/hermes/memory-handoff.harness.json"
+              ! grep -R '.claude/memory-handoffs' "$target/.brigade/hermes"
+              brigade handoff sources init --target "$target" --force
+              brigade handoff draft --target "$target" --inbox hermes \
+                --title "Hermes CI smoke" \
+                --summary "Hermes can write a local Brigade handoff." \
+                --content "### Hermes CI smoke
+
+          The Hermes inbox follows the shared Brigade handoff contract."
+              brigade operator verify-harness --harness hermes --target "$target"
+              ;;
+          esac
+
+  quickstart-smoke:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    name: quickstart-smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: pipx install
+        run: |
+          python -m pip install --upgrade pip pipx
+          pipx install .
+          brigade --version
+      - name: Quickstart (minimal default, Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          target="$(mktemp -d)"
+          git init -q -b main "$target"
+          brigade operator quickstart --target "$target" --harnesses codex --no-care --json
+          brigade operator doctor --target "$target" --profile local-operator --json
+          test -f "$target/.brigade/config.json"
+          test -d "$target/.codex/memory-handoffs"
+          test -f "$target/.codex/skills/brigade-work/SKILL.md"
+          test -f "$target/AGENTS.md"
+          test ! -e "$target/tools"
+          test ! -e "$target/rules"
+          test ! -e "$target/INSTALL_FOR_AGENTS.md"
+      - name: Quickstart (minimal default, PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP "brigade-quickstart-minimal"
+          git init -q -b main $target
+          brigade operator quickstart --target $target --harnesses codex --no-care --json
+          brigade operator doctor --target $target --profile local-operator --json
+          if (-not (Test-Path (Join-Path $target ".brigade/config.json"))) { throw "missing Brigade config" }
+          if (-not (Test-Path (Join-Path $target ".codex/memory-handoffs"))) { throw "missing Codex handoff inbox" }
+          if (-not (Test-Path (Join-Path $target ".codex/skills/brigade-work/SKILL.md"))) { throw "missing brigade-work skill" }
+          if (-not (Test-Path (Join-Path $target "AGENTS.md"))) { throw "missing AGENTS.md" }
+          if (Test-Path (Join-Path $target "tools")) { throw "minimal install unexpectedly created tools" }
+          if (Test-Path (Join-Path $target "rules")) { throw "minimal install unexpectedly created rules" }
+          if (Test-Path (Join-Path $target "INSTALL_FOR_AGENTS.md")) { throw "minimal install unexpectedly created full-kit guide" }
+      - name: Quickstart (--full, Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          target="$(mktemp -d)"
+          git init -q -b main "$target"
+          brigade operator quickstart --target "$target" --harnesses codex --full --no-care --json
+          brigade operator doctor --target "$target" --profile local-operator --json
+          test -f "$target/.codex/skills/frontend/SKILL.md"
+          test -f "$target/tools/antislop.md"
+          test -f "$target/INSTALL_FOR_AGENTS.md"
+          test -f "$target/rules/issue-tdd-loop.md"
+      - name: Quickstart (--full, PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP "brigade-quickstart-full"
+          git init -q -b main $target
+          brigade operator quickstart --target $target --harnesses codex --full --no-care --json
+          brigade operator doctor --target $target --profile local-operator --json
+          if (-not (Test-Path (Join-Path $target ".codex/skills/frontend/SKILL.md"))) { throw "missing frontend skill" }
+          if (-not (Test-Path (Join-Path $target "tools/antislop.md"))) { throw "missing antislop tool" }
+          if (-not (Test-Path (Join-Path $target "INSTALL_FOR_AGENTS.md"))) { throw "missing full-kit guide" }
+          if (-not (Test-Path (Join-Path $target "rules/issue-tdd-loop.md"))) { throw "missing issue/TDD rule" }
+
+  windows-native-acceptance:
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    name: windows-native-acceptance
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Configure Windows test temp drive
+        shell: pwsh
+        run: python scripts/windows_pytest.py --configure-temp-root
+      - name: Probe SQLite flush latency
+        shell: pwsh
+        timeout-minutes: 5
+        run: python scripts/windows_sqlite_flush_probe.py --samples 20 --output "$env:RUNNER_TEMP/windows-native-sqlite-flush.json"
+      - name: Upload SQLite flush diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-native-sqlite-flush
+          path: ${{ runner.temp }}/windows-native-sqlite-flush.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Install containment test dependencies
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP "containment-venv"
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw "containment venv creation failed" }
+          $python = Join-Path $venv "Scripts/python.exe"
+          & $python -m pip install -e ".[dev]"
+          if ($LASTEXITCODE -ne 0) { throw "containment test install failed" }
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engines/code-graph
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - name: Build same-commit native engines
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path engine-bin | Out-Null
+          Push-Location engines/code-graph
+          $codeGraphBins = @("brigade-code-graph", "brigade-code-graph-mcp")
+          cargo build --release --locked @($codeGraphBins | ForEach-Object { "--bin"; $_ })
+          if ($LASTEXITCODE -ne 0) { throw "code graph build failed" }
+          foreach ($bin in $codeGraphBins) {
+            Copy-Item "target/release/$bin.exe" "$env:GITHUB_WORKSPACE/engine-bin/$bin.exe"
+          }
+          Pop-Location
+          Push-Location engines/evidence-ledger
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -o "$env:GITHUB_WORKSPACE/engine-bin/sessionfind.exe" ./cmd/sessionfind
+          if ($LASTEXITCODE -ne 0) { throw "sessionfind build failed" }
+          go build -trimpath -o "$env:GITHUB_WORKSPACE/engine-bin/brigade-evidence.exe" ./cmd/brigade-evidence
+          if ($LASTEXITCODE -ne 0) { throw "brigade-evidence build failed" }
+          Pop-Location
+      - name: Run native Windows process containment
+        shell: pwsh
+        env:
+          BRIGADE_TEST_WINDOWS_GRAPH_ENGINE: ${{ github.workspace }}/engine-bin/brigade-code-graph.exe
+        run: |
+          $python = Join-Path $env:RUNNER_TEMP "containment-venv/Scripts/python.exe"
+          @'
+          import os
+          import sys
+          import pytest
+          assert os.name == "nt", "native Windows runner required"
+          class NoNativeSkips:
+              skipped = False
+              def pytest_runtest_logreport(self, report):
+                  self.skipped |= report.skipped
+              def pytest_collectreport(self, report):
+                  self.skipped |= report.skipped
+          guard = NoNativeSkips()
+          result = pytest.main(["-q", "-ra", "-o", "addopts=", "tests/test_windows_job.py::TestNativeContainment", "tests/test_proc.py::test_windows_job_reaps_live_descendant_after_leader_exit", "tests/test_skills_state_windows.py", "tests/test_claude_hooks_state_containment.py", "tests/test_dirfd.py::test_fsync_directory_accepts_native_windows_directory_handles", "tests/test_fleet_claim_loss_cancellation.py::test_native_windows_claim_loss_stops_silent_worker", "tests/test_nt_private_storage.py::TestNativePrivateStorage", "tests/test_proc.py::test_windows_verify_reaps_a_managed_graph_writer"], plugins=[guard])
+          sys.exit(1 if guard.skipped else int(result))
+          '@ | & $python -
+          if ($LASTEXITCODE -ne 0) { throw "native containment failed or skipped" }
+      - name: Run Windows native acceptance (source install)
+        shell: powershell
+        run: |
+          & "${{ github.workspace }}\scripts\windows-native-acceptance.ps1" -InstallMode source -RepoRoot "${{ github.workspace }}" -EngineBinDir "${{ github.workspace }}\engine-bin" -ProveCanonicalMcpEncoding
+      - name: Native two-process journal lock regressions
+        shell: pwsh
+        run: |
+          foreach ($key in @("CURSOR_API_KEY", "CURSOR_CLOUD_API_KEY", "BG_AGENT_API_KEY")) {
+            Remove-Item "Env:$key" -ErrorAction SilentlyContinue
+          }
+          $venv = Join-Path $env:RUNNER_TEMP "journal-lock-venv"
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw "journal lock venv creation failed" }
+          $python = Join-Path $venv "Scripts/python.exe"
+          & $python -m pip install -e ".[dev]"
+          if ($LASTEXITCODE -ne 0) { throw "journal lock dev install failed" }
+          & $python -m pytest -q tests/test_run_journal.py::test_windows_journal_lock_excludes_unbound_mutation_during_bound_tail_window
+          if ($LASTEXITCODE -ne 0) { throw "native journal lock regressions failed" }
