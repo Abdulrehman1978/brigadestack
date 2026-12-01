@@ -42,6 +42,52 @@ truncation and prints the cursor. Truncation exits successfully. An invalid
 page response or repeated cursor exits with an error. Each request reads the
 current Hub state, so a multi-page listing does not provide snapshot isolation.
 
+## Local ledger and Hub authority
+
+The repository ledger owns local planning and local task claims. For shared
+campaign work, the Hub owns the current item, dependency graph, ownership
+revision and generation. It evaluates dependencies again when it admits a
+claim. A ready view is a snapshot. Another owner or a dependency change can
+make an item ineligible before the claim arrives.
+
+When the two records disagree, use the Hub's current item and grant for shared
+actions. A local pending task, claim or result carries no shared authority.
+The campaign consumer takes the Hub item first, then creates or reuses the
+local task linked to that work ID. Its local task is execution state for that
+checkout. A peer can list, read and take the Hub item without copying the
+repository ledger.
+
+### Importing local tasks
+
+Run `brigade fleet work sync-brigade --json` with the configured ledger targets.
+It reads each target through `brigade work tasks --all --json` and imports
+bounded observations keyed by repository identity and local task ID. The
+Hub records source state and applies its import policy to eligible updates.
+Source observations do not carry a local claim, a holder capability, or a
+verification grant.
+
+The sync adds `blocks` and `parent-child` edges whose two items resolved to
+eligible Hub records. The edge batch is atomic. Item observations can commit
+in earlier batches, so check the sync result for refused or missing endpoints.
+Removing a local edge does not remove the Hub edge. An operator can remove a
+stale Hub edge with `brigade fleet work edge remove <edge-id>`. This import
+moves observations and edges from the ledger to the Hub. It does not copy
+the Hub's state or ownership events into the local ledger.
+
+### Working during a disconnect
+
+An unavailable Hub prevents a new shared take. A local claim made while
+disconnected remains local. There is no queued shared claim to promote on
+reconnect. A process may continue running after its Hub lease or authority
+ends. Local process and filesystem locks still control physical exclusion.
+
+On reconnect, read the Hub item and ownership again. Use the current revision
+and generation for the next authorized action. The Hub refuses writes under
+an obsolete revision, generation or holder. Treat an exact replay as a
+historical response and read the current grant before acting on it. Revoked
+nodes lose access immediately. A recorded reservation can remain until the
+supported expiry or recovery path applies. See [capacity and recovery](#capacity-and-recovery).
+
 ## Authority and lifecycle
 
 ### Prepared handoff context
