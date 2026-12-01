@@ -327,6 +327,15 @@ digest change and all four controls writing. Each of the seven mutation kinds
   admin-write refusals into successes, `--require-sealed` rejects the
   plaintext sends, and `BRIGADE_WORKLORE_ENABLED=1` makes `/work/items` answer.
   Each one shows up as mismatches that point at the flag.
+- **Enabled Worklore is explicit and disposable.** `--worklore-fixture`
+  launches a separate in-repo Python Hub with a fresh database, isolated home,
+  generated credentials, and `BRIGADE_WORKLORE_ENABLED=1`. It refuses
+  other profiles and custom Hub launch options. The default contract and
+  production read-only profile retain their own behavior. The HTTP-only slice covers `POST /work/items`,
+  item transitions and completions, `POST /work/edges`, and
+  `GET /work/queue/ready`: an open stored prerequisite blocks a take,
+  completion exposes the dependent as ready, and a reverse edge is refused
+  as `dependency-cycle`.
 - **The lifecycle hub is a second hub.** The core cases need real time (a
   one-second lease, long polls), so the stepped clock gets its own hub and
   database. `--hub-url` cannot step a running hub's clock, so it runs the

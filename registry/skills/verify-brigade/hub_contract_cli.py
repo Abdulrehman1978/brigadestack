@@ -18,6 +18,7 @@ from typing import Any, Callable
 import hub_contract as hc
 import hub_contract_golden as golden
 import hub_contract_lifecycle as lifecycle
+import hub_contract_worklore as worklore
 
 SKIP_LIFECYCLE = (
     "the hub under test came from --hub-cmd or --hub-url; pass --clock-hub-cmd with a launch template "
@@ -64,6 +65,11 @@ def add_parser(sub: Any, helper: Any, add_dry_run: Callable[[Any, str], None]) -
         "--write-golden", action="store_true", help="Record this run's refusals and tombstones as the golden."
     )
     p.add_argument("--startup-timeout", type=float, default=30.0, help="Seconds to wait for /health.")
+    p.add_argument(
+        "--worklore-fixture",
+        action="store_true",
+        help="Also drive enabled Worklore on a fresh, locally launched in-repo Python Hub.",
+    )
     add_dry_run(p, "Report the hub commands and covered routes without starting anything.")
     p.set_defaults(func=lambda args: command(args, helper))
     try:  # the read-only production profile (S29) lives in its own sibling module
@@ -153,6 +159,10 @@ def _dry_run(
             "lifecycle": {"would_launch": clock_launch, "skipped": skip},
             "covered_routes": list(hc.COVERED_ROUTES),
             "covered_message_actions": list(hc.COVERED_MESSAGE_ACTIONS),
+            "worklore": {
+                "enabled": bool(args.worklore_fixture),
+                "covered_routes": list(worklore.COVERED_ROUTES) if args.worklore_fixture else [],
+            },
         }
     )
 
@@ -166,11 +176,16 @@ def _fail_cases(cases: list[dict], problems: list[dict]) -> None:
 
 def command(args: Any, helper: Any) -> int:
     """Drive a Fleet Hub over HTTP and compare it to the recorded wire contract and goldens."""
-    if getattr(args, "profile", "contract") == "findings":
+    profile = getattr(args, "profile", "contract")
+    if args.worklore_fixture and (profile != "contract" or args.hub_url or args.hub_cmd or args.clock_hub_cmd):
+        raise helper.HelperError(
+            "--worklore-fixture only launches a disposable in-repo Hub; use the default profile and launch options"
+        )
+    if profile == "findings":
         return helper.load_sibling("hub_findings").command(args, helper)
-    if getattr(args, "profile", "contract") == "prod-readonly":
+    if profile == "prod-readonly":
         return helper.load_sibling("hub_readonly").command(args, helper)
-    if getattr(args, "profile", "contract") == "memory":
+    if profile == "memory":
         return helper.load_sibling("hub_contract_memory").command(args, helper)
     root = helper.state_root(args)
     external, clocked, skip = _plan(args, helper)
@@ -208,11 +223,24 @@ def command(args: Any, helper: Any) -> int:
             if clocked and work is not None
             else None
         )
+        worklore_run = (
+            worklore.run(
+                brigade=brigade,
+                state_dir=work / "worklore",
+                startup_timeout=startup_timeout,
+            )
+            if args.worklore_fixture and work is not None
+            else None
+        )
     except hc.ContractError as exc:
         raise helper.HelperError(str(exc)) from exc
     cases = list(result["cases"])
     mismatches = list(result["mismatches"])
     exchanges = list(result["exchanges"])
+    if worklore_run is not None:
+        cases += worklore_run["result"]["cases"]
+        mismatches += worklore_run["result"]["mismatches"]
+        exchanges += worklore_run["result"]["exchanges"]
     observed = {"core": golden.refusals(result, result.get("tag"))}
     ran = {"core": {case["case"] for case in result["cases"]}}
     tombstones = None
@@ -270,6 +298,13 @@ def command(args: Any, helper: Any) -> int:
                 "state_dir": str(clocked_run.hub.state_dir) if clocked_run else None,
                 "log": str(clocked_run.hub.log) if clocked_run and clocked_run.hub.log else None,
                 "cases_total": len(clocked_run.result["cases"]) if clocked_run else 0,
+            },
+            "worklore": {
+                "enabled": worklore_run is not None,
+                "argv": worklore_run["hub"].argv if worklore_run else None,
+                "state_dir": str(worklore_run["hub"].state_dir) if worklore_run else None,
+                "cases_total": len(worklore_run["result"]["cases"]) if worklore_run else 0,
+                "covered_routes": worklore_run["result"]["covered_routes"] if worklore_run else [],
             },
             "golden": {
                 "path": str(golden_path),
