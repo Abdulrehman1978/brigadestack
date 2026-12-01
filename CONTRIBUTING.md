@@ -234,6 +234,15 @@ on the head SHA. A local receipt is not evidence that the suite passed. Do not
 run `./scripts/verify` as part of normal work, before a PR or merge, inside a
 review lane, or on `main` to compare failures.
 
+On POSIX, run `./scripts/verify-worktree` from the checkout to set up its
+`.venv` as needed and record a fresh Brigade receipt for the current worktree.
+It runs the full selective plan when it names up to 20 test files and leaves
+some tests for CI. When the plan requires CI, it runs one related test file or
+announces a verifier smoke test. You can pass specific pytest file or node
+selectors for that focused check. Required CI supplies full coverage. The
+command reports the receipt path and requires a rerun if the tree or the
+locally resolved planning base changed.
+
 During development and before a PR, use the focused gate through Brigade. It
 runs lint, format, type and snapshot checks plus only the named tests:
 
