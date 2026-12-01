@@ -133,6 +133,29 @@ PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin \
 
 Keep `<BRIGADE_GIT_REF>` identical on the hub and clients while rolling out a Phase 2 build. The service uses `/usr/local/bin/brigade`, the pipx entry point created above.
 
+### Check the SQLite runtime before starting the Hub
+
+The Hub uses SQLite in WAL mode. Use SQLite 3.51.3 or later, an upstream
+backport release (3.50.7 or 3.44.6), or a distribution package whose changelog
+confirms the WAL-reset fix. Check again after changing the interpreter,
+SQLite package, or container image, including on rollback.
+[SQLite WAL-reset guidance](https://sqlite.org/wal.html#the_wal_reset_bug)
+
+Run this with the Python interpreter from the Hub's pipx environment. For a
+different install method, use the interpreter that runs that Hub service.
+
+```bash
+/opt/pipx/venvs/brigadestack/bin/python -c 'import sqlite3; db = sqlite3.connect(":memory:"); print(db.execute("SELECT sqlite_version(), sqlite_source_id()").fetchone())'
+dpkg-query -W libsqlite3-0
+```
+
+The first command reports the SQLite library Python loaded. Use the Debian
+package revision from the second command to check the vendor changelog for a
+backport. The `sqlite3 --version` command reports the library loaded by the
+SQLite shell. The Debian package `3.46.1-7+deb13u2` from the
+[disposable Hub rehearsal](https://github.com/escoffier-labs/brigadestack/issues/1632)
+lacks the fix. Choose a fixed runtime before serving persistent data.
+
 ## 4. Create the hub admin token environment file
 
 The 1Password item is named `brigade-fleet-hub`. The command below expects `op` to be authenticated for the vault containing that item and for the item field to be `password`. Run it in the CT as root, or populate the file through an approved root-only provisioning session.
