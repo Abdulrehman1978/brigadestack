@@ -1602,7 +1602,10 @@ def setup_native_components(
         assets = [entry for entry in plan if entry.action == "verify-cache"]
 
         for entry in assets:
-            asset = component_manifest.resolve_asset(manifest, entry.component_id, platform)
+            # The plan uses canonical install IDs even for an older manifest.
+            wire_id = component_manifest.wire_id(manifest.components, entry.component_id)
+            assert wire_id is not None
+            asset = component_manifest.resolve_asset(manifest, wire_id, platform)
             fetch_asset_to_cache(
                 asset,
                 cache_path=Path(entry.cache_path),

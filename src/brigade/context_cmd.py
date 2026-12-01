@@ -180,8 +180,7 @@ def _freshness_snapshot(
 
 
 def _graphtrail_bin() -> str | None:
-    """Resolve the graphtrail binary: $GRAPHTRAIL_BIN, then the managed install
-    from ``brigade setup``, then PATH, then the legacy ~/.cargo/bin location."""
+    """Resolve the Code Graph binary via override, managed install, or PATH."""
     return component_bins.resolve("brigade-code-graph")
 
 

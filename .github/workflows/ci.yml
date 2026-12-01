@@ -260,6 +260,7 @@ jobs:
               - 'engines/code-graph/**'
               - 'src/brigade/templates/components/manifest-v1.json'
               - '.github/workflows/ci.yml'
+              - '.github/workflows/publish.yml'
             evidence_ledger:
               - 'engines/evidence-ledger/**'
               - 'src/brigade/templates/components/manifest-v1.json'
@@ -321,11 +322,11 @@ jobs:
       - name: Format
         run: cargo fmt --check
       - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Test
-        run: cargo test --all-features
+        run: cargo test --locked --all-features
       - name: Build (default, no-network)
-        run: cargo build --release
+        run: cargo build --release --locked
 
   code-graph-feature-configurations:
     name: Feature configuration (${{ matrix.name }})
@@ -344,8 +345,6 @@ jobs:
             cargo_args: --no-default-features --features watch
           - name: codesearch-only
             cargo_args: --no-default-features --features codesearch
-          - name: miseledger-only
-            cargo_args: --no-default-features --features miseledger
           - name: all-features
             cargo_args: --all-features
     defaults:
@@ -1007,6 +1006,10 @@ jobs:
       - cosign-integration
       - fleet-hub-container
       - hub-rust
+      - code-graph-msrv
+      - code-graph-build-and-test
+      - code-graph-feature-configurations
+      - code-graph-windows
       - component-manifest-provenance
       - engine-rename-installer
       - content-guard
@@ -1029,7 +1032,11 @@ jobs:
 
           # Full CI retains the existing exact native exceptions. Confirmed
           # documentation-only runs may skip only the enumerated runtime jobs.
-          mandatory = {
+          code_graph_jobs = {
+              "code-graph-msrv", "code-graph-build-and-test",
+              "code-graph-feature-configurations", "code-graph-windows",
+          }
+          mandatory = code_graph_jobs | {
               "changes", "lint", "test", "test-shards", "coverage",
               "cosign-integration", "fleet-hub-container", "hub-rust", "component-manifest-provenance", "engine-rename-installer",
               "content-guard", "repo-metadata", "changelog-fragments", "ledger-recompute", "install-from-source",
@@ -1047,7 +1054,7 @@ jobs:
           if docs_flag not in {"true", "false"}:
               errors.append("changes: required success, got missing/invalid docs classification")
           docs_only = changes.get("result") == "success" and docs_flag == "true"
-          docs_skips = {
+          docs_skips = code_graph_jobs | {
               "lint", "test", "test-shards", "coverage", "cosign-integration",
               "fleet-hub-container", "hub-rust", "component-manifest-provenance", "engine-rename-installer", "install-from-source",
               "quickstart-smoke", "windows-native-acceptance",
@@ -1064,6 +1071,13 @@ jobs:
               changes.get("result") == "success"
               and changes.get("outputs", {}).get("hub") == "false"
           )
+          # Only PRs and pushes run the Code Graph path filter. The existing
+          # docs-only exception applies separately to confirmed docs changes.
+          code_graph_skip_allowed = (
+              changes.get("result") == "success"
+              and changes.get("outputs", {}).get("code_graph") == "false"
+              and os.environ["EVENT_NAME"] in {"pull_request", "push"}
+          )
           for name in sorted(mandatory):
               result = needs.get(name, {}).get("result")
               if docs_only and name in docs_skips and result == "skipped":
@@ -1071,6 +1085,8 @@ jobs:
               if name == "fleet-hub-container" and result == "skipped" and container_skip_allowed:
                   continue
               if name == "hub-rust" and result == "skipped" and hub_skip_allowed:
+                  continue
+              if name in code_graph_jobs and result == "skipped" and code_graph_skip_allowed:
                   continue
               if result != "success":
                   errors.append(f"{name}: required success, got {result!r}")

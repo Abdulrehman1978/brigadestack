@@ -291,7 +291,7 @@ sys.exit({exit_code})
 def test_verify_run_capture_auto_indexes_miseledger_receipts(tmp_path, monkeypatch, capsys):
     _init_git_repo(tmp_path)
     marker = tmp_path / "imported.jsonl"
-    _write_fake_miseledger_for_verify(tmp_path / "bin" / "miseledger", marker)
+    _write_fake_miseledger_for_verify(tmp_path / "bin" / "brigade-evidence", marker)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
 
     rc = work_cmd.verify_run(
@@ -312,7 +312,7 @@ def test_verify_run_capture_auto_indexes_miseledger_receipts(tmp_path, monkeypat
 def test_verify_run_capture_json_includes_miseledger_indexing_status(tmp_path, monkeypatch, capsys):
     _init_git_repo(tmp_path)
     marker = tmp_path / "imported.jsonl"
-    _write_fake_miseledger_for_verify(tmp_path / "bin" / "miseledger", marker)
+    _write_fake_miseledger_for_verify(tmp_path / "bin" / "brigade-evidence", marker)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
 
     rc = work_cmd.verify_run(
