@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import component_manifest, mcp_native_auth
-from .component_bins import canonical_command, resolve as resolve_component
+from .component_bins import _is_executable, canonical_command, resolve as resolve_component
 from .mcp_adapters import ADAPTERS, CanonicalServer
 
 
@@ -59,12 +59,18 @@ def projection_command(
         and record is not None
         and mcp_native_auth.entry_fingerprint(harness, live) == record.get("projected_fingerprint")
     ):
-        # Earlier versions could resolve the legacy catalog command to a canonical
-        # binary without updating the catalog. Keep that pristine projection.
+        # Earlier versions could project an absolute override without updating
+        # the catalog. Keep the exact owned executable if it still works.
         previous, _ = ADAPTERS[harness].from_provider(server.name, live)
         command = previous.command
-        if command and (Path(command).name.removesuffix(".exe") == migrated or command == resolve_component(migrated)):
-            return command
+        if command:
+            path = Path(command)
+            if (
+                path.name.removesuffix(".exe") == migrated
+                or (path.is_absolute() and _is_executable(path))
+                or command == resolve_component(migrated)
+            ):
+                return command
     return canonical_command(server.command)
 
 

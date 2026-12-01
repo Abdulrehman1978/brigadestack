@@ -368,15 +368,13 @@ def test_mcp_sync_rename_flag_moves_catalog_key_and_owned_projection(tmp_path, c
     assert live[LEGACY_EVIDENCE] == {"command": "user-authored"}
 
 
-@pytest.mark.parametrize("projected_canonical", [False, True])
-def test_mcp_sync_migrates_a_retired_command_under_an_already_renamed_key(
-    tmp_path, monkeypatch, capsys, projected_canonical
-):
+@pytest.mark.parametrize("projection", ["legacy", "canonical", "versioned"])
+def test_mcp_sync_migrates_a_retired_command_under_an_already_renamed_key(tmp_path, monkeypatch, capsys, projection):
     key = "brigade-code-graph"
     command = "brigade-code-graph-mcp"
     legacy_command = f"{LEGACY_GRAPH}-mcp"
-    executable = tmp_path / command
-    if projected_canonical:
+    executable = tmp_path / (f"{command}-0.34" if projection == "versioned" else command)
+    if projection != "legacy":
         executable.touch()
         executable.chmod(0o755)
         monkeypatch.setenv("BRIGADE_CODE_GRAPH_MCP_BIN", str(executable))
@@ -385,12 +383,14 @@ def test_mcp_sync_migrates_a_retired_command_under_an_already_renamed_key(
         mcp_cmd.add(
             target=tmp_path,
             name=key,
-            command=command if projected_canonical else legacy_command,
+            command=legacy_command if projection == "legacy" else command,
             json_output=True,
         )
         == 0
     )
     assert mcp_cmd.sync(target=tmp_path, harness="claude", write=True, json_output=True) == 0
+    if projection == "versioned":
+        monkeypatch.delenv("BRIGADE_CODE_GRAPH_MCP_BIN")
     catalog = tmp_path / mcp_cmd.CANONICAL_REL
     doc = json.loads(catalog.read_text())
     doc["servers"][key]["command"] = legacy_command
@@ -415,7 +415,7 @@ def test_mcp_sync_migrates_a_retired_command_under_an_already_renamed_key(
     )
     assert mcp_cmd.load_canonical(tmp_path)[0][key].command == command
     assert json.loads(native.read_text())["mcpServers"][key]["command"] == (
-        str(executable) if projected_canonical else command
+        str(executable) if projection == "canonical" else command
     )
 
 
