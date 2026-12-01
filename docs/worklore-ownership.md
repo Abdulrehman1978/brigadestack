@@ -90,6 +90,54 @@ supported expiry or recovery path applies. See [capacity and recovery](#capacity
 
 ## Authority and lifecycle
 
+### Required-check observations
+
+`GET /work/items/<id>/required-checks` returns `state`, `waiting_reason`,
+the current `subject` and `checks` when available, and a `binding` for the
+next observation. It uses the existing Worklore read authority. The observer
+uses one canonical GitHub PR link and an active ownership generation. The
+subject records the PR's repository, number, target branch, full head and tree
+SHAs, and predecessor merge SHAs. Direct and inherited blockers each need a
+linked, merged PR in the same repository and target branch. The observer
+checks that each merge SHA is an ancestor of the candidate head.
+
+Use the existing trusted operator node to collect an observation through a
+repository-bound `GitHubReader` with the shared read budget. Supply the
+required contexts and expected GitHub Actions app ID, workflow ID, path and
+workflow blob SHA from trusted repository policy. The observer reads the
+target branch rules, the candidate commit and its checks, and corroborates each
+successful check with the corresponding Actions run, current attempt and job.
+It checks the workflow blob at the observed head and base. Unavailable reads,
+unknown rules, missing predecessors, incomplete listings and ambiguous check
+sources yield `waiting`. This slice supports GitHub Actions PR runs with a
+complete PR association and a nonempty set of required status checks.
+
+An operator integration can use the existing Worklore Python client.
+
+```python
+from brigade.worklore_client import get_required_checks, record_required_checks
+from brigade.worklore_check_observer import observe
+
+binding = get_required_checks(work_id)["binding"]
+observation = observe(reader, binding, expected_checks)
+view = record_required_checks(work_id, observation, idempotency_key=delivery_id)
+```
+
+`record_required_checks` posts the collector payload with `Idempotency-Key`.
+The Hub accepts this assertion from a configured Worklore operator or Hub
+admin. It checks the item version, ownership revision and generation, PR
+link, predecessor bindings, and latest observation in one write transaction.
+If the binding changed, read again and collect a new observation. Reuse the
+key and payload together on transport retry. A replay returns current
+readiness without extending freshness or appending an event.
+
+The collector allows up to 64 GETs, 12 required checks, 12 predecessors and
+one page per listing. The Hub exposes matching evidence for up to five
+minutes from collection start and keeps up to 200 observation events per
+item. Collect again before relying on evidence for a new candidate or
+integration revision. `green` describes only the recorded subject and
+required PR checks. Existing holder evidence stays reported and unverified.
+
 ### Prepared handoff context
 
 `brigade fleet work handoff show <work-id> [--json]` makes one authenticated
