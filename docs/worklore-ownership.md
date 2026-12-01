@@ -108,20 +108,34 @@ gate. The checkpoint conveys neither readiness nor any claim about who
 holds a slot.
 
 A newer, freshly executed gate with exit 0 can restore the unconditional
-`verify` action. Failures and reused successes keep their local receipts and
-exit status and leave the checkpoint untouched. The checkout must still match
-the candidate. The command keeps one ordering reference per candidate and
-gate, even when a newer observation finds no wait. It orders by holder
-generation, then by command completion time recorded on the holder's clock.
-Equal or older observations have no effect. The Hub retains earlier references
-in checkpoint history.
+`verify` action. A passing owned verification returns exit 0 only after the
+Hub confirms the exact receipt on the current checkpoint. If publication
+cannot be confirmed, the command keeps the local receipt, writes a diagnostic
+to stderr, and returns exit 2. Gate failures and slot contention retain their
+local exit codes.
+
+Retry the same command from the original checkout. Before submitting a
+passing receipt, the command saves a publication intent next to it in the
+local verification run directory. The retry validates the receipt and its
+binding to the work item, holder generation, checkpoint revision, repository,
+HEAD, and path scope. It submits the original receipt if it is still pending,
+or confirms it without another write if the Hub already committed it. Either
+path reuses the original run ID and skips the gate. Keep the receipt and
+intent in the local run directory until the Hub confirms publication. A
+cached result without a matching intent can still be reused locally but
+returns exit 2 for the ownership command.
+
+The command keeps one ordering reference per candidate and gate. It orders
+observations by holder generation, then by command completion time recorded on
+the holder's clock. A retry keeps the original completion time. An equal or
+older observation leaves the checkpoint unchanged. The Hub retains earlier
+references in checkpoint history.
 
 Scope, stored repository spelling, and unrelated evidence carry forward.
 After a revision conflict, the command retries within a fixed bound when the
 current revision proves an uninterrupted chain of automatic observations for
-the same checkpoint subject. A manual change breaks that chain even if it
-restores the old values. An unconfirmed publication is reported on stderr
-alongside the ordinary local verification result.
+the same checkpoint subject. Manual checkpoint writes start a new chain,
+including when they restore the old field values.
 
 ### Existing ownership reads and writes
 
