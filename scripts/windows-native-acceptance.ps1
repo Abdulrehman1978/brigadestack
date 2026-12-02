@@ -1571,6 +1571,93 @@ function Remove-HubQualificationTask {
     }
 }
 
+function Write-HubRestartTimeoutDiagnostics {
+    param([string]$TaskName, [string]$LogPath, [datetime]$StartTime, [datetime]$EndTime)
+
+    $WarningPreference = 'SilentlyContinue'
+    $VerbosePreference = 'SilentlyContinue'
+    $DebugPreference = 'SilentlyContinue'
+    $ProgressPreference = 'SilentlyContinue'
+
+    try {
+        $stream = [IO.File]::Open($LogPath, 'Open', 'Read', 'ReadWrite')
+        try {
+            $reader = [IO.BinaryReader]::new($stream)
+            $length = $stream.Length
+            $sample = [Text.Encoding]::UTF8.GetString($reader.ReadBytes(32768)).TrimStart([char]0xFEFF)
+            $tailOffset = [Math]::Max([long]32768, $length - 32768)
+            if ($length -gt 32768) {
+                # Keep the head and tail, discarding partial lines at the sample boundaries.
+                $stream.Position = $tailOffset
+                $tail = [Text.Encoding]::UTF8.GetString($reader.ReadBytes(32768))
+                if ($tailOffset -eq 32768) {
+                    $sample += $tail
+                } else {
+                    $sample = $sample.Substring(0, $sample.LastIndexOf("`n") + 1)
+                    $firstNewline = $tail.IndexOf("`n")
+                    if ($firstNewline -ge 0) { $sample += $tail.Substring($firstNewline + 1) }
+                }
+            }
+        } finally { $stream.Dispose() }
+        $markers = 0
+        $sample = $sample.Substring(0, $sample.LastIndexOf("`n") + 1)
+        foreach ($line in ($sample -split '\n')) {
+            if ($line -cmatch '\AQualification start wrapper_pid=([0-9]{1,10}) session=([0-9]{1,10})\r?\z') {
+                Write-Host "Qualification start wrapper_pid=$($Matches[1]) session=$($Matches[2])"
+            } elseif ($line -cmatch '\AQualification exit code=(-?[0-9]{1,10})\r?\z') {
+                Write-Host "Qualification exit code=$($Matches[1])"
+            } else { continue }
+            if (++$markers -ge 12) { break }
+        }
+        if ($markers -eq 0) { Write-Host 'Hub restart wrapper markers: empty' }
+    } catch { Write-Host 'Hub restart wrapper markers: unavailable' }
+
+    try {
+        $state = [string](Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction Stop).State
+        if ($state -notin @('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')) { $state = 'unavailable' }
+        Write-Host "Hub restart task state=$state"
+    } catch { Write-Host 'Hub restart task state=unavailable' }
+    try {
+        $result = [string](Get-ScheduledTaskInfo -TaskName $TaskName -TaskPath '\' -ErrorAction Stop).LastTaskResult
+        if ($result -notmatch '\A-?[0-9]{1,10}\z') { $result = 'unavailable' }
+        Write-Host "Hub restart task LastTaskResult=$result"
+    } catch { Write-Host 'Hub restart task LastTaskResult=unavailable' }
+
+    $logName = 'Microsoft-Windows-TaskScheduler/Operational'
+    $eventIds = @(100, 101, 102, 103, 111, 129, 200, 201, 202, 203, 322)
+    try {
+        $channel = Get-WinEvent -ListLog $logName -ErrorAction Stop
+        if ($null -eq $channel) { Write-Host 'Hub restart scheduler events: unavailable'; return }
+        if (-not $channel.IsEnabled) { Write-Host 'Hub restart scheduler events: disabled'; return }
+
+        $filter = @{ LogName = $logName; Id = $eventIds; StartTime = $StartTime; EndTime = $EndTime }
+        $events = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 128 -ErrorAction Stop)
+        $shown = 0
+        foreach ($event in $events) {
+            if ($event.Id -notin $eventIds -or $event.TimeCreated -lt $StartTime -or $event.TimeCreated -gt $EndTime) { continue }
+            $data = ([xml]($event.ToXml())).Event.EventData.Data
+            $taskField = @($data | Where-Object { $_.GetAttribute('Name') -ceq 'TaskName' })
+            if ($taskField.Count -ne 1 -or $taskField[0].InnerText -cne "\$TaskName") { continue }
+
+            $fields = foreach ($name in @('ResultCode', 'ErrorCode', 'ErrorValue', 'ReturnCode')) {
+                $field = @($data | Where-Object { $_.GetAttribute('Name') -ceq $name })
+                if ($field.Count -eq 1 -and $field[0].InnerText -match '\A(?:-?[0-9]{1,10}|0x[0-9a-f]{1,8})\z') {
+                    "$name=$($field[0].InnerText)"
+                }
+            }
+            $time = $event.TimeCreated.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+            Write-Host (@("Hub restart scheduler event id=$($event.Id) time=$time") + $fields -join ' ')
+            if (++$shown -ge 12) { break }
+        }
+        if ($shown -eq 0) { Write-Host 'Hub restart scheduler events: empty' }
+        if ($events.Count -eq 128 -or $shown -eq 12) { Write-Host 'Hub restart scheduler events: sample limit reached' }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') {
+            Write-Host 'Hub restart scheduler events: empty'
+        } else { Write-Host 'Hub restart scheduler events: unavailable' }
+    }
+}
+
 function New-HubQualificationPort {
     $socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $socket.Start()
@@ -1803,13 +1890,21 @@ $pending = Join-Path $PWD.Path 'ACL Result\result.tmp'
 
         # Stop only the validated Hub child. Scheduler sees the launcher's nonzero exit and retries.
         if ((Get-HubQualificationListener $port) -ne $firstPid) { throw 'Hub process changed before the crash test' }
+        $restartStarted = Get-Date
         Stop-Process -Id $firstPid -Force
         $null = Wait-HubQualification 'original Hub process to exit' 15 {
             -not (Get-Process -Id $firstPid -ErrorAction SilentlyContinue)
         }
-        $secondPid = Wait-HubQualification 'automatic Task Scheduler restart after process failure' 125 {
-            $candidate = Get-HubQualificationListener $port
-            if ($candidate -and $candidate -ne $firstPid) { $candidate }
+        try {
+            $secondPid = Wait-HubQualification 'automatic Task Scheduler restart after process failure' 125 {
+                $candidate = Get-HubQualificationListener $port
+                if ($candidate -and $candidate -ne $firstPid) { $candidate }
+            }
+        } catch {
+            if ($_.Exception.Message -ceq 'Timed out waiting for automatic Task Scheduler restart after process failure') {
+                try { Write-HubRestartTimeoutDiagnostics $hubTask $liveLog $restartStarted (Get-Date) } catch { }
+            }
+            throw
         }
         $trace = Get-Content -LiteralPath $liveLog
         if (@($trace -match '^Qualification start wrapper_pid=').Count -ne 2 -or
