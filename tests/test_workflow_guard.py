@@ -710,6 +710,12 @@ def test_workflow_job_contract(guard_workflow):
     assert guard["steps"][-1]["if"] == "github.event_name == 'merge_group'"
 
 
+def test_required_workflow_guard_runs_independently_for_overlapping_events(guard_workflow):
+    # Workflow-level and job-level groups can both evict pending checks.
+    assert "concurrency" not in guard_workflow
+    assert "concurrency" not in guard_workflow["jobs"]["workflow-guard"]
+
+
 def test_write_jobs_only_run_the_expected_scripts(guard_workflow):
     jobs = guard_workflow["jobs"]
     assert {name for name, job in jobs.items() if "write" in job.get("permissions", {}).values()} == {
