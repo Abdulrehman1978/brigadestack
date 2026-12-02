@@ -389,6 +389,43 @@ Each match's `score` is a non-negative float rounded to 4 decimals. Higher ranks
 
 In `brigade memory search --json`, each local match includes `card_id`, `path`, `title`, `summary`, `tags`, `score`, and `card_aliases`. With hub memory enabled, readable local matches also include `publication_id`, the id used for hub publication and search fusion. It can equal the local `card_id` or differ when publication derives an id from the relative path. A fused scoped match uses the remote `card_id` while retaining the local name in `card_aliases`.
 
+### Pinned source citations
+
+Use `brigade memory search TERMS --target REPO --repair-citations MANIFEST --json`
+to attach Python declaration locations to local search results. Give the command
+a JSON file you prepared and reviewed. Relative manifest filenames resolve from
+the current directory. Source paths are exact paths relative to the Git root
+passed as `--target`.
+
+```json
+{
+  "revision": "0123456789abcdef0123456789abcdef01234567",
+  "paths": ["src/tiles.py"],
+  "hints": [
+    {"card_id": "tile-cache", "path": "src/tiles.py", "symbol": "Tiles.evict"}
+  ]
+}
+```
+
+Use a full lowercase commit object ID already present locally and the exact
+`card_id` returned by search. A symbol names a top-level Python declaration or
+a class-qualified declaration such as `Tiles.evict`. The path must also appear
+in `paths`. Card text and aliases confer no source access. The command accepts
+up to 32 hints and 32 paths in a 32 KiB manifest. Source paths use ASCII letters,
+digits, underscores, periods, hyphens and slash separators, and end in `.py`.
+Each Git blob is capped at 256 KiB and Git commands share a three-second budget.
+
+A resolved result has a `citation` object with `revision`, `path`, `symbol` and
+one-based declaration `line`. Human-readable output shows the citation under
+its result. Unavailable or ambiguous citations leave the result intact. Search
+ranks and scores stay fixed. Git reads the specified commit even if the live
+files have moved, and the resolver uses no model or remote fetch. An AST match
+locates a declaration. Verifying the card's claim requires separate evidence.
+
+The flag defaults off. When search takes the configured Hub route, it prints a
+local-only notice and proceeds with its normal Hub search. A search already
+using the local route through `--include-archived` can use the flag.
+
 ## Search recall signal
 
 `brigade memory search` appends a local-only event to `.brigade/memory/search-log.jsonl` on each real query (timestamp, normalized query, top-K card ids, no card body). The log is capped and drops oldest entries. `memory care status` prints search counts and the follow-up rate. `memory care status --json` surfaces a rolling `search_recall` object: `searches`, `followup_rate`, plus the window and K constants. It also reports `compared_pairs`, `repeat_queries`, `repeat_results`, and `repeat_query_results` over adjacent valid log events within the same window. Repeated queries ignore case and whitespace. Repeated results require equal nonempty card-id sets, regardless of order. The combined count requires both. Empty results, malformed events, backwards timestamps, and pairs outside the window do not count as repeated results. Card aliases are not resolved for these equality counts. Status reads the existing log without running searches or adding events. A follow-up within the window whose top-K ids share nothing with the prior search counts as a miss. Overlap or no follow-up counts as satisfied. Prompt-driven recall (see below) adds events to the same log without the query text: it records `query_hmac`, an HMAC-SHA256 of the normalized query keyed by a per-host secret in `.brigade/memory/search-log-key` (created on first use, mode 0600, never synced), plus `query_source` and the returned card ids. A plain hash of a short prompt could be reversed by guessing, so the key matters. Only explicit `memory search` calls log raw query text. This is second-class evidence (like `brief_hit_rate`): it informs whether the ranker is good enough and feeds failed queries into the offline retrieval eval harness, but it never flips doctor/`valid`. The dashboard list-all query (`:`) is not logged.
