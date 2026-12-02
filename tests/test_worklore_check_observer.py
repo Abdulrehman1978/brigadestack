@@ -2,7 +2,7 @@
 
 import json
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -11,6 +11,7 @@ from brigade import fleet_hub, worklore_edges, worklore_store as store
 from brigade.github_read_ledger import BudgetLedger
 from brigade.github_reader import CommandResult, GitHubReader
 from brigade.worklore_check_observer import ExpectedCheck, current_comparison, observe
+from brigade.worklore_merge_observer import observe as observe_merge
 from tests.test_fleet_cloud import ADMIN_TOKEN, _hub, _request
 
 REPO = "example/widget"
@@ -23,35 +24,36 @@ WORKFLOW = ".github/workflows/ci.yml"
 POLICY = {"ci-gate": ExpectedCheck(app_id=100, workflow_id=12, path=WORKFLOW, blob=BLOB)}
 
 
-def pull(number, *, head=HEAD, merged=False):
+def pull(number, *, head=HEAD, base=BASE, merged=False):
     return {
         "html_url": f"https://github.com/{REPO}/pull/{number}",
         "number": number,
         "state": "closed" if merged else "open",
         "merged": merged,
+        "merged_at": "2026-01-01T00:00:00Z" if merged else None,
         "merge_commit_sha": INTEGRATION if merged else None,
-        "head": {"sha": head},
-        "base": {"ref": "main", "sha": BASE, "repo": {"full_name": REPO}},
+        "head": {"sha": head, "ref": f"candidate-{number}", "repo": {"full_name": REPO}},
+        "base": {"ref": "main", "sha": base, "repo": {"full_name": REPO}},
     }
 
 
-def fixture_responses():
+def fixture_responses(number, head, tree, base):
     return {
-        "/pulls/10": pull(10),
-        f"/git/commits/{HEAD}": {"sha": HEAD, "tree": {"sha": TREE}},
+        f"/pulls/{number}": pull(number, head=head, base=base),
+        f"/git/commits/{head}": {"sha": head, "tree": {"sha": tree}},
         "/branches/main": {"name": "main", "protected": True},
         "/rules/branches/main": [],
         "/branches/main/protection/required_status_checks": {
             "checks": [{"context": "ci-gate", "app_id": 100}],
             "contexts": ["ci-gate"],
         },
-        f"/commits/{HEAD}/check-runs": {
+        f"/commits/{head}/check-runs": {
             "total_count": 1,
             "check_runs": [
                 {
                     "id": 15,
                     "name": "ci-gate",
-                    "head_sha": HEAD,
+                    "head_sha": head,
                     "status": "completed",
                     "conclusion": "success",
                     "app": {"id": 100, "slug": "github-actions"},
@@ -60,18 +62,18 @@ def fixture_responses():
                 }
             ],
         },
-        f"/commits/{HEAD}/statuses": [],
+        f"/commits/{head}/statuses": [],
         "/actions/runs/13": {
             "id": 13,
             "run_attempt": 2,
             "workflow_id": 12,
             "check_suite_id": 16,
             "path": WORKFLOW,
-            "head_sha": HEAD,
+            "head_sha": head,
             "repository": {"full_name": REPO},
             "event": "pull_request",
             "status": "completed",
-            "pull_requests": [{"number": 10, "head": {"sha": HEAD}, "base": {"ref": "main", "sha": BASE}}],
+            "pull_requests": [{"number": number, "head": {"sha": head}, "base": {"ref": "main", "sha": base}}],
         },
         "/actions/runs/13/attempts/2/jobs": {
             "total_count": 1,
@@ -79,7 +81,7 @@ def fixture_responses():
                 {
                     "id": 14,
                     "run_id": 13,
-                    "head_sha": HEAD,
+                    "head_sha": head,
                     "status": "completed",
                     "conclusion": "success",
                     "name": "ci-gate",
@@ -89,7 +91,7 @@ def fixture_responses():
         },
         f"/contents/{WORKFLOW}": {"type": "file", "sha": BLOB},
         "/pulls/9": pull(9, merged=True),
-        f"/compare/{INTEGRATION}...{HEAD}": {
+        f"/compare/{INTEGRATION}...{head}": {
             "status": "ahead",
             "merge_base_commit": {"sha": INTEGRATION},
         },
@@ -97,8 +99,8 @@ def fixture_responses():
 
 
 class SimulatedGitHub:
-    def __init__(self, path):
-        self.responses = fixture_responses()
+    def __init__(self, path, *, number=10, head=HEAD, tree=TREE, base=BASE):
+        self.responses = fixture_responses(number, head, tree, base)
         self.calls = []
         self.reader = GitHubReader(REPO, visibility="unknown", runner=self, ledger=BudgetLedger(path))
 
@@ -140,38 +142,43 @@ def setup(tmp_path, monkeypatch):
             monkeypatch.setenv("BRIGADE_WORKLORE_OPERATOR_NODES", operator["node_id"])
             item = store.create_item(conn, {"title": "Candidate", "kind": "repo"}, actor_id="admin")
             add_pr(conn, item, 10)
-        path = f"/work/items/{item['work_id']}"
-        holder = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-        offer = {
-            "action": "offer",
-            "target_node": node["node_id"],
-            "authorization_ref": "test-authority",
-            "exclusions": [],
-            "attempt_budget": {"cap": 3, "source_ref": "test-budget"},
-        }
-        assert (
-            _request(
-                hub,
-                "POST",
-                path + "/ownership",
-                token=ADMIN_TOKEN,
-                body=offer,
-                extra_headers={"If-Match": "0", "Idempotency-Key": "offer"},
-            )[0]
-            == 200
-        )
-        assert (
-            _request(
-                hub,
-                "POST",
-                path + "/ownership",
-                token=token,
-                body={"action": "accept", "generation": 0},
-                extra_headers={"If-Match": "1", "Idempotency-Key": "accept", "X-Worklore-Holder": holder},
-            )[0]
-            == 200
-        )
+        path, holder = own(hub, item, node["node_id"], token)
         yield hub, path + "/required-checks", SimulatedGitHub(tmp_path / "budget.db"), token, operator_token, holder
+
+
+def own(hub, item, node_id, token):
+    path = f"/work/items/{item['work_id']}"
+    holder = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    offer = {
+        "action": "offer",
+        "target_node": node_id,
+        "authorization_ref": "test-authority",
+        "exclusions": [],
+        "attempt_budget": {"cap": 3, "source_ref": "test-budget"},
+    }
+    assert (
+        _request(
+            hub,
+            "POST",
+            path + "/ownership",
+            token=ADMIN_TOKEN,
+            body=offer,
+            extra_headers={"If-Match": "0", "Idempotency-Key": "offer"},
+        )[0]
+        == 200
+    )
+    assert (
+        _request(
+            hub,
+            "POST",
+            path + "/ownership",
+            token=token,
+            body={"action": "accept", "generation": 0},
+            extra_headers={"If-Match": "1", "Idempotency-Key": "accept", "X-Worklore-Holder": holder},
+        )[0]
+        == 200
+    )
+    return path, holder
 
 
 def read(hub, path, token=ADMIN_TOKEN):
@@ -245,6 +252,154 @@ def test_pr_head_tree_is_distinct_from_trustworthy_actions_merge_tree(setup):
     assert recorded["checks"][0]["actions_commit_sha"] == merge_sha
     assert recorded["checks"][0]["actions_tree_sha"] == merge_tree
     assert compare_now(hub, path, github)["state"] == "green"
+
+
+def land(github, number=10, *, merge_sha=INTEGRATION, tree=TREE, head=HEAD, base=BASE, two_parents=False):
+    github.responses[f"/pulls/{number}"] = {
+        **pull(number, merged=True, head=head, base=base),
+        "merge_commit_sha": merge_sha,
+    }
+    github.responses[f"/git/commits/{merge_sha}"] = {
+        "sha": merge_sha,
+        "tree": {"sha": tree},
+        "parents": [{"sha": sha} for sha in ([base, head] if two_parents else [base])],
+    }
+    github.responses[f"/compare/{base}...{head}"] = {
+        "status": "ahead",
+        "merge_base_commit": {"sha": base},
+    }
+    github.responses["/git/ref/heads/main"] = {"ref": "refs/heads/main", "object": {"sha": merge_sha, "type": "commit"}}
+
+
+def add_acceptance(hub, item_path):
+    current = read(hub, item_path)["item"]
+    assert (
+        _request(
+            hub,
+            "PATCH",
+            item_path,
+            token=ADMIN_TOKEN,
+            body={"acceptance": ["merged through the bound pull request"]},
+            extra_headers={"If-Match": str(current["version"])},
+        )[0]
+        == 200
+    )
+
+
+def assert_one_completion(hub, item_path):
+    events = read(hub, item_path + "/events")["events"]
+    assert sum(event["event_type"] == "completion-recorded" for event in events) == 1
+    assert sum(event["event_type"] == "github-merge-observed" for event in events) == 1
+
+
+def test_actual_merge_completion_is_atomic_and_idempotent(setup):
+    hub, checks_path, github, _, operator_token, _ = setup
+    item_path = checks_path.removesuffix("/required-checks")
+    add_acceptance(hub, item_path)
+    assert submit(hub, checks_path, collect(hub, checks_path, github), token=operator_token)[0] == 200
+    land(github, two_parents=True)
+    merge_path = item_path + "/merge-completion"
+    payload = observe_merge(github.reader, read(hub, merge_path)["binding"])
+
+    status, completed = submit(hub, merge_path, payload, token=operator_token, key="merged-delivery")
+    assert status == 200, completed
+    assert completed["item"]["status"] == "completed"
+    assert submit(hub, merge_path, payload, token=operator_token, key="merged-delivery") == (status, completed)
+    assert_one_completion(hub, item_path)
+
+
+@pytest.mark.parametrize("expired", ["required checks", "merge observation"])
+def test_evidence_expires_between_collection_and_transaction(setup, monkeypatch, expired):
+    hub, checks_path, github, _, operator_token, _ = setup
+    item_path = checks_path.removesuffix("/required-checks")
+    add_acceptance(hub, item_path)
+    check = collect(hub, checks_path, github)
+    now = datetime.fromisoformat(check["observed_at"])
+    monkeypatch.setattr(store, "_utc_now", lambda: now.isoformat())
+    assert submit(hub, checks_path, check, token=operator_token)[0] == 200
+    land(github, two_parents=True)
+    merge_path = item_path + "/merge-completion"
+    payload = observe_merge(github.reader, read(hub, merge_path)["binding"])
+    assert payload["waiting_reason"] is None
+    payload["observed_at"] = (now + timedelta(seconds=2 if expired == "required checks" else 0)).isoformat()
+    now += timedelta(seconds=301)
+
+    status, refusal = submit(hub, merge_path, payload, token=operator_token)
+    assert status == 409, refusal
+    assert refusal["code"] == "version-conflict"
+    assert read(hub, item_path)["item"]["status"] != "completed"
+    assert all(event["event_type"] != "completion-recorded" for event in read(hub, item_path + "/events")["events"])
+
+
+@pytest.mark.parametrize("dependent_lands_early", [False, True])
+def test_ordered_squash_merges_through_hub(setup, tmp_path, dependent_lands_early):
+    hub, first_checks, first_github, _, operator_token, _ = setup
+    first_path = first_checks.removesuffix("/required-checks")
+    first_id = first_path.rsplit("/", 1)[1]
+    with closing(fleet_hub.open_db(hub[2])) as conn:
+        holder_node, holder_token = fleet_hub.add_node(conn, "dependent-holder", "fixture")
+        second = store.create_item(conn, {"title": "Dependent", "kind": "repo"}, actor_id="admin")
+        add_pr(conn, second, 11)
+    second_path, _ = own(hub, second, holder_node["node_id"], holder_token)
+    with closing(fleet_hub.open_db(hub[2])) as conn:
+        worklore_edges.add_edge(conn, {"source": first_id, "target": second["work_id"], "type": "blocks"})
+    second_checks = second_path + "/required-checks"
+    second_merge = second_path + "/merge-completion"
+    add_acceptance(hub, first_path)
+    add_acceptance(hub, second_path)
+    assert submit(hub, first_checks, collect(hub, first_checks, first_github), token=operator_token)[0] == 200
+
+    land(first_github)
+    second_head, second_tree, second_sha = "4" * 40, "5" * 40, "6" * 40
+    second_github = SimulatedGitHub(
+        tmp_path / "dependent.db", number=11, head=second_head, tree=second_tree, base=INTEGRATION
+    )
+    second_github.responses["/pulls/10"] = first_github.responses["/pulls/10"]
+    second_github.responses[f"/compare/{INTEGRATION}...{second_head}"] = {
+        "status": "ahead",
+        "merge_base_commit": {"sha": INTEGRATION},
+    }
+
+    second_observation = collect(hub, second_checks, second_github)
+    assert second_observation["subject"]["predecessors"][0]["merge_sha"] == INTEGRATION
+    assert submit(hub, second_checks, second_observation, token=operator_token)[0] == 200
+    first_merge = first_path + "/merge-completion"
+    first_payload = observe_merge(first_github.reader, read(hub, first_merge)["binding"])
+    assert read(hub, second_path)["item"]["status"] != "completed"
+    if dependent_lands_early:
+        land(second_github, 11, merge_sha=second_sha, tree=second_tree, head=second_head, base=INTEGRATION)
+        blocked_payload = observe_merge(second_github.reader, read(hub, second_merge)["binding"])
+        assert blocked_payload["waiting_reason"] is None
+        blocked_status, refusal = submit(hub, second_merge, blocked_payload, token=operator_token)
+        assert blocked_status == 409, refusal
+        assert refusal["code"] == "open-blockers"
+        assert read(hub, second_path)["item"]["status"] != "completed"
+    else:
+        assert observe_merge(second_github.reader, read(hub, second_merge)["binding"])["waiting_reason"] is not None
+
+    status, completed = submit(hub, first_merge, first_payload, token=operator_token, key="first-merge")
+    assert status == 200, completed
+    assert completed["item"]["status"] == "completed"
+    assert submit(hub, first_merge, first_payload, token=operator_token, key="first-merge") == (status, completed)
+    assert_one_completion(hub, first_path)
+
+    assert read(hub, second_merge)["waiting_reason"] == "required-checks-not-current"
+    if dependent_lands_early:
+        blocked_status, refusal = submit(hub, second_merge, blocked_payload, token=operator_token)
+        assert blocked_status == 409, refusal
+        assert refusal["code"] == "version-conflict"
+        assert read(hub, second_path)["item"]["status"] != "completed"
+        return
+    new_check = collect(hub, second_checks, second_github)
+    assert submit(hub, second_checks, new_check, token=operator_token, key="checked-after-predecessor")[0] == 200
+    land(second_github, 11, merge_sha=second_sha, tree=second_tree, head=second_head, base=INTEGRATION)
+    second_payload = observe_merge(second_github.reader, read(hub, second_merge)["binding"])
+    status, completed = submit(hub, second_merge, second_payload, token=operator_token, key="second-merge")
+    assert status == 200, completed
+    assert completed["item"]["status"] == "completed"
+    assert submit(hub, second_merge, second_payload, token=operator_token, key="second-merge") == (status, completed)
+    assert submit(hub, second_merge, second_payload, token=operator_token, key="duplicate-delivery")[0] == 409
+    assert_one_completion(hub, second_path)
 
 
 @pytest.mark.parametrize(

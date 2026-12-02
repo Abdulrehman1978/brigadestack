@@ -154,6 +154,27 @@ key and payload together on transport retry. A replay returns the current
 advisory evidence without extending freshness or appending an event.
 Run a fresh comparison each time you use a verdict.
 
+After GitHub closes the linked PR as merged, the actual-merge observer can
+reconcile the result through `GET` and `POST` on
+`/work/items/<id>/merge-completion`. The landed commit must have the recorded
+target base as its first parent and the recorded PR head tree as its tree.
+The observer verifies that base is an ancestor of the PR head. For a
+two-parent merge, the second parent must be the PR head. For a squash, checked
+predecessor integrations must remain in the squash parent's history.
+
+The observer verifies reachability from the named target branch and rereads
+the PR's merge timestamp, head, target and final merge SHA. A moved base
+without exact provenance, a queue result alone, or a synthetic Actions commit
+leaves the item waiting. Actions check associations describe GitHub's check
+records and do not attest to what the workflow checked out.
+
+The Hub rechecks freshness of both observations, the required-check subject,
+the item and ownership revisions, PR links, predecessor bindings, and
+terminal blockers in the transaction that records completion. A dependent
+whose binding changed after its predecessor completed needs current
+required-check evidence. An idempotency-key replay returns the committed
+item without adding another completion event.
+
 The collector allows up to 64 GETs, 12 required checks, 12 predecessors and
 one page per listing. It requests full listing responses to check their
 pagination headers. The Hub exposes matching evidence for up to five
