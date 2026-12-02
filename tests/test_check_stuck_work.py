@@ -392,6 +392,41 @@ def test_watch_staleness_uses_activity_not_synced_at(invoke):
 
 
 @pytest.mark.parametrize(
+    ("repository", "watch_start", "expected", "complete"),
+    [
+        ("example/Other-Repo", BEFORE, "watch_repository_out_of_scope", True),
+        ("example/Other-Repo", None, "watch_activity_unavailable", False),
+        ("example/Other-Repo", "invalid", "watch_activity_unavailable", False),
+        ("example/Other-Repo", "2026-01-01T14:00:00Z", "watch_activity_unavailable", False),
+        (REPO, BEFORE, "watch_activity_unavailable", False),
+        ("", BEFORE, "watch_activity_unavailable", False),
+    ],
+)
+def test_watch_activity_coverage_is_scoped_to_the_repository(invoke, repository, watch_start, expected, complete):
+    run, _ = invoke
+    watch = {
+        "number": 32,
+        "host": "github.com",
+        "repository": repository,
+        "state": "open",
+        "watching": True,
+    }
+    if watch_start is not None:
+        watch["watchStartedAt"] = watch_start
+    code, result, calls = run([], threads={"conductor": thread(pullRequests=[watch], openPullRequestCount=1)})
+    assert code == (0 if complete else 2)
+    assert result["coverage_complete"] is complete
+    assert result["threads"][0]["wakes"] == ["pr_watch"]
+    (finding,) = result["findings"]
+    assert finding["code"] == expected
+    if complete:
+        assert finding["repository"] == repository.casefold()
+        assert finding["watch_started_at"] == BEFORE
+    assert sum(argv[0] == "octopool" for argv in calls) == 1
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize(
     ("fields", "child", "disposition", "wake"),
     [
         ({}, None, "finished_no_inflight", None),

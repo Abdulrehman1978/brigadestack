@@ -1,0 +1,1 @@
+- Keep cross-repository GitHub PR watches visible as wakes without counting their activity as a gap in the BrigadeStack checker.
