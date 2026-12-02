@@ -222,8 +222,15 @@ def choose_argv(plan, selectors):
 
     if not selectors:
         changed = git("diff", "--name-only", "--no-renames", "-z", plan["base"], plan["tree_id"], "--", "tests/")
-        candidates = [*tests, *changed.split("\0")]
-        related = next((path for path in candidates if test_file(path) and Path(path).name.startswith("test_")), None)
+        candidates = [*changed.split("\0"), *tests]
+        related = next(
+            (
+                path
+                for path in candidates
+                if test_file(path) and (Path(path).name.startswith("test_") or path.endswith("_test.py"))
+            ),
+            None,
+        )
         selectors = [related or SMOKE]
         if related is None:
             print(f"No related test file found. Running verifier smoke {SMOKE}.", flush=True)

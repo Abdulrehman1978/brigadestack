@@ -98,6 +98,26 @@ def test_broad_plan_reports_ci_handoff(builder, workflow, capsys, changes):
 
 
 @pytest.mark.parametrize(
+    ("changes", "changed"),
+    [
+        ({"mode": "full", "tests": [], "run_argv": []}, "tests/repeat_watch_approval_test.py"),
+        ({"tests": ["tests/test_module_size_ratchet.py"], "test_files_total": 1}, "tests/test_verify_worktree.py"),
+    ],
+)
+def test_broad_plan_prefers_changed_test_files(builder, monkeypatch, tmp_path, changes, changed):
+    (tmp_path / "tests").mkdir()
+    for path in (builder["SMOKE"].partition("::")[0], changed, *changes["tests"]):
+        (tmp_path / path).touch()
+    monkeypatch.setitem(builder, "ROOT", tmp_path)
+    monkeypatch.setitem(builder, "git", lambda *args: changed + "\0")
+
+    argv, broad = builder["choose_argv"](plan(**changes), [])
+
+    assert broad
+    assert argv == ["./scripts/verify-focused", "--", changed]
+
+
+@pytest.mark.parametrize(
     ("change", "message"),
     [
         (lambda plans, _: plans[1].update(tree_id="changed"), "Tree mismatch"),
