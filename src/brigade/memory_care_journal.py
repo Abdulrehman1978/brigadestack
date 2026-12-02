@@ -250,13 +250,13 @@ def _publish_capture(parent: int, name: str, before: bytes) -> None:
             dirfd.unlink_child(parent, staged)
 
 
-def _verify_capture(parent: int, name: str, digest: str, size: int) -> None:
+def _verify_capture(parent: int, name: str, digest: str, size: int, *, published_stage: str | None = None) -> None:
     fd = _open_capture_file(parent, name, os.O_RDONLY)
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(fd)
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1
+            or info.st_nlink != (2 if published_stage is not None else 1)
             or info.st_size != size
             or (os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077))
         ):
@@ -273,6 +273,8 @@ def _verify_capture(parent: int, name: str, digest: str, size: int) -> None:
             info.st_ctime_ns,
         ) != (live.st_mode, live.st_nlink, live.st_size, live.st_mtime_ns, live.st_ctime_ns):
             raise JournalConflict("before-state capture changed")
+        if published_stage is not None and not os.path.samestat(live, dirfd.stat_child(parent, published_stage)):
+            raise JournalConflict("before-state publication pair changed")
         if os.name == "posix":
             os.fsync(fd)
 
@@ -290,11 +292,12 @@ def _open_capture_directory(parent: int, component: str, *, leaf: bool) -> int:
     return dirfd.open_child_directory(parent, component)
 
 
-def _capture_inventory(parent: int) -> tuple[int, int]:
+def _capture_inventory(parent: int) -> tuple[int, int, dict[str, str]]:
     names = dirfd.child_names(parent, _BEFORE_STATE_MAX_ENTRIES + 1)
     if len(names) > _BEFORE_STATE_MAX_ENTRIES:
         raise BeforeStateCapacity("before-state capture store is at capacity")
     total = 0
+    link_groups: dict[tuple[int, int], list[str]] = {}
     for name in names:
         if not _BEFORE_STATE_NAME.fullmatch(name):
             raise JournalConflict("unsafe before-state inventory entry")
@@ -309,15 +312,28 @@ def _capture_inventory(parent: int) -> tuple[int, int]:
             info = dirfd.stat_child(parent, name)
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1
             or not 0 <= info.st_size <= INSPECTION_CEILING
             or (os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077))
         ):
             raise JournalConflict("unsafe before-state inventory entry")
+        if info.st_nlink != 1:
+            if os.name != "posix" or info.st_nlink != 2:
+                raise JournalConflict("unsafe before-state inventory entry")
+            link_groups.setdefault((info.st_dev, info.st_ino), []).append(name)
         total += info.st_size
         if total > _BEFORE_STATE_MAX_BYTES:
             raise BeforeStateCapacity("before-state capture store is at capacity")
-    return len(names), total
+    published_stages = {}
+    for links in link_groups.values():
+        if len(links) != 2:
+            raise JournalConflict("unsafe before-state publication pair")
+        staged, final = sorted(links)
+        if final.startswith(".") or not staged.startswith(f".{final}."):
+            raise JournalConflict("unsafe before-state publication pair")
+        # An interrupted POSIX no-replace move can leave these two names.
+        # Keep and count both until retention is available.
+        published_stages[final] = staged
+    return len(names), total, published_stages
 
 
 def _capture_before_state(target: Path, before: bytes | None) -> dict[str, str | int | bool]:
@@ -342,9 +358,9 @@ def _capture_before_state(target: Path, before: bytes | None) -> dict[str, str |
             raise JournalConflict("unsafe before-state directory")
 
         # The checked handoff caller holds proposal.lock throughout inventory and publication.
-        count, total = _capture_inventory(parent)
+        count, total, published_stages = _capture_inventory(parent)
         try:
-            _verify_capture(parent, name, digest, len(before))
+            _verify_capture(parent, name, digest, len(before), published_stage=published_stages.get(name))
         except FileNotFoundError:
             # POSIX no-replace may link before unlinking. Reserve both names at full size.
             slots = 2 if dirfd.posix_available() else 1

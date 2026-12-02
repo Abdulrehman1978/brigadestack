@@ -316,6 +316,47 @@ except InboxLockTimeout:
     assert child_exit_code() == 0
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX publication uses a link and unlink fallback")
+@pytest.mark.parametrize("alias_kind", ["matching-stage", "wrong-stage", "outside-store"])
+def test_before_state_handles_interrupted_publication_pair(workspace, monkeypatch, alias_kind):
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    before = CARD.encode()
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    assert run_ingest(workspace).promoted == 1
+    captures = workspace / BEFORE_STATE
+    final = captures / f"{hashlib.sha256(before).hexdigest()}.bin"
+    stage = {
+        "matching-stage": captures / f".{final.name}.{'a' * 32}.tmp",
+        "wrong-stage": captures / f".{'0' * 64}.bin.{'a' * 32}.tmp",
+        "outside-store": workspace / "external-link.bin",
+    }[alias_kind]
+    os.link(final, stage)
+    monkeypatch.setattr(journal, "_BEFORE_STATE_MAX_ENTRIES", 2)
+
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{OTHER}", update=True, change="Reuse the interrupted capture.")
+    stats = run_ingest(workspace)
+    if alias_kind != "matching-stage":
+        assert stats.promoted == 0 and stats.inboxed == stats.failed == 1
+        assert dest.read_bytes() == before
+        return
+
+    assert stats.promoted == 1
+    assert final.stat().st_nlink == 2
+    assert set(captures.iterdir()) == {final, stage}
+    after = dest.read_bytes()
+    _draft(workspace, parent=f"run:{RUN}", update=True, change="Capture different bytes.")
+    assert run_ingest(workspace).promoted == 0
+    assert dest.read_bytes() == after
+
+    monkeypatch.setattr(journal, "_BEFORE_STATE_MAX_ENTRIES", 4)
+    _draft(workspace, parent=f"run:{OTHER}", update=True, change="Retry with capture capacity.")
+    assert run_ingest(workspace).promoted == 1
+    assert (captures / f"{hashlib.sha256(after).hexdigest()}.bin").read_bytes() == after
+
+
 def test_before_state_unsafe_inventory_refuses_digest_reuse(workspace):
     dest = workspace / CARD_REL
     dest.parent.mkdir(parents=True)

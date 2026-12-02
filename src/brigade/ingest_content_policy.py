@@ -210,7 +210,7 @@ def file_card(
     except InboxLockTimeout:
         return "card-publication-busy"
     except journal.BeforeStateCapacity as exc:
-        print(f"warning: {exc}", file=sys.stderr)
+        print(f"warning: {exc}. Review the handoff manually. Existing captures are retained.", file=sys.stderr)
         return "content-policy-error"
     except Exception:
         if not committed:
