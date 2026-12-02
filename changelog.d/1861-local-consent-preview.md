@@ -1,0 +1,1 @@
+- Add a local preview of the usage-report consent prompt via `python -m brigade.consent_preview`. It prints the prompt without collecting an answer or sending data.
