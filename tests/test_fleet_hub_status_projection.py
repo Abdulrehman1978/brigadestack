@@ -158,22 +158,29 @@ def test_rust_first_upgrade_and_rollback_preserve_the_previous_contract(tmp_path
     import hashlib
     import json
     import runpy
+    import sqlite3
     from pathlib import Path
 
     schema = Path(__file__).resolve().parents[1] / "engines/hub/schema"
-    lockstep = runpy.run_path(str(schema / "lockstep.py"))
+    snapshot = runpy.run_path(str(schema / "lockstep.py"))["snapshot"]
     drop = (schema / "drop-status-projection.sql").read_text(encoding="utf-8")
+    pre_rex = (schema / "upgrade-fixtures/schema-51-before-rex.sql").read_text(encoding="utf-8")
     # Fresh v51 snapshot from c41ddb361, checked against its Rust required.json.
     previous = "8a787ca7102244b2f6a406f2f8912f777aa2950143b2435800c577c99c573159"
 
-    def assert_previous_contract(conn):
-        encoded = json.dumps(lockstep["snapshot"](conn), sort_keys=True, separators=(",", ":")).encode()
+    with closing(sqlite3.connect(":memory:")) as reference:
+        reference.executescript(pre_rex)
+        reference.executescript(drop)
+        encoded = json.dumps(snapshot(reference), sort_keys=True, separators=(",", ":")).encode()
         assert hashlib.sha256(encoded).hexdigest() == previous
+        # Rolling back the projection preserves the separate Rex schema addition.
+        reference.execute("ALTER TABLE interactive_sessions ADD COLUMN rex_metadata_json TEXT")
+        expected_without_projection = snapshot(reference)
 
     path = tmp_path / "hub.db"
     with closing(fleet_hub.init_db(path)) as conn:
         conn.executescript(drop)
-        assert_previous_contract(conn)
+        assert snapshot(conn) == expected_without_projection
         fleet_hub.store_events(conn, _event("node-a", "run-a", 1, "before-upgrade"))
 
     with closing(fleet_hub.init_db(path)) as conn:
@@ -181,7 +188,7 @@ def test_rust_first_upgrade_and_rollback_preserve_the_previous_contract(tmp_path
         fleet_hub.store_events(conn, _event("node-a", "run-a", 2, "after-upgrade"))
         conn.executescript(drop)
         conn.executescript(drop)
-        assert_previous_contract(conn)
+        assert snapshot(conn) == expected_without_projection
         assert conn.execute("SELECT digest FROM events ORDER BY sequence").fetchall() == [
             ("before-upgrade",),
             ("after-upgrade",),

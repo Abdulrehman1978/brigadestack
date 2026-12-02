@@ -1,0 +1,1 @@
+- Add a standalone checker for green PRs outside the merge queue, cancelled Workflow guard jobs, repeated T3 one-shot rearms, stale PR watches, and ended conductors without a wake.

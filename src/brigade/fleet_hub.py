@@ -294,6 +294,11 @@ _ADDITIVE_COLUMNS = (
         "ALTER TABLE interactive_sessions ADD COLUMN provider_link_json TEXT",
     ),
     (
+        "interactive_sessions",
+        "rex_metadata_json",
+        "ALTER TABLE interactive_sessions ADD COLUMN rex_metadata_json TEXT",
+    ),
+    (
         "fleet_message_principals",
         "role",
         "ALTER TABLE fleet_message_principals ADD COLUMN role TEXT NOT NULL DEFAULT 'agent'",

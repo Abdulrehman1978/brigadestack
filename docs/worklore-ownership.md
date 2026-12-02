@@ -90,6 +90,99 @@ supported expiry or recovery path applies. See [capacity and recovery](#capacity
 
 ## Authority and lifecycle
 
+### Required-check observations
+
+`GET /work/items/<id>/required-checks` always returns `waiting`. Its `subject`
+and `checks` describe the last recorded evidence. It also
+returns a `binding` for the next observation and, for a complete fresh record,
+an `evidence_binding` for a point-of-use comparison. It uses the existing
+Worklore read authority. The observer uses one canonical GitHub PR link and an active ownership
+generation. Each subject records the repository, PR number, target branch and
+base SHA, full head, PR-head tree SHA, and predecessor merge SHAs. Direct and
+inherited blockers each need a linked, merged PR in the same repository and
+target branch. The observer
+checks that each merge SHA is an ancestor of the candidate head.
+
+Use the existing trusted operator node to collect an observation through a
+repository-bound `GitHubReader` with the shared read budget. Supply the
+required contexts and expected GitHub Actions app ID, workflow ID, path and
+workflow blob SHA from trusted repository policy. The observer reads the
+target branch rules, the candidate commit and its checks, and corroborates each
+successful check with the corresponding Actions run, current attempt and job.
+It checks the workflow blob at the observed head and base. Unavailable reads,
+unknown rules, missing predecessors, incomplete listings and ambiguous check
+sources yield `waiting`. This slice supports GitHub Actions PR runs with a
+complete PR association and a nonempty set of required status checks.
+
+The check proof records `actions_commit_sha` and `actions_tree_sha` from
+the GitHub Actions association. For a distinct PR merge commit, the observer
+requires the merge workflow ref and exact base and head parents. Those SHAs
+describe the run's associated commit and tree. They provide no attestation of
+the files the job checked out or tested. The named candidate still points to
+`pr_head_tree_sha`.
+
+At the point of use, the trusted observer first obtains the current
+`evidence_binding`, then freshly re-reads the PR target branch, base, head, PR-head tree, and
+every predecessor merge identity. `POST /work/items/<id>/required-checks/compare`
+compares that full subject with the recorded immutable subject while fencing the
+same Worklore item version, owner generation, links, and evidence revision. Only
+that response can be `green`. A push, retarget, changed predecessor merge,
+expired evidence, revoked holder, ambiguous read, or Worklore race returns
+`waiting`. The Hub neither receives GitHub credentials nor performs GitHub I/O.
+The comparison is not atomic with later GitHub changes and does not complete or
+otherwise transition the item.
+
+An operator integration can use the existing Worklore Python client.
+
+```python
+from brigade.worklore_client import compare_required_checks, get_required_checks, record_required_checks
+from brigade.worklore_check_observer import current_comparison, observe
+
+binding = get_required_checks(work_id)["binding"]
+observation = observe(reader, binding, expected_checks)
+recorded = record_required_checks(work_id, observation, idempotency_key=delivery_id)
+evidence = get_required_checks(work_id)
+verdict = compare_required_checks(work_id, current_comparison(reader, evidence))
+```
+
+`record_required_checks` posts the collector payload with `Idempotency-Key`.
+The Hub accepts this assertion from a configured Worklore operator or Hub
+admin. It checks the item version, ownership revision and generation, PR
+link, predecessor bindings, and latest observation in one write transaction.
+If the binding changed, read again and collect a new observation. Reuse the
+key and payload together on transport retry. A replay returns the current
+advisory evidence without extending freshness or appending an event.
+Run a fresh comparison each time you use a verdict.
+
+After GitHub closes the linked PR as merged, the actual-merge observer can
+reconcile the result through `GET` and `POST` on
+`/work/items/<id>/merge-completion`. The landed commit must have the recorded
+target base as its first parent and the recorded PR head tree as its tree.
+The observer verifies that base is an ancestor of the PR head. For a
+two-parent merge, the second parent must be the PR head. For a squash, checked
+predecessor integrations must remain in the squash parent's history.
+
+The observer verifies reachability from the named target branch and rereads
+the PR's merge timestamp, head, target and final merge SHA. A moved base
+without exact provenance, a queue result alone, or a synthetic Actions commit
+leaves the item waiting. Actions check associations describe GitHub's check
+records and do not attest to what the workflow checked out.
+
+The Hub rechecks freshness of both observations, the required-check subject,
+the item and ownership revisions, PR links, predecessor bindings, and
+terminal blockers in the transaction that records completion. A dependent
+whose binding changed after its predecessor completed needs current
+required-check evidence. An idempotency-key replay returns the committed
+item without adding another completion event.
+
+The collector allows up to 64 GETs, 12 required checks, 12 predecessors and
+one page per listing. It requests full listing responses to check their
+pagination headers. The Hub exposes matching evidence for up to five
+minutes from collection start and keeps up to 200 observation events per
+item. Collect again before relying on evidence for a new candidate or
+integration revision. `green` describes only the recorded subject and
+required PR checks. Existing holder evidence stays reported and unverified.
+
 ### Prepared handoff context
 
 `brigade fleet work handoff show <work-id> [--json]` makes one authenticated

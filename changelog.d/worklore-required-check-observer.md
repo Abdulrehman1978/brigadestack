@@ -1,0 +1,1 @@
+- Add a trusted Worklore observer that binds GitHub required checks and predecessor integrations to the exact linked PR candidate.
