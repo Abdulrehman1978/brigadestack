@@ -1747,6 +1747,20 @@ exit $code
         foreach ($path in @($db, "$db-wal", "$db-shm", $liveLog)) {
             Assert-HubQualificationAcl $path Modify
         }
+        $backupAcl = Get-Acl -LiteralPath $backupRoot
+        $backupRules = $backupAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        if (-not $backupAcl.AreAccessRulesProtected -or $backupRules.Count -ne $operators.Count) {
+            throw 'Backup Copies must have a protected DACL with exactly two access rules'
+        }
+        foreach ($sid in $operators.Keys) {
+            $matching = @($backupRules | Where-Object { $_.IdentityReference.Value -eq $sid })
+            if ($matching.Count -ne 1 -or $matching[0].AccessControlType -ne 'Allow' -or
+                $matching[0].FileSystemRights -ne 'FullControl' -or $matching[0].IsInherited -or
+                $matching[0].InheritanceFlags -ne 'ContainerInherit, ObjectInherit' -or
+                $matching[0].PropagationFlags -ne 'None') {
+                throw "Backup Copies must grant only inheritable FullControl to $sid"
+            }
+        }
         Write-Host 'LocalService has inherited read and execute access to the launcher, interpreter and tokens, and Modify access to state and logs'
         $aclProbe = Join-Path $root 'Task Control\Read Probe.ps1'
         @'

@@ -6,9 +6,9 @@ The `windows-native-acceptance` job contains a probe for this setup on a disposa
 
 ## Prepare the account, files and runtime
 
-Run the setup commands in an elevated Windows PowerShell session. Use the built-in LocalService account with the `ServiceAccount` logon type and limited run level. It needs no password or desktop sign-in. LocalService is a shared Windows identity. Any other process running under it can use the Hub's grants, so reserve the host for compatible workloads. [LocalService account](https://learn.microsoft.com/en-us/windows/win32/services/localservice-account) · [Task Scheduler logon types](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype)
+Start Windows PowerShell with **Run as administrator** for setup. Use the built-in LocalService account with the `ServiceAccount` logon type and limited run level. It needs no password or desktop sign-in. LocalService is a shared Windows identity. Any other process running under it can use the Hub's grants, so reserve the host for compatible workloads. [LocalService account](https://learn.microsoft.com/en-us/windows/win32/services/localservice-account) · [Task Scheduler logon types](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype)
 
-Choose a fresh root on a fixed NTFS volume. Keep the database, `-wal` and `-shm` sidecars together under the state directory. Use local storage outside SMB, NFS and cloud-sync folders. Protect the directories before writing any token, state or log. The commands below give Administrators and SYSTEM full control. LocalService can read the launcher, runtime and token. It can modify state and logs.
+Choose a fresh root on a fixed NTFS volume. Keep the database, `-wal` and `-shm` sidecars together under the state directory. Use local storage outside SMB, NFS and cloud-sync folders. Protect the directories before writing any token, state or log. The commands below give Administrators and SYSTEM full control. LocalService can read the launcher, runtime and token. It can modify state and logs. The setup replaces the inherited and explicit access rules on the empty `Backup Copies` directory with two inheritable full-control grants for SYSTEM and Administrators.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -24,7 +24,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not protect the Hub root' }
 foreach ($name in @('Task Control', 'Python Environment', 'Private Tokens', 'Live State', 'Hub Logs', 'Backup Copies')) {
     $directory = Join-Path $root $name
     New-Item -ItemType Directory -Path $directory | Out-Null
-    if ($name -eq 'Backup Copies') { continue }
+    if ($name -eq 'Backup Copies') {
+        $acl = Get-Acl -LiteralPath $directory
+        $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', 'Access')
+        Set-Acl -LiteralPath $directory -AclObject $acl
+        continue
+    }
     $rights = if ($name -in @('Live State', 'Hub Logs')) { 'M' } else { 'RX' }
     & icacls.exe $directory /grant:r "*S-1-5-19:(OI)(CI)$rights"
     if ($LASTEXITCODE -ne 0) { throw "Could not grant LocalService access to $name" }
@@ -121,7 +126,7 @@ For removal, disable and stop the task, verify the port is closed, and run `Unre
 
 ## Back up, upgrade and roll back
 
-Run the SQLite online backup from the pinned environment while the Hub is serving. Keep access to the snapshot as restricted as access to the live state. The snapshot contains node and browser credential records and may contain sensitive event data. The live database file alone can omit committed writes still in the WAL. [SQLite Online Backup API](https://www.sqlite.org/backup.html)
+Run the SQLite online backup from the pinned environment as an administrator while the Hub is serving. Store snapshots under the protected `Backup Copies` directory so they inherit access for SYSTEM and Administrators only. The snapshot contains node and browser credential records and may contain sensitive event data. The live database file alone can omit committed writes still in the WAL. [SQLite Online Backup API](https://www.sqlite.org/backup.html)
 
 ```powershell
 $db = Join-Path $root 'Live State\hub.sqlite'
