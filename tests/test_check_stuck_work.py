@@ -1,0 +1,449 @@
+"""Fixtures for the one-pass stuck-work checker."""
+
+import json
+import runpy
+import sqlite3
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check_stuck_work.py"
+REPO = "escoffier-labs/brigadestack"
+HEAD = "a" * 40
+BEFORE = "2026-01-01T12:00:00Z"
+NOW = "2026-01-01T13:00:00Z"
+
+
+def check(name="workflow-guard", *, run=10, attempt=1, job=20, conclusion="SUCCESS"):
+    guard = name == "workflow-guard"
+    return {
+        "id": f"check-{job}",
+        "name": name,
+        "status": "COMPLETED" if conclusion else "QUEUED",
+        "conclusion": conclusion,
+        "startedAt": BEFORE if conclusion else None,
+        "completedAt": BEFORE if conclusion else None,
+        "detailsUrl": f"https://github.com/{REPO}/actions/runs/{run}/job/{job}?pr=1",
+        "checkSuite": {
+            "status": "COMPLETED" if conclusion else "QUEUED",
+            "workflowRun": {
+                "url": f"https://github.com/{REPO}/actions/runs/{run}",
+                "runNumber": run,
+                "runAttempt": attempt,
+                "event": "pull_request_target" if guard else "pull_request",
+                "file": {"path": ".github/workflows/workflow-guard.yml" if guard else ".github/workflows/ci.yml"},
+                "workflow": {"name": "Workflow guard" if guard else "ci"},
+                "updatedAt": BEFORE,
+            },
+        },
+    }
+
+
+def pr(number=1, *, guard=None, head=HEAD, **fields):
+    checks = [check("ci-gate", run=30, job=40), *(guard if guard is not None else [check()])]
+    return {
+        "id": f"pr-{number}",
+        "number": number,
+        "url": f"https://github.com/{REPO}/pull/{number}",
+        "state": "OPEN",
+        "baseRefName": "main",
+        "headRefOid": head,
+        "headRepository": {"nameWithOwner": REPO},
+        "authorAssociation": "MEMBER",
+        "isDraft": False,
+        "isCrossRepository": False,
+        "isInMergeQueue": False,
+        "isMergeQueueEnabled": True,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "reviewDecision": None,
+        "mergeQueueEntry": None,
+        "autoMergeRequest": {"enabledAt": BEFORE, "mergeMethod": "SQUASH"},
+        "updatedAt": BEFORE,
+        "commits": {
+            "nodes": [
+                {
+                    "commit": {
+                        "oid": head,
+                        "statusCheckRollup": {
+                            "state": "SUCCESS",
+                            "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": checks},
+                        },
+                    }
+                }
+            ]
+        },
+        **fields,
+    }
+
+
+def thread(thread_id="conductor", **fields):
+    return {
+        "threadId": thread_id,
+        "status": "completed",
+        "activeRunId": None,
+        "latestRunId": "run",
+        "settled": False,
+        "archived": False,
+        "blockedOnThreadWait": False,
+        "pendingRequestCount": 0,
+        "pendingBackgroundTasks": [],
+        "openPullRequestCount": 0,
+        "pullRequests": [],
+        **fields,
+    }
+
+
+def db_insert(path, rows):
+    with sqlite3.connect(path) as conn:
+        conn.executemany("INSERT OR REPLACE INTO scheduled_tasks VALUES (?,?,?,?,?,?,?,?)", rows)
+
+
+@pytest.fixture
+def invoke(tmp_path, monkeypatch, capsys):
+    states = tmp_path / "checker.sqlite"
+    t3_db = tmp_path / "t3.sqlite"
+    with sqlite3.connect(t3_db) as conn:
+        conn.execute(
+            "CREATE TABLE scheduled_tasks (task_id TEXT PRIMARY KEY, thread_id TEXT, enabled INTEGER, "
+            "schedule_json TEXT, next_run_at TEXT, run_count INTEGER, updated_at TEXT, last_run_at TEXT)"
+        )
+
+    def run(
+        prs, *, threads=None, extra=(), remaining=4999, page=False, writes_ok=True, repo_change=None, db=t3_db, at=NOW
+    ):
+        assert SCRIPT.is_file(), "The standalone checker must be implemented"
+        threads = threads if threads is not None else {"conductor": thread()}
+        repo = {
+            "nameWithOwner": REPO,
+            "autoMergeAllowed": True,
+            "squashMergeAllowed": True,
+            "mergeQueue": {"configuration": {"mergeMethod": "SQUASH"}},
+            "pullRequests": {"pageInfo": {"hasNextPage": page}, "nodes": prs},
+        }
+        repo.update(repo_change or {})
+        calls = []
+
+        def subprocess_run(argv, **kwargs):
+            calls.append(argv)
+            if argv[0] == "octopool":
+                assert kwargs["env"]["OCTOPOOL_NO_FALLBACK"] == "1"
+                assert kwargs["env"]["OCTOPOOL_FRESH"] == "1"
+                assert "graphql" in argv
+                assert any(arg.startswith("query=\nquery(") for arg in argv)
+                value = {"data": {"repository": repo, "rateLimit": {"remaining": remaining, "cost": 1}}}
+            elif argv[0] == "t3":
+                value = {"thread": threads[argv[-1]]}
+            else:
+                assert argv[0] == "gh", argv
+                if "graphql" in argv:
+                    body = json.loads(kwargs["input"])
+                    assert "enablePullRequestAutoMerge" in body["query"]
+                    assert "disablePullRequestAutoMerge" not in body["query"]
+                    assert body["variables"]["input"] == {
+                        "pullRequestId": "pr-1",
+                        "expectedHeadOid": HEAD,
+                        "includeStack": False,
+                        "mergeMethod": "SQUASH",
+                    }
+                if not writes_ok:
+                    return subprocess.CompletedProcess(argv, 1, "", "mutation refused")
+                value = (
+                    {
+                        "data": {
+                            "enablePullRequestAutoMerge": {
+                                "pullRequest": {
+                                    "state": "OPEN",
+                                    "headRefOid": HEAD,
+                                    "mergeQueueEntry": {"state": "QUEUED"},
+                                }
+                            }
+                        }
+                    }
+                    if "graphql" in argv
+                    else None
+                )
+            return subprocess.CompletedProcess(argv, 0, json.dumps(value) if value is not None else "", "")
+
+        monkeypatch.setattr(subprocess, "run", subprocess_run)
+        main = runpy.run_path(str(SCRIPT))["main"]
+        args = ["--json", "--state", str(states), "--t3-db", str(db), "--thread", "conductor", *extra]
+        code = main(args, clock=lambda: datetime.fromisoformat(at).astimezone(timezone.utc))
+        return code, json.loads(capsys.readouterr().out), calls
+
+    return run, t3_db
+
+
+def codes(result):
+    return {item["code"] for item in result["findings"]}
+
+
+def mutations(calls):
+    return [argv for argv in calls if argv[0] == "gh"]
+
+
+def test_green_and_held_reports_time_with_one_read_and_no_write(invoke):
+    run, _ = invoke
+    code, result, calls = run([pr(3007)], extra=("--apply", "--allow-pr", f"2:{HEAD}"))
+    assert code == 0
+    finding = next(item for item in result["findings"] if item["code"] == "green_without_queue")
+    assert finding["pr"] == 3007
+    assert finding["gates_green_since"] == BEFORE
+    assert finding["green_minutes"] == 60
+    assert sum(argv[0] == "octopool" for argv in calls) == 1
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize(
+    ("guard", "change", "expected"),
+    [
+        ([check(conclusion="CANCELLED"), check(run=11, job=21, conclusion=None)], {}, None),
+        ([check(conclusion="CANCELLED"), check(attempt=2, job=21, conclusion=None)], {}, None),
+        ([check(conclusion="CANCELLED"), check(run=11, job=21)], {"autoMergeRequest": None}, None),
+        ([check(conclusion="CANCELLED"), check(job=21, conclusion="CANCELLED")], {}, "gate_ambiguous"),
+        ([check(conclusion="CANCELLED")], {"headRefOid": "b" * 40}, "head_check_mismatch"),
+        ([check(conclusion="CANCELLED")], {"isDraft": True}, "workflow_guard_cancelled"),
+        (
+            [check(conclusion="CANCELLED")],
+            {"headRepository": {"nameWithOwner": "outside/fork"}},
+            "workflow_guard_cancelled",
+        ),
+    ],
+)
+def test_never_reruns_pending_ambiguous_wrong_head_or_unready(invoke, guard, change, expected):
+    run, _ = invoke
+    _, result, calls = run([pr(guard=guard, **change)], extra=("--apply", "--allow-pr", f"1:{HEAD}"))
+    assert not mutations(calls)
+    if expected:
+        assert expected in codes(result)
+    else:
+        assert "workflow_guard_cancelled" not in codes(result)
+
+
+def test_rerun_exact_job_dedupes_and_defers_auto_merge(invoke):
+    run, _ = invoke
+    extra = ("--apply", "--allow-pr", f"1:{HEAD}", "--allow-pr", f"2:{'b' * 40}")
+    data = [pr(guard=[check(conclusion="CANCELLED")]), pr(2, head="b" * 40)]
+    _, result, calls = run(data, extra=extra)
+    assert mutations(calls) == [
+        ["gh", "api", "--hostname", "github.com", "--method", "POST", f"repos/{REPO}/actions/jobs/20/rerun"]
+    ]
+    assert {"guard_rerun_requested", "auto_merge_deferred"} <= codes(result)
+    _, result, calls = run(data[:1], extra=extra)
+    assert not mutations(calls)
+    assert "guard_rerun_already_attempted" in codes(result)
+    _, result, calls = run([pr(guard=[check(attempt=2, job=21, conclusion="CANCELLED")])], extra=extra)
+    assert "guard_rerun_requested" in codes(result)
+    assert mutations(calls)[0][-1].endswith("/21/rerun")
+
+
+def test_auto_merge_enables_with_expected_head_and_preserves_intent_on_failure(invoke):
+    run, _ = invoke
+    extra = ("--apply", "--allow-pr", f"1:{HEAD}")
+    code, result, calls = run([pr()], extra=extra, writes_ok=False)
+    assert code == 2
+    assert "auto_merge_failed" in codes(result)
+    (call,) = mutations(calls)
+    assert call[-2:] == ["--input", "-"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "low-quota",
+        "truncated",
+        "no-policy",
+        "draft",
+        "no-intent",
+        "same-head-wrong-repo",
+        "blocked",
+        "marked-queued",
+        "disabled-on-pr",
+    ],
+)
+def test_auto_merge_refuses_partial_or_ineligible_snapshot(invoke, case):
+    run, _ = invoke
+    fields = {
+        "draft": {"isDraft": True},
+        "no-intent": {"autoMergeRequest": None},
+        "same-head-wrong-repo": {"headRepository": {"nameWithOwner": "outside/fork"}},
+        "blocked": {"mergeStateStatus": "BLOCKED"},
+        "marked-queued": {"isInMergeQueue": True},
+        "disabled-on-pr": {"isMergeQueueEnabled": False},
+    }.get(case, {})
+    _, result, calls = run(
+        [pr(**fields)],
+        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+        remaining=3 if case == "low-quota" else 4999,
+        page=case == "truncated",
+        repo_change={"mergeQueue": None} if case == "no-policy" else None,
+    )
+    assert not mutations(calls)
+    if case in {"low-quota", "truncated"}:
+        assert not result["coverage_complete"]
+
+
+def test_one_shot_lower_bound_and_future_wake(invoke):
+    run, t3_db = invoke
+    future = "2026-01-01T14:00:00Z"
+    db_insert(
+        t3_db,
+        [
+            ("once", "conductor", 1, json.dumps({"type": "once", "runAt": future}), future, 5, BEFORE, BEFORE),
+            ("recurring", "conductor", 1, json.dumps({"type": "fixed_time"}), future, 30, BEFORE, BEFORE),
+        ],
+    )
+    _, result, _ = run([], threads={"conductor": thread(pendingRequestCount=1)})
+    (finding,) = [item for item in result["findings"] if item["code"] == "one_shot_rearmed"]
+    assert finding["task"] == "once"
+    assert finding["rearms_at_least"] == 4
+    assert result["threads"][0]["wakes"] == ["future_schedule"]
+    assert "conductor_without_wake" not in codes(result)
+
+
+def test_watch_staleness_uses_activity_not_synced_at(invoke):
+    run, _ = invoke
+    watch = {
+        "number": 1,
+        "host": "github.com",
+        "repository": REPO,
+        "state": "open",
+        "watching": True,
+        "watchStartedAt": BEFORE,
+        "syncedAt": NOW,
+    }
+    _, result, _ = run([pr()], threads={"conductor": thread(pullRequests=[watch], openPullRequestCount=1)})
+    assert "stale_pr_watch" in codes(result)
+    assert result["threads"][0]["wakes"] == ["pr_watch"]
+    _, changed, _ = run(
+        [pr(updatedAt=NOW)], threads={"conductor": thread(pullRequests=[watch], openPullRequestCount=1)}
+    )
+    assert "stale_pr_watch" not in codes(changed)
+
+
+@pytest.mark.parametrize(
+    ("fields", "child", "disposition", "wake"),
+    [
+        ({}, None, "finished_no_inflight", None),
+        ({"pendingRequestCount": 1}, None, "ended_without_wake", None),
+        ({"status": "running", "activeRunId": "live", "pendingRequestCount": 1}, None, "active", None),
+        ({"pendingRequestCount": 1, "blockedOnThreadWait": True}, None, "waiting_for_wake", "thread_wait"),
+        ({"settled": True, "pendingRequestCount": 1}, None, "out_of_scope", None),
+        (
+            {"pendingBackgroundTasks": [{"kind": "subagent", "childThreadId": "child"}]},
+            "running",
+            "waiting_for_wake",
+            "delegate_completion",
+        ),
+        (
+            {"pendingBackgroundTasks": [{"kind": "subagent", "childThreadId": "child"}]},
+            "completed",
+            "ended_without_wake",
+            None,
+        ),
+    ],
+)
+def test_conductor_wake_classification(invoke, fields, child, disposition, wake):
+    run, _ = invoke
+    threads = {"conductor": thread(**fields)}
+    if child:
+        threads["child"] = thread("child", status=child)
+    _, result, _ = run([], threads=threads)
+    assert result["threads"][0]["disposition"] == disposition
+    assert result["threads"][0]["wakes"] == ([wake] if wake else [])
+    assert ("conductor_without_wake" in codes(result)) == (disposition == "ended_without_wake")
+
+
+def test_missing_schedule_snapshot_is_unknown_wake_and_report_only(invoke):
+    run, t3_db = invoke
+    _, result, calls = run(
+        [pr()],
+        db=t3_db.with_name("missing.sqlite"),
+        threads={"conductor": thread(pendingRequestCount=1)},
+        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+    )
+    assert "schedule_snapshot_unavailable" in codes(result)
+    assert not result["coverage_complete"]
+    assert result["threads"][0]["disposition"] == "wake_unknown"
+    assert not mutations(calls)
+
+
+def test_auto_merge_accepts_confirmed_queue_and_dedupes(invoke):
+    run, _ = invoke
+    extra = ("--apply", "--allow-pr", f"1:{HEAD}")
+    code, result, calls = run([pr()], extra=extra)
+    assert code == 0
+    assert "auto_merge_rearmed" in codes(result)
+    assert len(mutations(calls)) == 1
+    _, result, calls = run([pr()], extra=extra)
+    assert "auto_merge_already_attempted" in codes(result)
+    assert not mutations(calls)
+
+
+def test_guard_job_for_a_different_pr_is_never_rerun(invoke):
+    run, _ = invoke
+    other = check(conclusion="CANCELLED")
+    other["detailsUrl"] = other["detailsUrl"].replace("?pr=1", "?pr=2")
+    _, result, calls = run([pr(guard=[other])], extra=("--apply", "--allow-pr", f"1:{HEAD}"))
+    assert {"workflow_guard_cancelled", "guard_rerun_unverified"} <= codes(result)
+    assert not mutations(calls)
+
+
+def test_failed_rerun_is_reserved_and_older_job_cannot_get_a_new_attempt(invoke):
+    run, _ = invoke
+    extra = ("--apply", "--allow-pr", f"1:{HEAD}")
+    code, result, calls = run([pr(guard=[check(conclusion="CANCELLED")])], extra=extra, writes_ok=False)
+    assert code == 2
+    assert "guard_rerun_failed" in codes(result)
+    assert len(mutations(calls)) == 1
+    _, result, calls = run([pr(guard=[check(attempt=2, conclusion="CANCELLED")])], extra=extra)
+    assert "guard_rerun_already_attempted" in codes(result)
+    assert not mutations(calls)
+
+
+def test_observes_four_run_at_changes_without_writing_t3_database(invoke):
+    run, t3_db = invoke
+    for hour in range(14, 19):
+        run_at = f"2026-01-01T{hour}:00:00Z"
+        updated = f"2026-01-01T12:{hour}:00Z"
+        db_insert(
+            t3_db, [("once", "conductor", 1, json.dumps({"type": "once", "runAt": run_at}), run_at, 0, updated, None)]
+        )
+        before = t3_db.read_bytes()
+        _, result, _ = run([])
+        assert t3_db.read_bytes() == before
+        assert ("one_shot_rearmed" in codes(result)) == (hour == 18)
+    _, result, _ = run([])
+    finding = next(item for item in result["findings"] if item["code"] == "one_shot_rearmed")
+    assert finding["observed_run_at_changes"] == 4
+
+
+def test_changed_pr_fingerprint_restarts_the_watch_age(invoke):
+    run, _ = invoke
+    watch = {
+        "number": 1,
+        "host": "github.com",
+        "repository": REPO,
+        "state": "open",
+        "watching": True,
+        "watchStartedAt": BEFORE,
+    }
+    threads = {"conductor": thread(pullRequests=[watch], openPullRequestCount=1)}
+    _, result, _ = run([pr()], threads=threads)
+    assert "stale_pr_watch" in codes(result)
+    changed_pr = pr(mergeStateStatus="BLOCKED")
+    _, result, _ = run([changed_pr], threads=threads, at="2026-01-01T13:10:00Z")
+    assert "stale_pr_watch" not in codes(result)
+    _, result, _ = run([changed_pr], threads=threads, at="2026-01-01T13:41:00Z")
+    finding = next(item for item in result["findings"] if item["code"] == "stale_pr_watch")
+    assert finding["quiet_since"] == "2026-01-01T13:10:00Z"
+    assert finding["quiet_minutes"] == 31
+
+
+def test_authorizing_a_previous_head_leaves_the_green_pr_report_only(invoke):
+    run, _ = invoke
+    _, result, calls = run([pr(head="b" * 40)], extra=("--apply", "--allow-pr", f"1:{HEAD}"))
+    assert {"green_without_queue", "authorized_head_not_observed"} <= codes(result)
+    assert not mutations(calls)

@@ -1,0 +1,65 @@
+# Stuck-work checker
+
+Run the checker from a BrigadeStack checkout with Python 3.11 or later and the
+conductor's T3 CLI. Choose the conductor threads by ID. The default mode reads
+GitHub and T3 and updates a local SQLite file for observations.
+
+```sh
+python3 scripts/check_stuck_work.py --thread "$CONDUCTOR_THREAD_ID" --json
+```
+
+Omit `--json` for a terminal report. Repeat `--thread` for up to 20 conductors.
+Use `--t3-db` when the CLI's environment stores `userdata/statev2.sqlite` outside
+`${T3CODE_HOME:-$HOME/.t3}`. The checker opens the T3 database read-only.
+Keep the same `--state` file across passes. The default is
+`${XDG_STATE_HOME:-$HOME/.local/state}/brigade/stuck-work.sqlite`.
+Exit `0` means the bounded pass completed, with or without findings. Exit `2`
+covers incomplete data, a failed or unconfirmed repair, and invalid arguments.
+
+| Finding code | Evidence |
+| --- | --- |
+| `green_without_queue` | Both required jobs passed on the current head, the rollup is green, and the queue entry is absent. The reported age starts at the later gate completion. GitHub does not give the time the PR first lacked a queue entry. |
+| `workflow_guard_cancelled` | The latest identifiable Workflow guard job on the exact head is cancelled. A later pending job supersedes an earlier cancellation. |
+| `one_shot_rearmed` | The larger of observed changes to `runAt` and executions after the first is greater than three. The count is a lower bound and misses edits between passes. Recurring schedules do not contribute. |
+| `stale_pr_watch` | More than 30 minutes have elapsed since the newest of the watch start, visible PR and check activity, and the last observed change to the PR fingerprint. A T3 sync timestamp does not measure work. |
+| `conductor_without_wake` | A selected, ended conductor has an open linked PR, pending request, or pending task and no observed wake. T3 watches, future enabled schedules, live delegates, and explicit thread waits count as wakes. |
+
+One fresh Octopool GraphQL read covers up to 30 open PRs against
+`escoffier-labs/brigadestack:main` and 100 contexts per current head. The checker
+uses `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`. It reads up to 500 schedule
+rows and at most 40 T3 thread snapshots, including delegates. Watch activity
+coverage follows the GitHub query scope. A watch outside it, ambiguous check
+history, missing source, truncated page, or fewer than 50 remaining GraphQL
+points makes coverage incomplete and disables repairs. The report describes
+what these sources can establish at their respective observation times.
+
+## Opt-in repair
+
+Supply the full current SHA for each PR authorized for a repair. Use a
+report-only pass for held PRs and omit them from the allowlist.
+
+```sh
+python3 scripts/check_stuck_work.py --thread "$CONDUCTOR_THREAD_ID" \
+  --apply --allow-pr "123:$AUTHORIZED_PR_HEAD"
+```
+
+Repairs require an open, non-draft, unqueued PR from the same repository and an
+in-house author. A guard repair submits the exact cancelled GitHub Actions job
+after verifying its run, attempt, and PR association. A submitted guard rerun
+defers auto-merge for the rest of that pass. GitHub can reject a rerun if the
+job changed after the snapshot.
+[GitHub job rerun behavior](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+
+Auto-merge repair requires existing squash intent, a configured squash merge
+queue on `main`, a clean merge state, and more than 30 minutes since the gates
+passed, auto-merge was enabled, and the PR was updated. The checker submits
+`enablePullRequestAutoMerge` with `expectedHeadOid` and leaves the prior request
+in place. A refusal or unchanged response is reported for operator review.
+GitHub can check the head at mutation time. The observed queue policy and
+existing intent are snapshot evidence.
+[GitHub auto-merge mutation](https://docs.github.com/en/graphql/reference/pulls#enablepullrequestautomerge)
+
+A local transaction records each repair attempt before the request, including
+requests that later time out. Keep the ledger to prevent repeats. The oldest
+observation records expire at 2,048 entries. At 2,048 repair attempts the ledger
+refuses new mutations and retains dedupe history.
