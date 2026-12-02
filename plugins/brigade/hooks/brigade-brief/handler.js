@@ -20,6 +20,15 @@ function isDirectSession(sessionKey, mainKey) {
     route.length <= 2 && route.every((part) => /^[a-z0-9_-]+$/.test(part) && !routingMarkers.has(part));
 }
 
+// Match OpenClaw's roster lookup normalization for configured IDs.
+function normalizeRosterId(id) {
+  if (typeof id !== "string") return;
+  const trimmed = id.trim();
+  const lowercase = trimmed.toLowerCase();
+  if (/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(trimmed)) return lowercase;
+  return lowercase.replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "main";
+}
+
 function configuredWorkspace(agents, agentId) {
   if (!agents) return;
   const { entries, list, defaults, ownership } = agents;
@@ -32,7 +41,7 @@ function configuredWorkspace(agents, agentId) {
     ? Object.entries(entries ?? {}).map(([id, entry]) => ({ ...entry, id }))
     : list;
   if (!Array.isArray(roster)) return;
-  const matches = roster.filter((entry) => entry?.id === agentId);
+  const matches = roster.filter((entry) => normalizeRosterId(entry?.id) === agentId);
   if (matches.length !== 1) return;
   const [agent] = matches;
   if (agent.workspace?.trim()) return agent.workspace;
