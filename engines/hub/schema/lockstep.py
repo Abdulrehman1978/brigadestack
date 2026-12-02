@@ -299,6 +299,17 @@ def databases(directory: Path):
             if ddl:
                 with closing(sqlite3.connect(directory / f"{name}.raw.db")) as raw:
                     conn.backup(raw)
+            if name == "schema-51-before-rex":
+                # Validate the complete table shape before Python's additive repair too.
+                with closing(sqlite3.connect(directory / "sessions-before-rex.db")) as legacy:
+                    conn.backup(legacy)
+                    yield "sessions-before-rex", legacy
+                # Preserve the previously accepted layout that added cloud context after the provider link.
+                with closing(sqlite3.connect(directory / "sessions-cloud-last-before-rex.db")) as legacy:
+                    conn.backup(legacy)
+                    legacy.execute("ALTER TABLE interactive_sessions DROP COLUMN cloud_context_json")
+                    legacy.execute("ALTER TABLE interactive_sessions ADD COLUMN cloud_context_json TEXT")
+                    yield "sessions-cloud-last-before-rex", legacy
         conn = fleet_hub.init_db(path)
         try:
             yield name, conn
@@ -343,8 +354,8 @@ def databases(directory: Path):
     # Replay their complete old-table shapes, rather than accepting column-wise unions.
     drops = {
         "messages-sealed": ("fleet_messages", ["envelope", "envelope_bytes", "content_state"]),
-        "sessions-cloud": ("interactive_sessions", ["cloud_context_json"]),
-        "sessions-provider": ("interactive_sessions", ["provider_link_json"]),
+        "sessions-cloud": ("interactive_sessions", ["rex_metadata_json", "cloud_context_json"]),
+        "sessions-provider": ("interactive_sessions", ["rex_metadata_json", "provider_link_json"]),
         "events-context": ("events", ["context"]),
         "model-native": ("model_policy", ["t3_model"]),
         "principals-v45": ("fleet_message_principals", ["authorization_enrollment_epoch", "grant_epoch"]),
