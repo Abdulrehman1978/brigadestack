@@ -28,6 +28,8 @@ from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import IO, NamedTuple
 
+from . import dirfd
+
 
 def linux_cgroup_parent() -> Path:
     """Locate this process's cgroup on the standard Linux unified mount."""
@@ -85,7 +87,7 @@ class CellCgroup:
         path.mkdir(mode=0o700)
         directory = killer = -1
         try:
-            directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            directory = os.open(path, dirfd.directory_flags())
             if os.fstat(directory).st_uid != os.geteuid():
                 raise OSError(errno.EPERM, "cell cgroup ownership could not be verified")
             killer = os.open("cgroup.kill", os.O_WRONLY | os.O_NOFOLLOW, dir_fd=directory)
