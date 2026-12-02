@@ -23,6 +23,7 @@ covers incomplete data, a failed or unconfirmed repair, and invalid arguments.
 | `workflow_guard_cancelled` | The latest identifiable Workflow guard job on the exact head is cancelled. A later pending job supersedes an earlier cancellation. |
 | `one_shot_rearmed` | More than three changes to a one-shot task's `runAt` were observed. The count is a lower bound and misses edits between passes and before the first pass. Execution count is reported separately. |
 | `stale_pr_watch` | More than 30 minutes have elapsed since the newest of the watch start, visible PR and check activity, and the last observed change to the PR fingerprint. A T3 sync timestamp does not measure work. |
+| `watch_repository_out_of_scope` | T3 watches a GitHub PR in another repository. The watch counts as a wake. Its activity is outside the single-repository GitHub snapshot. |
 | `conductor_without_wake` | A selected, ended conductor has an open linked PR, pending request, or pending task and no observed wake. T3 watches, enabled schedules pending dispatch, local and verified remote delegates, and explicit thread waits count as wakes. |
 
 A one-shot schedule can still be marked enabled after it runs. When T3 has
@@ -40,8 +41,10 @@ One fresh Octopool GraphQL read covers up to 30 open PRs against
 `escoffier-labs/brigadestack:main` and 100 contexts per current head. The checker
 uses `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`. It reads up to 500 schedule
 rows and at most 40 T3 thread snapshots, including delegates. Watch activity
-coverage follows the GitHub query scope. A watch outside it, ambiguous check
-history, missing source, truncated page, or fewer than 300 remaining GraphQL
+coverage follows the GitHub query scope. Other GitHub repositories are listed
+for information, and the Watcher notifier deduplicates the notice for each
+watch. A missing activity snapshot for a watch in this repository, ambiguous
+check history, missing source, truncated page, or fewer than 300 remaining GraphQL
 points makes coverage incomplete and disables repairs. The report describes
 what these sources can establish at their respective observation times.
 

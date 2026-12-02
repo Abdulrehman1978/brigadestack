@@ -759,10 +759,27 @@ def inspect_thread(report, t3, thread, schedules, prs, state):
             open_count += 1
             if link.get("watching") is True:
                 wakes.add("pr_watch")
-                same_repo = link.get("host") == HOST and str(link.get("repository", "")).casefold() == REPO
+                repository = link.get("repository")
                 number = link.get("number")
-                snapshot = prs.get(number) if same_repo and type(number) is int else None
-                watch_status(report, state, link, snapshot, thread_id)
+                valid_github_watch = (
+                    link.get("host") == HOST
+                    and isinstance(repository, str)
+                    and re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", repository)
+                    and type(number) is int
+                    and number > 0
+                )
+                if valid_github_watch and repository.casefold() != REPO:
+                    report.add(
+                        "watch_repository_out_of_scope",
+                        "This watch can wake the conductor. Its PR activity is outside the checker repository.",
+                        thread=thread_id,
+                        pr=number,
+                        repository=repository.casefold(),
+                        watch_started_at=stamp(timestamp(link.get("watchStartedAt"))),
+                    )
+                else:
+                    snapshot = prs.get(number) if valid_github_watch else None
+                    watch_status(report, state, link, snapshot, thread_id)
             elif link.get("watching") is not False:
                 pr_unknown = True
         elif status not in ("closed", "merged"):

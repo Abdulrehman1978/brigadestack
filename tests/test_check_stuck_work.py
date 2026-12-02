@@ -392,6 +392,37 @@ def test_watch_staleness_uses_activity_not_synced_at(invoke):
 
 
 @pytest.mark.parametrize(
+    ("repository", "expected", "complete"),
+    [
+        ("example/Other-Repo", "watch_repository_out_of_scope", True),
+        (REPO, "watch_activity_unavailable", False),
+        ("", "watch_activity_unavailable", False),
+    ],
+)
+def test_watch_activity_coverage_is_scoped_to_the_repository(invoke, repository, expected, complete):
+    run, _ = invoke
+    watch = {
+        "number": 32,
+        "host": "github.com",
+        "repository": repository,
+        "state": "open",
+        "watching": True,
+        "watchStartedAt": BEFORE,
+    }
+    code, result, calls = run([], threads={"conductor": thread(pullRequests=[watch], openPullRequestCount=1)})
+    assert code == (0 if complete else 2)
+    assert result["coverage_complete"] is complete
+    assert result["threads"][0]["wakes"] == ["pr_watch"]
+    (finding,) = result["findings"]
+    assert finding["code"] == expected
+    if complete:
+        assert finding["repository"] == repository.casefold()
+        assert finding["watch_started_at"] == BEFORE
+    assert sum(argv[0] == "octopool" for argv in calls) == 1
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize(
     ("fields", "child", "disposition", "wake"),
     [
         ({}, None, "finished_no_inflight", None),
