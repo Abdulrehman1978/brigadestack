@@ -92,6 +92,7 @@ def run(tmp_path, state, *, repository="escoffier-labs/brigadestack", repository
             "npm_execpath": str(cli),
             "NODE_OPTIONS": "--require=" + str(FEASIBILITY / "fixtures/compat-provenance-preload.cjs"),
             "GITHUB_SHA": "a" * 40,
+            "GITHUB_REF": f"refs/tags/v{VERSION}",
             "GITHUB_REPOSITORY": repository,
             "GITHUB_REPOSITORY_ID": repository_id,
         },

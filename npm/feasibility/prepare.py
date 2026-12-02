@@ -303,7 +303,7 @@ def build_payload(output: Path, runtime: dict, identity: dict, paths: list[str])
     def git(*args: str) -> bytes:
         return subprocess.check_output(["git", "-C", str(REPO), *args])
 
-    commit = git("rev-parse", f"{tag}^{{commit}}").decode().strip()
+    commit = git("rev-parse", f"refs/tags/{tag}^{{commit}}").decode().strip()
     if commit != pin["sourceCommit"] or not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("stable release tag commit mismatch")
     build = output / "build"
@@ -531,7 +531,19 @@ def companion_package_manifest(runtime: dict, platform: str) -> dict:
     return manifest
 
 
-def verify_artifacts(output: Path, *, candidate: bool = False) -> dict:
+def tagged_runtime(runtime: dict, pin: dict, commit: str) -> dict:
+    tag = pin["releaseTag"]
+    version = tag.removeprefix("v")
+    if (
+        not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag)
+        or pin["sourceCommit"] != commit
+        or pin["distribution"] != LAUNCHER_PACKAGE
+    ):
+        raise ValueError("qualified npm release pin must match the exact stable packaging commit")
+    return {**runtime, "version": version, "payloadVersion": version, "payloadWheel": pin}
+
+
+def verify_artifacts(output: Path, *, candidate: bool = False, release_pin: dict | None = None) -> dict:
     """Bind original archives to clean source and stable pins or candidate bytes."""
     metadata = json.loads((output / "artifacts.json").read_text())
     source, paths = source_snapshot(False)
@@ -540,6 +552,10 @@ def verify_artifacts(output: Path, *, candidate: bool = False) -> dict:
             raise ValueError(f"packaging source mismatch: {key}")
     runtime = metadata["runtime"]
     reviewed = json.loads((SOURCE / "runtime.json").read_text())
+    if release_pin is not None:
+        reviewed = tagged_runtime(reviewed, release_pin, source["sourceCommit"])
+        if metadata.get("sourceRef") != "refs/tags/" + release_pin["releaseTag"]:
+            raise ValueError("packaging source ref mismatch")
     expected_runtime = candidate_runtime(reviewed, source) if candidate else reviewed
     if {key: value for key, value in runtime.items() if key != "payload"} != expected_runtime:
         raise ValueError("runtime differs from reviewed source")
@@ -563,6 +579,7 @@ def verify_artifacts(output: Path, *, candidate: bool = False) -> dict:
         or payload["sha256"] != pin["sha256"]
         or payload["componentManifestSha256"] != pin["componentManifest"]["sha256"]
         or payload["distribution"] != pin["distribution"]
+        or payload["version"] != runtime["payloadVersion"]
         or payload["wheel"] != wheel_filename(pin["distribution"], runtime["payloadVersion"])
     ):
         raise ValueError("stable payload pin identity mismatch")
@@ -686,14 +703,19 @@ def main() -> None:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--verify-artifacts", type=Path)
     parser.add_argument("--allow-dirty", action="store_true", help="local evidence only, records dirty provenance")
+    parser.add_argument("--release-pin", type=json.loads, help="qualified stable tag's JSON wheel and manifest pin")
     parser.add_argument(
         "--stamp-publishing-repository", action="store_true", help="stamp stable archives for publication"
     )
     args = parser.parse_args()
+    if args.release_pin is not None and (args.candidate or args.allow_dirty):
+        parser.error("--release-pin requires clean stable source")
     if args.stamp_publishing_repository and (args.out is None or args.candidate or args.verify_artifacts):
         parser.error("--stamp-publishing-repository requires a stable archive build with --out")
     if args.verify_artifacts:
-        metadata = verify_artifacts(args.verify_artifacts.resolve(), candidate=args.candidate)
+        metadata = verify_artifacts(
+            args.verify_artifacts.resolve(), candidate=args.candidate, release_pin=args.release_pin
+        )
         print(json.dumps({"status": "verified", "sourceCommit": metadata["sourceCommit"], "archives": 6}))
         return
     if args.out is None:
@@ -719,6 +741,9 @@ def main() -> None:
     packages = output / "packages"
     packages.mkdir(exist_ok=True)
     runtime = json.loads((SOURCE / "runtime.json").read_text())
+    if args.release_pin is not None:
+        runtime = tagged_runtime(runtime, args.release_pin, identity["sourceCommit"])
+        identity["sourceRef"] = "refs/tags/" + args.release_pin["releaseTag"]
     for platform, pin in runtime["platforms"].items():
         if not isinstance(pin.get("binarySha256"), str) or len(pin["binarySha256"]) != 64:
             raise ValueError(f"missing executable SHA-256 pin: {platform}")
@@ -783,12 +808,12 @@ def main() -> None:
     (launcher / "launcher.cjs").chmod(0o755)
     (launcher / "wheel").mkdir()
     shutil.copyfile(wheel, launcher / "wheel" / wheel.name)
-    if args.candidate or repository_url is not None:
+    if args.candidate or args.release_pin is not None or repository_url is not None:
         manifest = json.loads((launcher / "package.json").read_text())
-        if args.candidate:
+        if args.candidate or args.release_pin is not None:
             manifest["version"] = runtime["version"]
             manifest["optionalDependencies"] = {p["package"]: runtime["version"] for p in runtime["platforms"].values()}
-        elif repository_url is not None:
+        if repository_url is not None:
             stamp_repository(manifest, repository_url)
         write_json(launcher / "package.json", manifest)
     write_json(launcher / "runtime.json", runtime)

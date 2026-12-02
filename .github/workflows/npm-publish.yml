@@ -1,23 +1,15 @@
 name: Stable npm publication
 
 on:
-  workflow_dispatch:
-    inputs:
-      expected_sha:
-        description: Exact reviewed npm promotion commit on main
-        required: true
-        type: string
-      release_tag:
-        description: Qualified Python release tag
-        required: true
-        default: v0.33.0
-        type: string
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: read
 
 concurrency:
-  group: stable-npm-publication-0.33.0
+  group: stable-npm-publication-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -27,9 +19,16 @@ defaults:
 jobs:
   build:
     # A name is only a label: a new repository that reuses the old name after the rename must not publish.
-    if: github.repository_id == '1238165856'
+    if: github.repository_id == '1238165856' && github.ref_type == 'tag' && github.ref_protected && github.event.created && !github.event.deleted && !github.event.forced
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 65
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      version: ${{ steps.release.outputs.version }}
+      registry-spec: ${{ steps.release.outputs.registrySpec }}
+      identity: ${{ steps.release.outputs.identity }}
+      snapshot: ${{ steps.release.outputs.snapshot }}
+      pin: ${{ steps.release.outputs.pin }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         env:
@@ -37,19 +36,17 @@ jobs:
           GIT_CONFIG_KEY_0: core.autocrlf
           GIT_CONFIG_VALUE_0: 'false'
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Require exact main dispatch and stable release tag
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12'
+      - name: Qualify the exact stable tag, published assets, attestation and wheel pin
+        id: release
         env:
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_SHA" = "$EXPECTED_SHA"
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test "$RELEASE_TAG" = v0.33.0
-          test "$(git rev-parse "$RELEASE_TAG^{commit}")" = 6117a9ff1512af7bb99d4d99d4c340b5575a8ee7
-          test -z "$(git status --porcelain --untracked-files=all)"
+          GH_TOKEN: ${{ github.token }}
+        run: python npm/feasibility/stable_release.py
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24.22.0'
@@ -58,9 +55,6 @@ jobs:
           npm install --global npm@11.19.1 --ignore-scripts
           test "$(node --version)" = v24.22.0
           test "$(npm --version)" = 11.19.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
-        with:
-          python-version: '3.12'
       - name: Verify real source provenance cryptography
         shell: bash
         run: >-
@@ -68,27 +62,20 @@ jobs:
           --argv-json '["node","--test","npm/feasibility/provenance.test.cjs"]'
           --timeout 300 --capture brigade-work
       - name: Build six stable payload archives once from clean source
+        env:
+          RELEASE_PIN: ${{ steps.release.outputs.pin }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
-          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--stamp-publishing-repository","--out",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
+          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--release-pin",process.env.RELEASE_PIN,"--stamp-publishing-repository","--out",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 600 --capture brigade-work
       - name: Verify stable payload and packaging identities against clean source
+        env:
+          RELEASE_PIN: ${{ steps.release.outputs.pin }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
+          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--release-pin",process.env.RELEASE_PIN,"--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 120 --capture brigade-work
-      - name: Verify release-generated manifest attestation
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          manifest="$RUNNER_TEMP/npm-artifacts/build/component-manifest-v1.json"
-          # The release was attested under the repository name it recorded (one of the two accepted
-          # names), so the signer workflow follows the manifest, not a fixed slug.
-          repository=$(python scripts/verify_component_manifest_provenance.py --manifest "$manifest" --print-repository)
-          gh attestation verify "$manifest" --repo "$repository" --signer-workflow "$repository/.github/workflows/publish.yml" --format json > "$RUNNER_TEMP/attestation.json"
-          # A name is only a label: require the certificate to name the Brigade repository ID.
-          python scripts/verify_component_manifest_provenance.py --check-attestation-json "$RUNNER_TEMP/attestation.json"
       # Retained artifacts in this public repository are public, not confidential.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -113,6 +100,8 @@ jobs:
 
   acceptance:
     needs: build
+    env:
+      RELEASE_PIN: ${{ needs.build.outputs.pin }}
     strategy:
       fail-fast: false
       matrix:
@@ -131,6 +120,7 @@ jobs:
           GIT_CONFIG_KEY_0: core.autocrlf
           GIT_CONFIG_VALUE_0: 'false'
         with:
+          ref: ${{ needs.build.outputs.commit }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -151,7 +141,7 @@ jobs:
       - name: Verify stable payload and packaging identities against clean source
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
+          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--release-pin",process.env.RELEASE_PIN,"--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 120 --capture brigade-work
       - name: Full native npm and npx acceptance with fresh private HOME and Node-only PATH
         run: |
@@ -199,6 +189,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.build.outputs.commit }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -216,20 +207,24 @@ jobs:
         with:
           name: stable-npm-release-archives
           path: ${{ runner.temp }}/npm-artifacts
-      - name: Bind original archives to exact main source before registry writes
+      - name: Bind original archives to the qualified tag source before registry writes
         env:
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_PIN: ${{ needs.build.outputs.pin }}
         run: |
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_SHA" = "$EXPECTED_SHA"
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test "$RELEASE_TAG" = v0.33.0
-          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--release-pin",process.env.RELEASE_PIN,"--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 120 --capture brigade-work
+      - name: Recheck the qualified release immediately before registry writes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_IDENTITY: ${{ needs.build.outputs.identity }}
+          RELEASE_SNAPSHOT: ${{ needs.build.outputs.snapshot }}
+        run: python npm/feasibility/stable_release.py --recheck
       - name: Publish original companions then launcher with mandatory provenance
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          argv=$(node -e 'process.stdout.write(JSON.stringify(["node","npm/feasibility/publish.cjs","--artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
+          argv=$(node -e 'process.stdout.write(JSON.stringify(["node","npm/feasibility/publish.cjs","--version",process.env.VERSION,"--artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 6300 --capture brigade-work
       - name: Retain publisher verification receipts
         if: always()
@@ -244,7 +239,10 @@ jobs:
           if-no-files-found: warn
 
   registry-acceptance:
-    needs: publish
+    needs: [build, publish]
+    env:
+      RELEASE_PIN: ${{ needs.build.outputs.pin }}
+      REGISTRY_SPEC: ${{ needs.build.outputs.registry-spec }}
     strategy:
       fail-fast: false
       matrix:
@@ -263,6 +261,7 @@ jobs:
           GIT_CONFIG_KEY_0: core.autocrlf
           GIT_CONFIG_VALUE_0: 'false'
         with:
+          ref: ${{ needs.build.outputs.commit }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -283,11 +282,11 @@ jobs:
       - name: Verify stable payload and packaging identities against clean source
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
+          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--release-pin",process.env.RELEASE_PIN,"--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 120 --capture brigade-work
       - name: Full native npm and npx acceptance with fresh private HOME and Node-only PATH
         run: |
-          argv=$(node -e 'process.stdout.write(JSON.stringify(["node","npm/feasibility/acceptance.cjs","--artifacts",process.env.RUNNER_TEMP+"/npm-artifacts","--out",process.env.RUNNER_TEMP+"/npm-receipts","--expected-platform","${{ matrix.platform }}","--registry-spec","brigadestack@0.33.0"]))')
+          argv=$(node -e 'process.stdout.write(JSON.stringify(["node","npm/feasibility/acceptance.cjs","--artifacts",process.env.RUNNER_TEMP+"/npm-artifacts","--out",process.env.RUNNER_TEMP+"/npm-receipts","--expected-platform","${{ matrix.platform }}","--registry-spec",process.env.REGISTRY_SPEC]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 900 --capture brigade-work
           python - <<'PYCODE'
           import json, os
@@ -336,10 +335,12 @@ jobs:
       id-token: write
     env:
       COMPAT_DIR: distribution/escoffier-labs-brigade/npm
+      VERSION: ${{ needs.build.outputs.version }}
       npm_config_registry: https://registry.npmjs.org/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.build.outputs.commit }}
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -350,37 +351,18 @@ jobs:
           npm install --global npm@11.19.1 --ignore-scripts
           test "$(node --version)" = v24.22.0
           test "$(npm --version)" = 11.19.1
-      - name: Bind to the exact main source before registry writes
-        env:
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
+      - name: Check the compatibility package template
         run: |
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_SHA" = "$EXPECTED_SHA"
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test -z "$(git status --porcelain --untracked-files=all)"
-      - name: Read compatibility identity and require the exact brigadestack pin
-        id: identity
-        run: |
-          version=$(node - "$COMPAT_DIR/package.json" npm/feasibility/runtime.json npm/feasibility/package.json <<'JS'
+          node - "$COMPAT_DIR/package.json" <<'JS'
           const assert = require('node:assert/strict');
           const fs = require('node:fs');
-          const [manifest, runtime, launcher] = process.argv.slice(2, 5).map(file => JSON.parse(fs.readFileSync(file, 'utf8')));
+          const manifest = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
           assert.equal(manifest.name, '@escoffier-labs/brigade');
-          assert.match(manifest.version, /^\d+\.\d+\.\d+$/, 'compatibility package publishes stable versions only');
-          // RELEASE.md section 8 bumps all three together in the promotion PR, and a test gates it on the PR.
-          assert.equal(manifest.version, runtime.version, 'compatibility version must equal npm/feasibility/runtime.json version');
-          assert.equal(manifest.version, launcher.version, 'compatibility version must equal npm/feasibility/package.json version');
           assert.deepEqual(manifest.dependencies, {brigadestack: manifest.version});
           assert.deepEqual(manifest.bin, {brigade: 'launcher.cjs'});
           assert.deepEqual(manifest.files, ['launcher.cjs', 'README.md', 'LICENSE']);
-          process.stdout.write(manifest.version);
           JS
-          )
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "@escoffier-labs/brigade@$version depends on brigadestack@$version"
       - name: Require the published dependency, and a version above latest unless it is already live
-        env:
-          VERSION: ${{ steps.identity.outputs.version }}
         run: |
           test "$(npm view "brigadestack@$VERSION" version)" = "$VERSION"
           versions=$(npm view @escoffier-labs/brigade versions --json)
@@ -408,8 +390,6 @@ jobs:
         working-directory: ${{ env.COMPAT_DIR }}
         run: node --test launcher.test.cjs
       - name: Pack and check the compatibility-only payload
-        env:
-          VERSION: ${{ steps.identity.outputs.version }}
         run: |
           out="$RUNNER_TEMP/escoffier-brigade-npm"
           stage="$RUNNER_TEMP/escoffier-brigade-npm-package"
@@ -418,13 +398,11 @@ jobs:
           issues_url="${issues_url%.git}/issues"
           mkdir -p "$out"
           cp -R "$COMPAT_DIR" "$stage"
-          (cd "$stage" && npm pkg set "repository.url=$repository_url" "bugs.url=$issues_url" && npm pack --ignore-scripts --pack-destination "$out")
+          (cd "$stage" && npm pkg set "version=$VERSION" "dependencies.brigadestack=$VERSION" "repository.url=$repository_url" "bugs.url=$issues_url" && npm pack --ignore-scripts --pack-destination "$out")
           test "$(ls "$out")" = "escoffier-labs-brigade-$VERSION.tgz"
           entries=$(tar -tzf "$out/escoffier-labs-brigade-$VERSION.tgz" | LC_ALL=C sort | tr '\n' ' ')
           test "$entries" = 'package/LICENSE package/README.md package/launcher.cjs package/package.json '
       - name: Install the tarball with its real dependency and exercise the command
-        env:
-          VERSION: ${{ steps.identity.outputs.version }}
         run: |
           prefix="$RUNNER_TEMP/escoffier-brigade-smoke"
           npm install --global --prefix "$prefix" "$RUNNER_TEMP/escoffier-brigade-npm/escoffier-labs-brigade-$VERSION.tgz"
@@ -433,9 +411,16 @@ jobs:
           printf '%s\n' "$reported"
           test "$reported" = "brigade $VERSION"
           "$prefix/bin/brigade" --help
-      - name: Publish the checked tarball with provenance and reconcile the registry
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.12'
+      - name: Recheck the qualified release immediately before registry writes
         env:
-          VERSION: ${{ steps.identity.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_IDENTITY: ${{ needs.build.outputs.identity }}
+          RELEASE_SNAPSHOT: ${{ needs.build.outputs.snapshot }}
+        run: python npm/feasibility/stable_release.py --recheck
+      - name: Publish the checked tarball with provenance and reconcile the registry
         run: node npm/feasibility/publish-compat.cjs --tarball "$RUNNER_TEMP/escoffier-brigade-npm/escoffier-labs-brigade-$VERSION.tgz" --name @escoffier-labs/brigade --version "$VERSION"
 
   release-gate:

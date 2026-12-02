@@ -6,7 +6,7 @@ const os=require('node:os');
 const crypto=require('node:crypto');
 const assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
-const {resolveNpmCli,createVerifier,publishingIdentity,publishingPackageRepositoryUrl,assertPublishingArchiveRepository}=require('./provenance.cjs');
+const {resolveNpmCli,createVerifier,publishingIdentity,publishingPackageRepositoryUrl,assertPublishingArchiveRepository,stableRef}=require('./provenance.cjs');
 const {readbackDelays}=require('./readback.cjs');
 const index=process.argv.indexOf('--artifacts');
 assert.ok(index>=0 && process.argv[index+1],'--artifacts required');
@@ -26,7 +26,13 @@ assert.equal(metadata.sourceCommit,process.env.GITHUB_SHA,'artifact packaging co
 const version=metadata.runtime.version;
 // Fails before any registry read unless the run is in the Brigade repository (by immutable ID) on an accepted name.
 const repositoryUrl=publishingPackageRepositoryUrl(process.env);
-assert.equal(version,'0.33.0');assert.equal(metadata.runtime.payloadVersion,version);
+const versionIndex=process.argv.indexOf('--version');
+assert.ok(versionIndex>=0 && process.argv[versionIndex+1],'--version required');
+assert.equal(version,process.argv[versionIndex+1],'archive version must match the qualified release');
+const ref=stableRef(version);
+assert.equal(metadata.sourceRef,ref,'artifact source ref must match the qualified release');
+assert.equal(process.env.GITHUB_REF,ref,'publishing ref must match the qualified release');
+assert.equal(metadata.runtime.payloadVersion,version);
 const artifacts=metadata.artifacts;
 assert.equal(artifacts.length,6);assert.equal(new Set(artifacts.map(a=>a.name)).size,6);
 const companions=artifacts.filter(a=>a.platform),launchers=artifacts.filter(a=>!a.platform);

@@ -47,10 +47,10 @@ def test_retired_npm_bridge_workflow_is_gone_and_one_workflow_publishes_every_np
         assert jobs[name]["permissions"] == {"contents": "read", "id-token": "write"}
     # The compatibility package depends on exactly the brigadestack version this run published.
     assert set(jobs["publish-compat"]["needs"]) == {"build", "registry-acceptance"}
-    assert jobs["registry-acceptance"]["needs"] == "publish"
+    assert jobs["registry-acceptance"]["needs"] == ["build", "publish"]
     assert "publish-compat" in jobs["release-gate"]["needs"]
     steps = "\n".join(step.get("run", "") for step in jobs["publish-compat"]["steps"])
-    assert 'test "$GITHUB_SHA" = "$EXPECTED_SHA"' in steps
+    assert "stable_release.py --recheck" in steps
     assert 'npm view "brigadestack@$VERSION" version' in steps
     assert jobs["publish-compat"]["env"]["COMPAT_DIR"] == "distribution/escoffier-labs-brigade/npm"
     # A rerun reconciles integrity and provenance in the publisher instead of a bare publish, and the
@@ -58,7 +58,7 @@ def test_retired_npm_bridge_workflow_is_gone_and_one_workflow_publishes_every_np
     assert "node npm/feasibility/publish-compat.cjs" in steps
     assert "npm publish" not in steps
     assert "bump ${process.env.COMPAT_DIR}" not in steps
-    assert "npm/feasibility/runtime.json" in steps and "npm/feasibility/package.json" in steps
+    assert 'npm pkg set "version=$VERSION" "dependencies.brigadestack=$VERSION"' in steps
     publisher = (ROOT / "npm/feasibility/publish-compat.cjs").read_text()
     assert "--provenance" in publisher and "Immutable registry integrity mismatch" in publisher
 
@@ -338,10 +338,9 @@ def test_npm_real_package_is_brigadestack_with_both_commands():
     assert all(name.startswith("@escoffier-labs/brigade-uv-") for name in manifest["optionalDependencies"])
 
 
-def test_npm_compat_package_is_tied_to_the_npm_promotion_files_not_pyproject():
-    # npm publishes after RELEASE.md section 5b already bumped pyproject.toml, and the npm pin in
-    # runtime.json moves later in the section 8 promotion PR. The compatibility package must move
-    # with that promotion: version, exact brigadestack pin, runtime.json and the launcher manifest.
+def test_checked_in_npm_templates_keep_their_offline_fixture_versions_aligned():
+    # Stable publication stamps the tag on staged manifests. The checked-in defaults
+    # still agree for local historical builds and compatibility candidate checks.
     manifest = json.loads((NPM_COMPAT / "package.json").read_text())
     runtime = json.loads((NPM_REAL / "runtime.json").read_text())
     launcher = json.loads((NPM_REAL / "package.json").read_text())
@@ -362,6 +361,41 @@ def test_npm_compat_package_declares_its_own_bin_and_payload():
     assert manifest["files"] == ["launcher.cjs", "README.md", "LICENSE"]
     assert manifest["engines"]["node"] == ">=22"
     assert manifest["repository"]["directory"] == "distribution/escoffier-labs-brigade/npm"
+
+
+def test_npm_compat_workflow_packs_the_exact_stable_version_offline(tmp_path):
+    if not all(shutil.which(tool) for tool in ("bash", "node", "npm", "tar")):
+        pytest.skip("bash, Node, npm and tar are required for the offline packaging fixture")
+    workflow = _load_workflow_yaml(ROOT / ".github/workflows/npm-publish.yml")
+    pack = next(
+        step["run"]
+        for step in workflow["jobs"]["publish-compat"]["steps"]
+        if step.get("name") == "Pack and check the compatibility-only payload"
+    )
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", pack],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "RUNNER_TEMP": str(tmp_path),
+            "COMPAT_DIR": str(NPM_COMPAT),
+            "VERSION": "12.0.34",
+            "GITHUB_REPOSITORY": "escoffier-labs/brigadestack",
+            "GITHUB_REPOSITORY_ID": "1238165856",
+            "npm_config_offline": "true",
+            "npm_config_cache": str(tmp_path / "npm-cache"),
+        },
+        check=True,
+        timeout=30,
+    )
+    with tarfile.open(tmp_path / "escoffier-brigade-npm/escoffier-labs-brigade-12.0.34.tgz") as tar:
+        entry = tar.extractfile("package/package.json")
+        assert entry is not None
+        manifest = json.load(entry)
+    assert manifest["name"] == "@escoffier-labs/brigade"
+    assert manifest["version"] == "12.0.34"
+    assert manifest["dependencies"] == {"brigadestack": "12.0.34"}
+    assert manifest["repository"]["url"] == "git+https://github.com/escoffier-labs/brigadestack.git"
 
 
 def test_npm_compat_launcher_resolves_brigadestack_not_itself():

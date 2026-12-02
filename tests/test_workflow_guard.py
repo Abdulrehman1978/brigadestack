@@ -957,6 +957,7 @@ TRANSITIVE_INPUTS = {
     ),
     "npm/feasibility/publish-compat.cjs": ("npm/feasibility/provenance.cjs", "npm/feasibility/readback.cjs"),
     "npm/feasibility/publish.cjs": ("npm/feasibility/provenance.cjs", "npm/feasibility/readback.cjs"),
+    "npm/feasibility/stable_release.py": ("scripts/verify_component_manifest_provenance.py", "pyproject.toml"),
     "scripts/check_size_ratchet_baseline.py": ("tests/test_module_size_ratchet.py",),
     "scripts/ci_hub_select.py": ("scripts/ci_hub_paths.yml",),
     "scripts/ci_shadow_report.py": ("scripts/ci_selection_core.py", "scripts/ci_test_selection.py"),

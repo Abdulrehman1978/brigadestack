@@ -1,0 +1,1 @@
+- Publish the seven stable npm packages from the release tag after verifying the published release assets, component attestation, and Python wheel for that tag.
