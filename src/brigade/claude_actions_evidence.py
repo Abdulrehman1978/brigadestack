@@ -1,16 +1,18 @@
-"""Pure offline run evidence for a caller-confirmed Claude Action workflow.
+"""Offline run evidence for a caller-confirmed Claude Action workflow.
 
 Confirmation belongs to workflow discovery. Names, execution success and PR
 associations cannot confirm an action, a completed review or current PR coverage.
-This module performs no discovery, IO, persistence or cloud admission.
+Normalization is pure. History uses a caller-owned SQLite connection.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Literal, cast
 from urllib.parse import urlsplit
@@ -25,6 +27,7 @@ AssociationState = Literal["complete", "partial", "unknown"]
 
 MAX_PULL_REQUESTS = 20
 MAX_PROVIDER_ID = (1 << 63) - 1
+MAX_HISTORY_ROWS = 100
 _STATUSES = {"queued", "in_progress", "completed", "requested", "waiting", "pending"}
 _CONCLUSIONS = {"success", "failure", "cancelled", "skipped", "timed_out", "neutral", "action_required", "stale"}
 _REPOSITORY = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100}")
@@ -63,6 +66,12 @@ def _provider_id(value: object) -> int | None:
 def _sha(value: object) -> str | None:
     text = _text(value, 40)
     return text.lower() if text is not None and _SHA.fullmatch(text) else None
+
+
+def _head_relation(head: str | None, current: str | None) -> HeadRelation:
+    if head is None or current is None:
+        return "unknown"
+    return "current-head" if head == current else "stale-head"
 
 
 def _timestamp(value: object) -> str | None:
@@ -237,10 +246,6 @@ def normalize_run(
         RunConclusion, conclusion_text if status == "completed" and conclusion_text in _CONCLUSIONS else "unknown"
     )
     head = _sha(run.get("head_sha"))
-    current = _sha(current_head_sha)
-    relation: HeadRelation = "unknown"
-    if head is not None and current is not None:
-        relation = "current-head" if head == current else "stale-head"
     prs, prs_state, prs_truncated = _associations(run.get("pull_requests"), workflow.repository)
     event = _text(run.get("event"), 64)
     if event is not None and re.fullmatch(r"[a-z][a-z0-9_]*", event) is None:
@@ -252,7 +257,7 @@ def normalize_run(
         event=event,
         branch=_text(run.get("head_branch"), 255),
         head_sha=head,
-        head_relation=relation,
+        head_relation=_head_relation(head, _sha(current_head_sha)),
         status=status,
         conclusion=conclusion,
         observed_at=observed,
@@ -266,3 +271,128 @@ def normalize_run(
         pull_requests_truncated=prs_truncated,
         runner_kind=runner_kind,
     )
+
+
+@dataclass(frozen=True)
+class ActionRunHistory:
+    """Latest attempt snapshots in the repository and for the requested PR head."""
+
+    recent: tuple[ActionRunEvidence, ...]
+    current: tuple[ActionRunEvidence, ...]
+
+
+def ensure_run_history_schema(conn: sqlite3.Connection) -> None:
+    """Initialize history in the caller's database without managing transactions."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS claude_action_runs (
+            repository TEXT NOT NULL,
+            run_id INTEGER NOT NULL,
+            run_attempt INTEGER NOT NULL,
+            observed_order TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            PRIMARY KEY (repository, run_id, run_attempt)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS claude_action_runs_recent "
+        "ON claude_action_runs(repository, observed_order DESC, run_id DESC, run_attempt DESC)"
+    )
+
+
+def store_run_observation(
+    conn: sqlite3.Connection,
+    run: Mapping[str, object],
+    *,
+    workflow: ConfirmedWorkflow,
+    observed_at: str,
+    runner_kind: RunnerKind = "unknown",
+) -> None:
+    """Normalize and store one observation without committing or closing the connection.
+
+    Only a strictly newer observation with consistent attempt provenance can
+    replace a snapshot. A known run SHA cannot be overwritten or erased.
+    """
+    evidence = normalize_run(run, workflow=workflow, observed_at=observed_at, runner_kind=runner_kind)
+    payload = asdict(evidence)
+    for field in ("head_relation", "review_state", "findings_state", "merge_readiness"):
+        del payload[field]
+    # Strip Z so a whole second sorts before the same second with a fraction.
+    conn.execute(
+        """
+        INSERT INTO claude_action_runs (repository, run_id, run_attempt, observed_order, payload)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(repository, run_id, run_attempt) DO UPDATE SET
+            observed_order = excluded.observed_order, payload = excluded.payload
+        WHERE excluded.observed_order > claude_action_runs.observed_order
+          AND json_extract(excluded.payload, '$.workflow.workflow_id')
+              = json_extract(claude_action_runs.payload, '$.workflow.workflow_id')
+          AND json_extract(excluded.payload, '$.workflow.revision')
+              = json_extract(claude_action_runs.payload, '$.workflow.revision')
+          AND (json_extract(claude_action_runs.payload, '$.head_sha') IS NULL
+               OR json_extract(excluded.payload, '$.head_sha')
+                  = json_extract(claude_action_runs.payload, '$.head_sha'))
+        """,
+        (*evidence.identity, evidence.observed_at.removesuffix("Z"), json.dumps(payload, separators=(",", ":"))),
+    )
+
+
+def _load_snapshot(payload: str, current_head: str | None) -> ActionRunEvidence:
+    data = json.loads(payload)
+    data["workflow"] = ConfirmedWorkflow(**data["workflow"])
+    data["pull_requests"] = tuple(PullRequestAssociation(**association) for association in data["pull_requests"])
+    return ActionRunEvidence(**data, head_relation=_head_relation(data["head_sha"], current_head))
+
+
+def load_run_history(
+    conn: sqlite3.Connection,
+    *,
+    repository: str,
+    pull_request: int | None,
+    current_head_sha: str | None,
+    limit: int = 50,
+) -> ActionRunHistory:
+    """Read independently bounded recent and current snapshots in one SQLite read.
+
+    Current requires the trusted PR number and head, a matching run SHA, and a
+    complete provider association for that PR with the same head SHA.
+    """
+    repo = _repository(repository)
+    pr = _provider_id(pull_request)
+    head = _sha(current_head_sha)
+    if repo is None or (pull_request is not None and pr is None) or (current_head_sha is not None and head is None):
+        raise ActionEvidenceError("history requires a valid repository and explicit PR and head context")
+    if type(limit) is not int or not 1 <= limit <= MAX_HISTORY_ROWS:
+        raise ActionEvidenceError("history limit must be a bounded positive integer")
+
+    recent: list[ActionRunEvidence] = []
+    current: list[ActionRunEvidence] = []
+    for is_current, payload in conn.execute(
+        """
+        WITH recent AS (
+            SELECT payload, observed_order, run_id, run_attempt FROM claude_action_runs
+            WHERE repository = :repo
+            ORDER BY observed_order DESC, run_id DESC, run_attempt DESC LIMIT :limit
+        ), current AS (
+            SELECT payload, observed_order, run_id, run_attempt FROM claude_action_runs
+            WHERE repository = :repo AND json_extract(payload, '$.head_sha') = :head
+              AND json_extract(payload, '$.pull_requests_state') = 'complete'
+              AND EXISTS (
+                  SELECT 1 FROM json_each(payload, '$.pull_requests') AS pr
+                  WHERE json_extract(pr.value, '$.number') = :pr
+                    AND json_extract(pr.value, '$.head_sha') = :head
+              )
+            ORDER BY observed_order DESC, run_id DESC, run_attempt DESC LIMIT :limit
+        ), combined AS (
+            SELECT 0 AS is_current, payload, observed_order, run_id, run_attempt FROM recent
+            UNION ALL
+            SELECT 1, payload, observed_order, run_id, run_attempt FROM current
+        )
+        SELECT is_current, payload FROM combined
+        ORDER BY is_current, observed_order DESC, run_id DESC, run_attempt DESC
+        """,
+        {"repo": repo, "head": head, "pr": pr, "limit": limit},
+    ):
+        (current if is_current else recent).append(_load_snapshot(payload, head))
+    return ActionRunHistory(recent=tuple(recent), current=tuple(current))

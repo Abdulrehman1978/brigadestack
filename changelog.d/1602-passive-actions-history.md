@@ -1,0 +1,1 @@
+- Add caller-owned SQLite history for passive Claude Action run attempts and a bounded readout scoped to a trusted PR and head.

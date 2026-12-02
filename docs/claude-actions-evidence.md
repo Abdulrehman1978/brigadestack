@@ -1,8 +1,7 @@
-# Claude Action run evidence: first slice of #1602
+# Claude Action run evidence and history
 
 `brigade.claude_actions_evidence` normalizes one offline GitHub Actions run
-fixture. It adds no command, importer, storage, Hub schema or runtime dependency.
-Issue #1602 remains open.
+fixture and stores attempt snapshots in a caller-owned SQLite database.
 
 ## Caller contract
 
@@ -22,9 +21,7 @@ errors reject the record without echoing provider values. Unknown fields are
 ignored, including titles, actors, commit messages, logs and transcripts.
 
 The stable identity is `(canonical_repository, run_id, run_attempt)`. Refreshing
-the same attempt preserves this identity. Callers must retain separate attempts
-and decide how newer observations replace snapshots. This module provides no
-history store, freshness ordering or deduplicating importer.
+the same attempt preserves this identity, while reruns have distinct attempts.
 
 ## Evidence semantics and limits
 
@@ -69,12 +66,38 @@ ports, query strings, fragments, encoded paths, mismatched IDs and mutation
 routes are omitted. Canonical PR links are constructed from validated repository
 and PR identities. Nothing follows these links.
 
+## Cross-refresh run history
+
+Call `ensure_run_history_schema(conn)` once when setting up the caller's SQLite
+database. `store_run_observation(conn, fixture, workflow=confirmation,
+observed_at=timestamp, runner_kind=hosting)` applies the same normalizer before
+persisting the allowlisted snapshot. The caller owns the connection, database
+location, transactions and retention.
+
+Each attempt keeps its latest accepted snapshot by caller observation time.
+Identical replays and observations at equal or earlier times leave the stored
+snapshot intact. A newer record with a different workflow ID or definition
+revision for the same attempt also leaves it intact. Once a run SHA is known,
+a newer record must carry that same SHA to update the snapshot. Run history
+keeps one snapshot per attempt across heads.
+
+`load_run_history(conn, repository=repo, pull_request=number,
+current_head_sha=head, limit=50)` returns `recent` repository snapshots and
+`current` snapshots for the trusted PR and head. Each list is bounded
+independently to the requested limit (1 to 100), ordered by descending
+observation time, run ID and attempt. Current eligibility requires the run
+SHA to match the trusted head and a complete provider association list with
+the requested PR and matching association head. Pass `None` for unavailable PR
+or head context to obtain recent history with an empty current result.
+`head_relation` still describes the run SHA comparison only. Review evidence
+belongs to a separate store, and coverage and approval remain unknown.
+
 ## Remaining #1602 acceptance
 
-- Cross-refresh history, refresh ordering and idempotent persistence for run,
-  job and artifact observations. Persistence and CLI/FleetHub readouts remain
-  open. Keep Actions records separate from managed review, Claude cloud adoption
-  and cloud capacity/admission.
+- Workflow definition resolution, history and readouts for job and artifact
+  metadata, and CLI and FleetHub integration remain open. Actions records,
+  managed review, Claude cloud adoption and cloud capacity/admission have
+  separate contracts.
 - General YAML normalization beyond caller-supplied mappings and provider auth
   readiness require supported evidence. Artifact downloads, logs and transcripts
   remain excluded.
