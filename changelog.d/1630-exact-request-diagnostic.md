@@ -1,0 +1,1 @@
+- Add a fixture-backed native T3 diagnostic that reports admission, target reservation, interactive presence freshness, and execution outcome for one retained request.
