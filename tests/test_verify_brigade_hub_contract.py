@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
@@ -198,6 +199,27 @@ def test_hub_contract_holds_on_the_in_repo_hub(tmp_path):
     code, removed = control("cleanup", root=root)
     assert code == 0, removed
     assert not state_dir.exists()
+
+
+def test_worklore_fixture_keeps_placeholders_in_checkout_path_literal(tmp_path):
+    checkout = tmp_path / "checkout-{port}"
+    skill = checkout / "registry" / "skills" / "verify-brigade"
+    shutil.copytree(SKILL_DIR, skill)
+    source = checkout / "src"
+    (source / "brigade").mkdir(parents=True)
+    (source / "brigade" / "__main__.py").touch()
+
+    code, plan = control(
+        "hub-contract",
+        "--worklore-fixture",
+        "--dry-run",
+        root=tmp_path / "state",
+        script=skill / "control-brigade.py",
+    )
+
+    assert code == 0, plan
+    assert str(source.resolve()) in plan["would_launch"]
+    assert str(source.resolve()) in plan["lifecycle"]["would_launch"]
 
 
 def test_hub_contract_worklore_fixture_is_explicit_isolated_and_enabled(tmp_path):

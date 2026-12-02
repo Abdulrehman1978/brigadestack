@@ -11,7 +11,6 @@ Every refusal's text and the lifecycle tombstones are then compared with
 from __future__ import annotations
 
 import os
-import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -126,7 +125,7 @@ def _plan(args: Any, helper: Any) -> tuple[bool, str | None, str | None]:
     return external, lifecycle.DEFAULT_CLOCK_HUB_CMD, None
 
 
-def _fixture_commands(helper: Any) -> tuple[list[str], str]:
+def _fixture_commands(helper: Any) -> tuple[list[str], list[str]]:
     """Pin the opt-in fixture to the checkout and ignore executable overrides."""
     source = helper.REPO_ROOT / "src"
     if not (source / "brigade" / "__main__.py").is_file():
@@ -139,16 +138,14 @@ def _fixture_commands(helper: Any) -> tuple[list[str], str]:
         prefix + "runpy.run_module('brigade', run_name='__main__', alter_sys=True)",
         str(source),
     ]
-    clock = shlex.join(
-        [
-            sys.executable,
-            "-I",
-            "-c",
-            prefix + "runpy.run_path(sys.argv.pop(1), run_name='__main__')",
-            str(source),
-        ]
-    )
-    return brigade, lifecycle.DEFAULT_CLOCK_HUB_CMD.replace("{python}", clock, 1)
+    clock_brigade = [
+        sys.executable,
+        "-I",
+        "-c",
+        prefix + "runpy.run_path(sys.argv.pop(1), run_name='__main__')",
+        str(source),
+    ]
+    return brigade, clock_brigade
 
 
 def _dry_run(
@@ -160,6 +157,7 @@ def _dry_run(
     clocked: str | None,
     skip: str | None,
     brigade: list[str],
+    clock_brigade: list[str],
 ) -> int:
     work = None if external and not clocked else workdir(args, helper, root, dry_run=True)
     would_launch = None
@@ -175,7 +173,7 @@ def _dry_run(
             }
             would_launch = hc.expand_command(template, brigade=brigade, values=values)
         clock_launch = (
-            lifecycle.would_launch(clocked, brigade=brigade, state_dir=f"{work}/lifecycle") if clocked else None
+            lifecycle.would_launch(clocked, brigade=clock_brigade, state_dir=f"{work}/lifecycle") if clocked else None
         )
     except hc.ContractError as exc:
         raise helper.HelperError(str(exc)) from exc
@@ -222,16 +220,18 @@ def command(args: Any, helper: Any) -> int:
         return helper.load_sibling("hub_contract_memory").command(args, helper)
     external, clocked, skip = _plan(args, helper)
     if args.worklore_fixture:
-        brigade, clocked = _fixture_commands(helper)
+        brigade, clock_brigade = _fixture_commands(helper)
+        clocked = lifecycle.DEFAULT_CLOCK_HUB_CMD.replace("{python}", "{brigade}", 1)
     else:
         brigade = helper.brigade_args(args)
+        clock_brigade = brigade
     root = helper.state_root(args)
     try:
         url = hc.guard_hub_url(args.hub_url) if external else None
     except hc.ContractError as exc:
         raise helper.HelperError(str(exc)) from exc
     if args.dry_run:
-        return _dry_run(args, helper, root, external, url, clocked, skip, brigade)
+        return _dry_run(args, helper, root, external, url, clocked, skip, brigade, clock_brigade)
     startup_timeout = float(args.startup_timeout)
     if not (0 < startup_timeout < float("inf")):
         raise helper.HelperError(
@@ -255,7 +255,7 @@ def command(args: Any, helper: Any) -> int:
             claim_floor=args.claim_floor,
         )
         clocked_run = (
-            lifecycle.run(clocked, brigade=brigade, state_dir=work / "lifecycle", startup_timeout=startup_timeout)
+            lifecycle.run(clocked, brigade=clock_brigade, state_dir=work / "lifecycle", startup_timeout=startup_timeout)
             if clocked and work is not None
             else None
         )
