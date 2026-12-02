@@ -1,0 +1,1 @@
+- Add a contributor command, `./scripts/verify-worktree`, to prepare a local development environment and record fresh worktree verification through Brigade.
