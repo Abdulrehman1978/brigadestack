@@ -556,11 +556,26 @@ def test_missing_or_mismatched_job_endpoint_cannot_pin_attempt(endpoint):
         {"head_sha": REVISION},
         {"run_url": RUN_API.replace(REPO, "other-owner/example-repo")},
         {"url": "https://api.github.com/repos/other-owner/example-repo/actions/jobs/31"},
+        {"url": f"https://api.github.com/repos/{REPO}/Actions/jobs/32"},
+        {"html_url": f"https://github.com/{REPO}/actions/runs/101/attempts/1/job/31"},
+        {"html_url": f"https://github.com/{REPO}/Actions/runs/101/attempts/1/job/31"},
+        {"html_url": f"https://github.com/{REPO}/runs/102/jobs/31"},
     ],
 )
 def test_conflicting_job_provenance_drops_row(overrides):
     page = metadata_page("jobs", [job_row(**overrides)])
     assert (page.state, page.rows) == ("partial", ())
+
+
+def test_matching_mixed_case_job_links_preserve_attempt_evidence():
+    html_url = f"https://github.com/{REPO}/actions/runs/101/attempts/2/job/31"
+    api_url = f"https://api.github.com/repos/{REPO}/actions/jobs/31"
+    page = metadata_page(
+        "jobs",
+        [job_row(url=api_url.replace("/actions/", "/Actions/"), html_url=html_url.replace("/actions/", "/Actions/"))],
+    )
+    assert page.state == "complete"
+    assert (page.rows[0].api_url, page.rows[0].html_url) == (api_url, html_url)
 
 
 def test_unproven_job_head_and_invalid_optional_metadata_stay_unknown():
@@ -672,3 +687,8 @@ def test_artifact_with_untrusted_metadata_url_omits_link():
     )
     assert page.rows[0].api_url is None
     assert page.rows[0].availability == "available"
+
+
+def test_artifact_with_conflicting_mixed_case_metadata_link_drops_row():
+    page = metadata_page("artifacts", [artifact_row(url=f"https://api.github.com/repos/{REPO}/Actions/artifacts/42")])
+    assert (page.state, page.rows) == ("partial", ())

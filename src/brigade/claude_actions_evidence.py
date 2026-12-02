@@ -360,14 +360,17 @@ class ActionMetadataPage(Generic[MetadataRow]):
     truncated: bool = False
 
 
-def _metadata_link(value: object, *expected: str) -> str | None:
+def _canonical_metadata_url(value: object) -> str | None:
     text = _text(value, 2048)
-    if text is not None and text.isascii() and text.lower() in expected:
-        # Only canonical HTTPS URLs and GitHub hosts are expected. Repository
-        # paths can vary in case, but keep the origin check exact.
-        if text.startswith(("https://api.github.com/", "https://github.com/")):
-            return text.lower()
+    # Keep the origin exact while comparing GitHub paths case-insensitively.
+    if text is not None and text.isascii() and text.startswith(("https://api.github.com/", "https://github.com/")):
+        return text.lower()
     return None
+
+
+def _metadata_link(value: object, *expected: str) -> str | None:
+    url = _canonical_metadata_url(value)
+    return url if url in expected else None
 
 
 def _metadata_integer(value: object) -> int | None:
@@ -418,25 +421,36 @@ def _object_api_link(value: object, kind: Literal["jobs", "artifacts"], reposito
 
 
 def _conflicting_object_link(value: object, kind: Literal["jobs", "artifacts"], link: str | None) -> bool:
-    text = _text(value, 2048)
-    return (
-        link is None
-        and text is not None
-        and re.fullmatch(rf"https://api\.github\.com/repos/{_REPOSITORY.pattern}/actions/{kind}/[0-9]+", text)
-        is not None
-    )
+    route = rf"https://api\.github\.com/repos/{_REPOSITORY.pattern}/actions/{kind}/[0-9]+"
+    return _conflicting_metadata_link(value, link, route)
+
+
+def _conflicting_metadata_link(value: object, accepted: str | None, route: str) -> bool:
+    url = _canonical_metadata_url(value)
+    return accepted is None and url is not None and re.fullmatch(route, url) is not None
 
 
 def _project_job(run: ActionRunEvidence, raw: Mapping[str, object], job_id: int) -> ActionJobEvidence | None:
     repository, run_id, attempt = run.identity
     head = _sha(raw.get("head_sha"))
     api_url = _object_api_link(raw.get("url"), "jobs", repository, job_id)
+    html_url = _metadata_link(
+        raw.get("html_url"),
+        f"https://github.com/{repository}/runs/{run_id}/jobs/{job_id}",
+        f"https://github.com/{repository}/actions/runs/{run_id}/job/{job_id}",
+        f"https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}/job/{job_id}",
+    )
+    html_route = (
+        rf"https://github\.com/{_REPOSITORY.pattern}/"
+        r"(?:runs/[0-9]+/jobs|actions/runs/[0-9]+(?:/attempts/[0-9]+)?/job)/[0-9]+"
+    )
     if (
         _provider_id(raw.get("run_id")) != run_id
         or ("run_attempt" in raw and _provider_id(raw["run_attempt"]) != attempt)
         or (raw.get("run_url") is not None and _run_url(raw["run_url"], repository, run_id, attempt, api=True) is None)
         or (head is not None and run.head_sha is not None and head != run.head_sha)
         or _conflicting_object_link(raw.get("url"), "jobs", api_url)
+        or _conflicting_metadata_link(raw.get("html_url"), html_url, html_route)
     ):
         return None
     status, conclusion = _lifecycle(raw)
@@ -452,12 +466,7 @@ def _project_job(run: ActionRunEvidence, raw: Mapping[str, object], job_id: int)
         started_at=_timestamp(raw.get("started_at")),
         completed_at=_timestamp(raw.get("completed_at")),
         api_url=api_url,
-        html_url=_metadata_link(
-            raw.get("html_url"),
-            f"https://github.com/{repository}/runs/{run_id}/jobs/{job_id}",
-            f"https://github.com/{repository}/actions/runs/{run_id}/job/{job_id}",
-            f"https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}/job/{job_id}",
-        ),
+        html_url=html_url,
     )
 
 
