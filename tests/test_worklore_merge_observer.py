@@ -43,6 +43,32 @@ def test_observes_actual_merge_commit_not_queue_or_actions_sha(tmp_path):
     assert result["merge"]["parents"] == [BASE, HEAD]
 
 
+@pytest.mark.parametrize("number", [10, 9])
+def test_stable_deleted_source_fork_preserves_landed_proof(tmp_path, number):
+    github = SimulatedGitHub(tmp_path / "budget.sqlite")
+    land(github, merge_sha=MERGE)
+    ref = {"work_id": "predecessor", "repository": REPO, "pr_number": 9}
+    value = binding()
+    value["predecessors"] = [ref]
+    value["check_subject"]["predecessors"] = [{**ref, "merge_sha": BASE}]
+    github.responses["/pulls/9"] = {**pull(9, merged=True), "merge_commit_sha": BASE}
+    github.responses[f"/pulls/{number}"]["head"]["repo"] = None
+
+    result = observe(github.reader, value)
+
+    assert result["waiting_reason"] is None
+    assert result["merge"]["merge_sha"] == MERGE
+
+
+@pytest.mark.parametrize("repository", [{}, "example/widget", {"full_name": "broken"}])
+def test_rejects_malformed_non_null_source_repository(tmp_path, repository):
+    github = SimulatedGitHub(tmp_path / "budget.sqlite")
+    land(github, merge_sha=MERGE)
+    github.responses["/pulls/10"]["head"]["repo"] = repository
+
+    assert observe(github.reader, binding())["waiting_reason"] == "merge-unavailable"
+
+
 def test_closed_unmerged_and_wrong_merge_identity_wait(tmp_path):
     github = SimulatedGitHub(tmp_path / "budget.sqlite")
     github.responses["/pulls/10"] = {**pull(10, merged=True), "merged": False, "merge_commit_sha": None}
@@ -77,6 +103,7 @@ def test_actions_associated_sha_is_not_accepted_as_actual_merge(tmp_path):
         (("base", "sha"), "2" * 40),
         (("base", "repo", "full_name"), "example/other"),
         (("head", "ref"), "other-candidate"),
+        (("head", "repo"), None),
         (("head", "repo", "full_name"), "example/other"),
     ],
 )

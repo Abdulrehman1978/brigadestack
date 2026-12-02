@@ -321,8 +321,11 @@ def test_evidence_expires_between_collection_and_transaction(setup, monkeypatch,
     merge_path = item_path + "/merge-completion"
     payload = observe_merge(github.reader, read(hub, merge_path)["binding"])
     assert payload["waiting_reason"] is None
-    payload["observed_at"] = (now + timedelta(seconds=2 if expired == "required checks" else 0)).isoformat()
-    now += timedelta(seconds=301)
+    observed_offset = 2 if expired == "required checks" else -2
+    payload["observed_at"] = (now + timedelta(seconds=observed_offset)).isoformat()
+    now += timedelta(seconds=301 if expired == "required checks" else 299)
+    expected = "required-checks-not-current" if expired == "required checks" else "merge-observation-required"
+    assert read(hub, merge_path)["waiting_reason"] == expected
 
     status, refusal = submit(hub, merge_path, payload, token=operator_token)
     assert status == 409, refusal

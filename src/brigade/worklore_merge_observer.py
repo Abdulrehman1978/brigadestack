@@ -38,7 +38,7 @@ class _LandedPull:
     branch: str
     base_sha: str
     head_ref: str
-    head_repo: str
+    head_repo: str | None
     head_sha: str
     merge_sha: str
     merged_at: str
@@ -63,11 +63,15 @@ def _pull(lookup: _Lookup, number: int, reason: str = "merge-unavailable") -> _L
     if pr.get("merged") is not True:
         raise _Unknown("closed-unmerged" if pr.get("merged") is False and reason == "merge-unavailable" else reason)
     base_sha, head_sha, merge_sha = _sha(base.get("sha")), _sha(head.get("sha")), _sha(pr.get("merge_commit_sha"))
-    head_ref, head_repo = _text(head.get("ref"), 255), _provider_repo(head.get("repo"))
+    head_ref = _text(head.get("ref"), 255)
+    raw_head_repo = head.get("repo", {})
+    head_repo = _provider_repo(raw_head_repo)
+    if raw_head_repo is not None and head_repo is None:
+        raise _Unknown(reason)
     merged_at = _timestamp(pr.get("merged_at"))
     if merged_at is None:
         raise _Unknown("merge-timestamp-unavailable" if reason == "merge-unavailable" else reason)
-    if base_sha is None or head_sha is None or merge_sha is None or head_ref is None or head_repo is None:
+    if base_sha is None or head_sha is None or merge_sha is None or head_ref is None:
         raise _Unknown(reason)
     return _LandedPull(branch, base_sha, head_ref, head_repo, head_sha, merge_sha, merged_at)
 
