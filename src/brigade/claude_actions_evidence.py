@@ -1,4 +1,4 @@
-"""Offline run evidence for a caller-confirmed Claude Action workflow.
+"""Offline run, job and artifact evidence for a caller-confirmed Claude Action workflow.
 
 Confirmation belongs to workflow discovery. Names, execution success and PR
 associations cannot confirm an action, a completed review or current PR coverage.
@@ -11,10 +11,10 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Literal, cast
+from typing import Generic, Literal, TypeVar, cast
 from urllib.parse import urlsplit
 
 RunStatus = Literal["queued", "in_progress", "completed", "requested", "waiting", "pending", "unknown"]
@@ -28,6 +28,7 @@ AssociationState = Literal["complete", "partial", "unknown"]
 MAX_PULL_REQUESTS = 20
 MAX_PROVIDER_ID = (1 << 63) - 1
 MAX_HISTORY_ROWS = 100
+MAX_METADATA_ROWS = 100
 _STATUSES = {"queued", "in_progress", "completed", "requested", "waiting", "pending"}
 _CONCLUSIONS = {"success", "failure", "cancelled", "skipped", "timed_out", "neutral", "action_required", "stale"}
 _REPOSITORY = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100}")
@@ -144,6 +145,7 @@ class ActionRunEvidence:
     review_state: Literal["unknown"] = "unknown"
     findings_state: Literal["unknown"] = "unknown"
     merge_readiness: Literal["unknown"] = "unknown"
+    repository_id: int | None = None
 
     @property
     def identity(self) -> tuple[str, int, int]:
@@ -229,6 +231,16 @@ def _associations(
     return tuple(rows), "partial" if partial else "complete", truncated
 
 
+def _lifecycle(raw: Mapping[str, object]) -> tuple[RunStatus, RunConclusion]:
+    status_text = _text(raw.get("status"), 32)
+    status = cast(RunStatus, status_text if status_text in _STATUSES else "unknown")
+    conclusion_text = _text(raw.get("conclusion"), 32)
+    conclusion = cast(
+        RunConclusion, conclusion_text if status == "completed" and conclusion_text in _CONCLUSIONS else "unknown"
+    )
+    return status, conclusion
+
+
 def normalize_run(
     run: Mapping[str, object],
     *,
@@ -265,16 +277,10 @@ def normalize_run(
     if runner_kind not in ("github-hosted", "self-hosted", "unknown"):
         raise ActionEvidenceError("runner hosting must be explicit or unknown")
 
-    status_text = _text(run.get("status"), 32)
-    status = cast(RunStatus, status_text if status_text in _STATUSES else "unknown")
-    conclusion_text = _text(run.get("conclusion"), 32)
-    conclusion = cast(
-        RunConclusion, conclusion_text if status == "completed" and conclusion_text in _CONCLUSIONS else "unknown"
-    )
+    status, conclusion = _lifecycle(run)
     head = _sha(run.get("head_sha"))
-    prs, prs_state, prs_truncated = _associations(
-        run.get("pull_requests"), workflow.repository, _provider_id(repository.get("id"))
-    )
+    repository_id = _provider_id(repository.get("id"))
+    prs, prs_state, prs_truncated = _associations(run.get("pull_requests"), workflow.repository, repository_id)
     event = _text(run.get("event"), 64)
     if event is not None and re.fullmatch(r"[a-z][a-z0-9_]*", event) is None:
         event = None
@@ -298,6 +304,247 @@ def normalize_run(
         pull_requests_state=prs_state,
         pull_requests_truncated=prs_truncated,
         runner_kind=runner_kind,
+        repository_id=repository_id,
+    )
+
+
+MetadataState = Literal["complete", "partial", "inaccessible", "expired", "unknown"]
+ArtifactAvailability = Literal["available", "expired", "unknown"]
+
+
+@dataclass(frozen=True)
+class ActionJobEvidence:
+    """Execution metadata from a specific run attempt."""
+
+    repository: str
+    run_id: int
+    run_attempt: int
+    job_id: int
+    head_sha: str | None
+    name: str | None
+    status: RunStatus
+    conclusion: RunConclusion
+    started_at: str | None
+    completed_at: str | None
+    api_url: str | None
+    html_url: str | None
+
+
+@dataclass(frozen=True)
+class ActionArtifactEvidence:
+    """Run-scoped metadata. The GitHub listing supplies no attempt identity."""
+
+    repository: str
+    run_id: int
+    artifact_id: int
+    head_sha: str | None
+    name: str | None
+    size_in_bytes: int | None
+    availability: ArtifactAvailability
+    created_at: str | None
+    expires_at: str | None
+    updated_at: str | None
+    digest: str | None
+    api_url: str | None
+
+
+MetadataRow = TypeVar("MetadataRow", ActionJobEvidence, ActionArtifactEvidence)
+
+
+@dataclass(frozen=True)
+class ActionMetadataPage(Generic[MetadataRow]):
+    """Bounded rows and the completeness or availability of the listing."""
+
+    rows: tuple[MetadataRow, ...]
+    state: MetadataState
+    truncated: bool = False
+
+
+def _metadata_link(value: object, *expected: str) -> str | None:
+    text = _text(value, 2048)
+    if text is not None and text.isascii() and text.lower() in expected:
+        # Only canonical HTTPS URLs and GitHub hosts are expected. Repository
+        # paths can vary in case, but keep the origin check exact.
+        if text.startswith(("https://api.github.com/", "https://github.com/")):
+            return text.lower()
+    return None
+
+
+def _metadata_integer(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value <= MAX_PROVIDER_ID else None
+
+
+def _project_page(
+    response: object,
+    *,
+    scope_matches: bool,
+    http_status: int | None,
+    complete: bool,
+    key: Literal["jobs", "artifacts"],
+    project: Callable[[Mapping[str, object], int], MetadataRow | None],
+) -> ActionMetadataPage[MetadataRow]:
+    if not scope_matches:
+        return ActionMetadataPage((), "unknown")
+    if http_status in (401, 403, 404):
+        return ActionMetadataPage((), "inaccessible")
+    if http_status == 410 and key == "artifacts":
+        return ActionMetadataPage((), "expired")
+    if http_status != 200 or not isinstance(response, Mapping):
+        return ActionMetadataPage((), "unknown")
+    values = response.get(key)
+    if not isinstance(values, list):
+        return ActionMetadataPage((), "unknown")
+
+    truncated = len(values) > MAX_METADATA_ROWS
+    partial = truncated or complete is not True or _metadata_integer(response.get("total_count")) != len(values)
+    rows: list[MetadataRow] = []
+    seen: set[int] = set()
+    for raw in values[:MAX_METADATA_ROWS]:
+        row_id = _provider_id(raw.get("id")) if isinstance(raw, Mapping) else None
+        if row_id is None or row_id in seen:
+            partial = True
+            continue
+        row = project(raw, row_id)
+        if row is None:
+            partial = True
+            continue
+        seen.add(row_id)
+        rows.append(row)
+    return ActionMetadataPage(tuple(rows), "partial" if partial else "complete", truncated)
+
+
+def _object_api_link(value: object, kind: Literal["jobs", "artifacts"], repository: str, row_id: int) -> str | None:
+    return _metadata_link(value, f"https://api.github.com/repos/{repository}/actions/{kind}/{row_id}")
+
+
+def _conflicting_object_link(value: object, kind: Literal["jobs", "artifacts"], link: str | None) -> bool:
+    text = _text(value, 2048)
+    return (
+        link is None
+        and text is not None
+        and re.fullmatch(rf"https://api\.github\.com/repos/{_REPOSITORY.pattern}/actions/{kind}/[0-9]+", text)
+        is not None
+    )
+
+
+def _project_job(run: ActionRunEvidence, raw: Mapping[str, object], job_id: int) -> ActionJobEvidence | None:
+    repository, run_id, attempt = run.identity
+    head = _sha(raw.get("head_sha"))
+    api_url = _object_api_link(raw.get("url"), "jobs", repository, job_id)
+    if (
+        _provider_id(raw.get("run_id")) != run_id
+        or ("run_attempt" in raw and _provider_id(raw["run_attempt"]) != attempt)
+        or (raw.get("run_url") is not None and _run_url(raw["run_url"], repository, run_id, attempt, api=True) is None)
+        or (head is not None and run.head_sha is not None and head != run.head_sha)
+        or _conflicting_object_link(raw.get("url"), "jobs", api_url)
+    ):
+        return None
+    status, conclusion = _lifecycle(raw)
+    return ActionJobEvidence(
+        repository=repository,
+        run_id=run_id,
+        run_attempt=attempt,
+        job_id=job_id,
+        head_sha=head if head == run.head_sha else None,
+        name=_text(raw.get("name"), 255),
+        status=status,
+        conclusion=conclusion,
+        started_at=_timestamp(raw.get("started_at")),
+        completed_at=_timestamp(raw.get("completed_at")),
+        api_url=api_url,
+        html_url=_metadata_link(
+            raw.get("html_url"),
+            f"https://github.com/{repository}/runs/{run_id}/jobs/{job_id}",
+            f"https://github.com/{repository}/actions/runs/{run_id}/job/{job_id}",
+            f"https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}/job/{job_id}",
+        ),
+    )
+
+
+def normalize_jobs(
+    run: ActionRunEvidence,
+    response: object,
+    *,
+    endpoint: str | None,
+    http_status: int | None,
+    complete: bool = False,
+) -> ActionMetadataPage[ActionJobEvidence]:
+    """Project a caller-observed attempt jobs response from its unqueried endpoint.
+
+    Set complete only if the response covers the full unfiltered listing.
+    """
+    repository, run_id, attempt = run.identity
+    expected = f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs"
+    return _project_page(
+        response,
+        scope_matches=_metadata_link(endpoint, expected) is not None,
+        http_status=http_status,
+        complete=complete,
+        key="jobs",
+        project=lambda raw, job_id: _project_job(run, raw, job_id),
+    )
+
+
+def _project_artifact(
+    run: ActionRunEvidence, raw: Mapping[str, object], artifact_id: int
+) -> ActionArtifactEvidence | None:
+    repository, run_id, _ = run.identity
+    provenance = raw.get("workflow_run")
+    head = None
+    if provenance is not None:
+        if not isinstance(provenance, Mapping) or _provider_id(provenance.get("id")) != run_id:
+            return None
+        repository_id = _provider_id(provenance.get("repository_id"))
+        if "repository_id" in provenance and (
+            repository_id is None or (run.repository_id is not None and repository_id != run.repository_id)
+        ):
+            return None
+        head = _sha(provenance.get("head_sha"))
+        if head is not None and run.head_sha is not None and head != run.head_sha:
+            return None
+
+    api_url = _object_api_link(raw.get("url"), "artifacts", repository, artifact_id)
+    if _conflicting_object_link(raw.get("url"), "artifacts", api_url):
+        return None
+    digest = _text(raw.get("digest"), 71)
+    expired = raw.get("expired")
+    return ActionArtifactEvidence(
+        repository=repository,
+        run_id=run_id,
+        artifact_id=artifact_id,
+        head_sha=head if head == run.head_sha else None,
+        name=_text(raw.get("name"), 255),
+        size_in_bytes=_metadata_integer(raw.get("size_in_bytes")),
+        availability="expired" if expired is True else "available" if expired is False else "unknown",
+        created_at=_timestamp(raw.get("created_at")),
+        expires_at=_timestamp(raw.get("expires_at")),
+        updated_at=_timestamp(raw.get("updated_at")),
+        digest=digest.lower() if digest is not None and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest) else None,
+        api_url=api_url,
+    )
+
+
+def normalize_artifacts(
+    run: ActionRunEvidence,
+    response: object,
+    *,
+    endpoint: str | None,
+    http_status: int | None,
+    complete: bool = False,
+) -> ActionMetadataPage[ActionArtifactEvidence]:
+    """Project a caller-observed run artifacts response from its unqueried endpoint.
+
+    Set complete only if the response covers the full unfiltered listing.
+    """
+    repository, run_id, _ = run.identity
+    expected = f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/artifacts"
+    return _project_page(
+        response,
+        scope_matches=_metadata_link(endpoint, expected) is not None,
+        http_status=http_status,
+        complete=complete,
+        key="artifacts",
+        project=lambda raw, artifact_id: _project_artifact(run, raw, artifact_id),
     )
 
 
@@ -358,6 +605,9 @@ def store_run_observation(
               = json_extract(claude_action_runs.payload, '$.workflow.workflow_id')
           AND json_extract(excluded.payload, '$.workflow.revision')
               = json_extract(claude_action_runs.payload, '$.workflow.revision')
+          AND (json_extract(claude_action_runs.payload, '$.repository_id') IS NULL
+               OR json_extract(excluded.payload, '$.repository_id')
+                  = json_extract(claude_action_runs.payload, '$.repository_id'))
           AND (json_extract(claude_action_runs.payload, '$.head_sha') IS NULL
                OR json_extract(excluded.payload, '$.head_sha')
                   = json_extract(claude_action_runs.payload, '$.head_sha'))

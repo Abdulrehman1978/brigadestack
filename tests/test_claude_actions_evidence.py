@@ -457,3 +457,218 @@ def test_run_history_bounds_normalized_records_and_reads(history_db):
     for bad in (-1, 0, True, 101):
         with pytest.raises(actions.ActionEvidenceError):
             history(history_db, limit=bad)
+
+
+RUN_API = f"https://api.github.com/repos/{REPO}/actions/runs/101"
+JOB_ENDPOINT = f"{RUN_API}/attempts/2/jobs"
+ARTIFACT_ENDPOINT = f"{RUN_API}/artifacts"
+
+
+def job_row(**overrides):
+    return {
+        "id": 31,
+        "run_id": 101,
+        "run_url": RUN_API,
+        "head_sha": HEAD,
+        "url": f"https://api.github.com/repos/{REPO}/actions/jobs/31",
+        "html_url": f"https://github.com/{REPO}/runs/101/jobs/31",
+        "name": "build",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": OBSERVED,
+        "completed_at": OBSERVED,
+        "steps": [{"name": "Private step"}],
+        "runner_name": "Private runner",
+        **overrides,
+    }
+
+
+def artifact_row(**overrides):
+    return {
+        "id": 41,
+        "name": "build-result",
+        "size_in_bytes": 0,
+        "url": f"https://api.github.com/repos/{REPO}/actions/artifacts/41",
+        "archive_download_url": f"https://api.github.com/repos/{REPO}/actions/artifacts/41/zip",
+        "expired": False,
+        "created_at": OBSERVED,
+        "expires_at": "2026-10-07T10:00:00Z",
+        "updated_at": OBSERVED,
+        "digest": "sha256:" + "c" * 64,
+        "workflow_run": {"id": 101, "repository_id": 51, "head_repository_id": 52, "head_sha": HEAD},
+        **overrides,
+    }
+
+
+def metadata_page(kind, rows, *, endpoint=None, total=None, complete=True, http_status=200, evidence=None):
+    project = actions.normalize_jobs if kind == "jobs" else actions.normalize_artifacts
+    return project(
+        evidence if evidence is not None else normalize(repository={"full_name": REPO, "id": 51}),
+        {"total_count": len(rows) if total is None else total, kind: rows},
+        endpoint=endpoint if endpoint is not None else {"jobs": JOB_ENDPOINT, "artifacts": ARTIFACT_ENDPOINT}[kind],
+        http_status=http_status,
+        complete=complete,
+    )
+
+
+def test_jobs_use_attempt_endpoint_and_allowlisted_execution_fields():
+    page = metadata_page("jobs", [job_row()])
+    assert (page.state, page.truncated) == ("complete", False)
+    assert asdict(page.rows[0]) == {
+        "repository": REPO,
+        "run_id": 101,
+        "run_attempt": 2,
+        "job_id": 31,
+        "head_sha": HEAD,
+        "name": "build",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": OBSERVED,
+        "completed_at": OBSERVED,
+        "api_url": f"https://api.github.com/repos/{REPO}/actions/jobs/31",
+        "html_url": f"https://github.com/{REPO}/runs/101/jobs/31",
+    }
+    rerun = metadata_page(
+        "jobs",
+        [job_row(id=32, url=None, html_url=None)],
+        endpoint=f"{RUN_API}/attempts/1/jobs",
+        evidence=normalize(run_attempt=1),
+    )
+    assert rerun.rows[0].run_attempt == 1
+    assert rerun.rows[0].job_id == 32
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["", f"{RUN_API}/jobs", f"{RUN_API}/attempts/1/jobs", JOB_ENDPOINT.replace(REPO, "other-owner/example-repo")],
+)
+def test_missing_or_mismatched_job_endpoint_cannot_pin_attempt(endpoint):
+    page = metadata_page("jobs", [job_row(run_attempt=2)], endpoint=endpoint)
+    assert (page.state, page.rows) == ("unknown", ())
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"run_id": 102},
+        {"run_id": None},
+        {"run_attempt": 1},
+        {"head_sha": REVISION},
+        {"run_url": RUN_API.replace(REPO, "other-owner/example-repo")},
+        {"url": "https://api.github.com/repos/other-owner/example-repo/actions/jobs/31"},
+    ],
+)
+def test_conflicting_job_provenance_drops_row(overrides):
+    page = metadata_page("jobs", [job_row(**overrides)])
+    assert (page.state, page.rows) == ("partial", ())
+
+
+def test_unproven_job_head_and_invalid_optional_metadata_stay_unknown():
+    page = metadata_page(
+        "jobs",
+        [
+            job_row(
+                head_sha=None,
+                status="in_progress",
+                conclusion="success",
+                name="bad\nname",
+                url=f"https://api.github.com/repos/{REPO}/actions/jobs/31/logs",
+                html_url=f"https://github.com/{REPO}/runs/101/jobs/31?extra=1",
+            )
+        ],
+    )
+    row = page.rows[0]
+    assert row.status == "in_progress"
+    assert row.conclusion == "unknown"
+    assert row.head_sha is row.name is row.api_url is row.html_url is None
+
+
+def test_artifact_metadata_stays_run_scoped_across_attempts():
+    row = artifact_row(expired=True, run_attempt=2)
+    first = metadata_page("artifacts", [row], evidence=normalize(run_attempt=1))
+    second = metadata_page("artifacts", [row])
+    assert first == second
+    assert asdict(second.rows[0]) == {
+        "repository": REPO,
+        "run_id": 101,
+        "artifact_id": 41,
+        "head_sha": HEAD,
+        "name": "build-result",
+        "size_in_bytes": 0,
+        "availability": "expired",
+        "created_at": OBSERVED,
+        "expires_at": "2026-10-07T10:00:00Z",
+        "updated_at": OBSERVED,
+        "digest": "sha256:" + "c" * 64,
+        "api_url": f"https://api.github.com/repos/{REPO}/actions/artifacts/41",
+    }
+
+
+@pytest.mark.parametrize("changes", [{"id": 102}, {"repository_id": 53}, {"head_sha": REVISION}])
+def test_conflicting_nested_artifact_provenance_drops_row(changes):
+    row = artifact_row()
+    row["workflow_run"].update(changes)
+    page = metadata_page("artifacts", [row])
+    assert (page.state, page.rows) == ("partial", ())
+
+
+def test_artifact_missing_nested_provenance_stays_run_scoped_and_expiry_unknown():
+    page = metadata_page("artifacts", [artifact_row(workflow_run=None, expired="false", size_in_bytes=True)])
+    assert (page.rows[0].head_sha, page.rows[0].availability, page.rows[0].size_in_bytes) == (None, "unknown", None)
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [(401, "inaccessible"), (403, "inaccessible"), (404, "inaccessible"), (410, "expired"), (429, "unknown")],
+)
+def test_unavailable_artifact_response_preserves_state_without_rows(status, state):
+    page = metadata_page("artifacts", [artifact_row()], http_status=status)
+    assert (page.state, page.rows) == (state, ())
+
+
+@pytest.mark.parametrize(("kind", "fixture"), [("jobs", job_row), ("artifacts", artifact_row)])
+def test_metadata_rejects_false_completeness_and_bounds_rows(kind, fixture):
+    assert metadata_page(kind, [fixture()], complete=False).state == "partial"
+    assert metadata_page(kind, [fixture()], total=101).state == "partial"
+    assert metadata_page(kind, [fixture(), fixture()]).state == "partial"
+    assert metadata_page(kind, []).state == "complete"
+    assert metadata_page(kind, None, total=1).state == "unknown"
+
+    rows = [fixture(id=i, url=None, html_url=None) for i in range(1, 102)]
+    page = metadata_page(kind, rows)
+    assert (page.state, len(page.rows), page.truncated) == ("partial", 100, True)
+
+
+def test_artifact_listing_requires_matching_run_endpoint():
+    page = metadata_page("artifacts", [artifact_row()], endpoint=ARTIFACT_ENDPOINT.replace("/101/", "/102/"))
+    assert (page.state, page.rows) == ("unknown", ())
+
+
+def test_artifact_repository_provenance_survives_run_history_refresh(history_db):
+    store(history_db)
+    # Simulate a snapshot written before repository_id was recorded.
+    history_db.execute("UPDATE claude_action_runs SET payload = json_remove(payload, '$.repository_id')")
+    assert history(history_db).recent[0].repository_id is None
+    store(history_db, observed_at="2026-10-06T11:00:00Z", repository={"full_name": REPO, "id": 51})
+    store(history_db, observed_at="2026-10-06T12:00:00Z", repository={"full_name": REPO, "id": 53})
+    store(history_db, observed_at="2026-10-06T13:00:00Z")
+    evidence = history(history_db).recent[0]
+    assert evidence.repository_id == 51
+    assert metadata_page("artifacts", [artifact_row()], evidence=evidence).state == "complete"
+    foreign = artifact_row()
+    foreign["workflow_run"]["repository_id"] = 53
+    assert metadata_page("artifacts", [foreign], evidence=evidence).rows == ()
+
+
+def test_artifact_with_untrusted_metadata_url_omits_link():
+    page = metadata_page(
+        "artifacts",
+        [
+            artifact_row(
+                url=f"https://api.github.com/repos/{REPO}/actions/artifacts/41/zip",
+                expired=False,
+            )
+        ],
+    )
+    assert page.rows[0].api_url is None
+    assert page.rows[0].availability == "available"

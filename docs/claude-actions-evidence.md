@@ -1,7 +1,8 @@
-# Claude Action run evidence and history
+# Claude Action run, job and artifact evidence
 
 `brigade.claude_actions_evidence` normalizes one offline GitHub Actions run
-fixture and stores attempt snapshots in a caller-owned SQLite database.
+fixture, stores attempt snapshots in a caller-owned SQLite database, and projects
+job and artifact metadata from caller-supplied GitHub responses.
 
 ## Caller contract
 
@@ -28,6 +29,7 @@ the same attempt preserves this identity, while reruns have distinct attempts.
 | Field | Meaning and bound |
 | --- | --- |
 | Workflow identity | Repository syntax bounded to 140 characters, positive ID below 2^63, 40 hexadecimal definition revision |
+| Repository ID | Optional positive provider ID for checking nested artifact provenance |
 | Run identity | Positive run ID and attempt below 2^63, never defaulted to attempt 1 |
 | Event and branch | Event up to 64 characters and branch up to 255, malformed or control-bearing text omitted |
 | Head SHA | 40 hexadecimal characters, normalized to lowercase |
@@ -63,7 +65,7 @@ The execution provider is `github-actions`. Optional caller-confirmed
 to `unknown`. The module never infers hosting from workflow or runner names and
 never assigns an enrolled local node: `local_node_id` stays absent.
 
-Only run and attempt read links are accepted. Other origins, credentials,
+Run link fields accept only run and attempt read links. Other origins, credentials,
 ports, query strings, fragments, encoded paths, mismatched IDs and mutation
 routes are omitted. Canonical PR links are constructed from validated repository
 and PR identities. Nothing follows these links.
@@ -80,8 +82,10 @@ Each attempt keeps its latest accepted snapshot by caller observation time.
 Identical replays and observations at equal or earlier times leave the stored
 snapshot intact. A newer record with a different workflow ID or definition
 revision for the same attempt also leaves it intact. Once a run SHA is known,
-a newer record must carry that same SHA to update the snapshot. Run history
-keeps one snapshot per attempt across heads.
+a newer record must carry that same SHA to update the snapshot. The same rule
+applies once the provider repository ID is known. Older snapshots can be read
+with an unknown repository ID. Run history keeps one snapshot per attempt across
+heads.
 
 `load_run_history(conn, repository=repo, pull_request=number,
 current_head_sha=head, limit=50)` returns `recent` repository snapshots and
@@ -94,10 +98,53 @@ or head context to obtain recent history with an empty current result.
 `head_relation` still describes the run SHA comparison only. Review evidence
 belongs to a separate store, and coverage and approval remain unknown.
 
+## Job and artifact metadata
+
+Pass a normalized or loaded `ActionRunEvidence` to `normalize_jobs` or
+`normalize_artifacts`, along with the decoded response, its HTTP status and
+the caller-confirmed `endpoint`. The endpoint is the GitHub REST URL observed
+by the caller without pagination or filter parameters. Preserve this provenance
+when collecting the response. A URL copied from a row cannot establish the
+scope of a listing.
+
+- Jobs require `/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs`.
+  The job's run ID must match. Any supplied attempt or run link must agree with
+  the scope. A row retains its head SHA when the provider SHA matches the
+  trusted run SHA. Job fields include ID, name, status, conclusion, start and
+  completion times, and validated job read links. A job's successful conclusion
+  records execution only.
+- Artifacts require `/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`.
+  The artifact identity is repository, run ID and artifact ID. GitHub's list
+  response supplies no attempt identity. When `workflow_run` is present, its
+  run ID must match. A supplied repository ID is checked against the trusted
+  one when known. The fork's head repository ID is distinct from the workflow
+  repository ID. A row retains its head SHA when the nested SHA matches the
+  trusted run SHA. Fields include name, byte size, provider expiry status,
+  timestamps, a well-formed SHA-256 digest when supplied, and the metadata API
+  link. Expiry is reported as `expired`, `available` or `unknown` from the
+  explicit provider boolean. Times alone cannot establish availability.
+
+Each response retains at most its first 100 input rows. The result is
+`complete` only if the caller confirms full, unfiltered coverage with
+`complete=True`, the provider count matches the list length, and all rows
+pass identity checks. Missing or contradictory identity, duplicate IDs, more
+provider rows, unconfirmed pagination, and local truncation yield `partial`
+for a readable list. `truncated` specifically signals the local 100-row
+limit. A verified empty list can be complete. Unknown endpoint scope, missing
+HTTP status or unreadable responses yield `unknown`. A scoped 401, 403 or 404
+yields `inaccessible`. A scoped 410 artifact response yields `expired`.
+These outcomes carry no rows.
+
+Names are bounded to 255 characters and control-bearing values are omitted.
+Links use exact HTTPS GitHub metadata routes with matching object IDs. Query
+strings, fragments and download URLs are omitted. The projection never follows
+a link, contacts GitHub, or persists the metadata. Steps, runner labels,
+download links, logs, transcripts and arbitrary provider fields are excluded.
+
 ## Remaining #1602 acceptance
 
-- Workflow definition resolution, history and readouts for job and artifact
-  metadata, and CLI and FleetHub integration remain open. Actions records,
+- Workflow definition resolution, job and artifact persistence and readouts,
+  and CLI and FleetHub integration remain open. Actions records,
   managed review, Claude cloud adoption and cloud capacity/admission have
   separate contracts.
 - General YAML normalization beyond caller-supplied mappings and provider auth
@@ -115,7 +162,11 @@ date.
 [Claude Code GitHub Actions](https://code.claude.com/docs/en/github-actions)
 documents the action and setup context. The
 [GitHub workflow-runs REST reference](https://docs.github.com/en/rest/actions/workflow-runs)
-provides the run/attempt metadata contract. Discovery and importer correctness
+provides the run/attempt metadata contract. The
+[attempt job listing](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
+and [run artifact listing](https://docs.github.com/en/rest/actions/artifacts#list-workflow-run-artifacts)
+provide the response shapes for the offline metadata projection. These two
+references were retrieved on 2026-12-02. Discovery and importer correctness
 remain future verification responsibilities.
 
 Regression tests live in `tests/test_claude_actions_evidence.py`. The focused
