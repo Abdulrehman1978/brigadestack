@@ -1,0 +1,1 @@
+- Complete Worklore items from landed GitHub squash and merge commits when the commit matches current required-check evidence and predecessor integrations.
