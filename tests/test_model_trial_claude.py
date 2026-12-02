@@ -1519,6 +1519,40 @@ def test_stderr_keeps_only_a_bounded_redacted_tail_and_flags_overflow(monkeypatc
     assert capture.overflow and flagged == [1] and len(capture.tail) == 100 and capture.tail.endswith(b"b" * 100)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX poll")
+@pytest.mark.parametrize("hard_cutoff", [False, True], ids=["legacy", "cgroup"])
+def test_stdout_buffered_line_at_deadline(monkeypatch, hard_cutoff):
+    now = 0.0
+    monkeypatch.setattr(model_trial_claude, "time", types.SimpleNamespace(monotonic=lambda: now))
+    with tempfile.TemporaryFile() as pipe:
+        pipe.write(b"first\nsecond\n")
+        pipe.seek(0)
+        lines = model_trial_claude._StdoutLines(pipe, 1.0, drain_until=1.1 if hard_cutoff else None)
+        reader = iter(lines)
+        assert next(reader) == b"first\n"
+        now = 1.2
+        assert list(reader) == ([] if hard_cutoff else [b"second\n"])
+        assert lines.expired
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX poll")
+@pytest.mark.parametrize("hard_cutoff", [False, True], ids=["legacy", "cgroup"])
+def test_stderr_teardown_buffer_at_deadline(monkeypatch, hard_cutoff):
+    monkeypatch.setattr(model_trial_claude, "time", types.SimpleNamespace(monotonic=lambda: 1.0))
+    capture = _StderrCapture("tok")
+    capture.deadline = 1.0
+    if hard_cutoff:
+        capture.teardown_deadline = capture.deadline
+    capture.stopping.set()
+    with tempfile.TemporaryFile() as pipe:
+        pipe.write(b"diagnostic")
+        pipe.seek(0)
+        capture.drain(pipe, lambda: None)
+    assert bytes(capture.tail) == (b"" if hard_cutoff else b"diagnostic")
+    assert capture.eof is not hard_cutoff
+    assert not capture.failed
+
+
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX poll and descriptor duplication")
 def test_stderr_deadline_supports_descriptors_above_select_limit():
     import fcntl

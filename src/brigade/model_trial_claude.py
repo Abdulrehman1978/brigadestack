@@ -713,7 +713,8 @@ class _StderrCapture:
     Only the last ``STDERR_TAIL`` redacted bytes survive. Total output past ``MAX_STDERR_BYTES`` is
     an overflow the caller turns into a failed cell. On POSIX, ``deadline`` bounds the drain with
     a monotonic timestamp; ``expired`` records when that deadline ended it. ``failed`` records an
-    I/O or wait failure. ``stopping`` interrupts the polling wait during teardown; ``eof`` records
+    I/O or wait failure. ``teardown_deadline`` optionally caps the buffered teardown drain.
+    ``stopping`` interrupts the polling wait during teardown; ``eof`` records
     that the stream really ended, so a reader stopped while the pipe was still open is not mistaken
     for a clean finish.
     """
@@ -728,6 +729,7 @@ class _StderrCapture:
         self.failed = False
         self.eof = False
         self.deadline: float | None = None
+        self.teardown_deadline: float | None = None
         self.stopping = threading.Event()
 
     def _keep(self, data: bytes) -> None:
@@ -749,7 +751,9 @@ class _StderrCapture:
                         # Teardown: drain what is already buffered, then stop without waiting. The
                         # drain is bounded, so a descendant that keeps writing cannot hold teardown.
                         if stop_by is None:
-                            stop_by = min(self.deadline, time.monotonic() + STDERR_TEARDOWN_DRAIN_SECONDS)
+                            stop_by = time.monotonic() + STDERR_TEARDOWN_DRAIN_SECONDS
+                            if self.teardown_deadline is not None:
+                                stop_by = min(stop_by, self.teardown_deadline)
                         if time.monotonic() >= stop_by or not poller.poll(0):
                             break
                     else:
@@ -820,8 +824,8 @@ class _StdoutLines:
         pending = bytearray()
         while True:
             now = time.monotonic()
-            self.expired |= now >= self.deadline
-            if self.expired and (self.drain_until is None or now >= self.drain_until):
+            if self.drain_until is not None and now >= self.drain_until:
+                self.expired = True
                 return
             if self.stop is not None and self.stop():
                 return
@@ -832,6 +836,10 @@ class _StdoutLines:
             if len(pending) > MAX_LINE_BYTES:
                 raise _StreamLineTooLarge
             remaining = self.deadline - now
+            if remaining <= 0:
+                self.expired = True
+                if self.drain_until is None:
+                    return
             if self.stop is not None:
                 remaining = min(remaining, 0.02)
             if not poller.poll(0 if self.expired else max(1, int(remaining * 1000) + 1)):
@@ -1123,7 +1131,7 @@ def _run_linux_arm(
     deadline = time.monotonic() + budget
     run_until = deadline - min(LINUX_TEARDOWN_RESERVE, budget / 5)
     capture = _StderrCapture(token)
-    capture.deadline = deadline
+    capture.deadline = capture.teardown_deadline = deadline
     try:
         group = CellCgroup.create()
     except OSError as exc:
