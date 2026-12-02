@@ -101,6 +101,7 @@ Thumbs.db
 !/scripts/smoke-mcp
 !/scripts/verify
 !/scripts/verify-focused
+!/scripts/verify-worktree
 !/scripts/verify_component_manifest_provenance.py
 !/scripts/publish_github_release.py
 !/scripts/verify_env.py
