@@ -1,0 +1,2 @@
+- Run Linux paired-live trial arms inside a delegated cgroup v2, reserve time for teardown within the cell deadline, and report when containment is unavailable or cannot be verified.
+- Wait for stdout and stderr EOF within the arm budget, report pipes left open by descendants, and stop promptly on stderr overflow or read errors.
