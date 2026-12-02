@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import IO, NamedTuple
 
@@ -226,6 +226,38 @@ class CellCgroup:
         except OSError:
             errors.append("remove")
         return errors, code
+
+
+def pipe_inodes(child: subprocess.Popen[bytes]) -> frozenset[int]:
+    """The inodes of the pipes the arm inherited, read from our own ends while they are still open."""
+    inodes = set()
+    for pipe in (child.stdout, child.stderr):
+        if pipe is None:
+            continue
+        try:
+            target = os.readlink(f"/proc/self/fd/{pipe.fileno()}")
+        except (OSError, ValueError):
+            continue
+        if target.startswith("pipe:[") and target.endswith("]"):
+            try:
+                inodes.add(int(target[6:-1]))
+            except ValueError:
+                continue
+    return frozenset(inodes)
+
+
+def poll_arm(
+    child: subprocess.Popen[bytes], deadline: float, stderr_eof: Callable[[], bool], stderr_fault: Callable[[], bool]
+) -> int | None:
+    """Observe the leader and stderr after stdout stops, using the original work cutoff."""
+    while True:
+        code = child.poll()
+        if stderr_fault() or (code is not None and stderr_eof()):
+            return code
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return code
+        time.sleep(min(0.005, remaining))
 
 
 def drain_supported() -> bool:

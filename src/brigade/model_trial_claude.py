@@ -41,6 +41,8 @@ from .proc_group import (
     group_has_live_members,
     kill_group_members,
     kill_strays,
+    pipe_inodes as _pipe_inodes,
+    poll_arm,
     process_start_time,
     stray_processes,
 )
@@ -794,11 +796,19 @@ class _StdoutLines:
     without buffering the whole line.
     """
 
-    def __init__(self, pipe: Any, deadline: float, *, stop: Callable[[], bool] | None = None) -> None:
+    def __init__(
+        self,
+        pipe: Any,
+        deadline: float,
+        *,
+        stop: Callable[[], bool] | None = None,
+        drain_until: float | None = None,
+    ) -> None:
         self.pipe = pipe
         self.deadline = deadline
         self.stop = stop
-        self.expired = False
+        self.drain_until = drain_until
+        self.expired = self.eof = False
 
     def __iter__(self) -> Iterator[bytes]:
         return self._polled()
@@ -809,35 +819,35 @@ class _StdoutLines:
         poller.register(descriptor, select.POLLIN | select.POLLHUP | select.POLLERR)
         pending = bytearray()
         while True:
-            while (cut := pending.find(b"\n")) >= 0:
-                if time.monotonic() >= self.deadline:
-                    self.expired = True
-                    return
+            now = time.monotonic()
+            self.expired |= now >= self.deadline
+            if self.expired and (self.drain_until is None or now >= self.drain_until):
+                return
+            if self.stop is not None and self.stop():
+                return
+            if (cut := pending.find(b"\n")) >= 0:
                 yield bytes(pending[: cut + 1])
                 del pending[: cut + 1]
+                continue
             if len(pending) > MAX_LINE_BYTES:
                 raise _StreamLineTooLarge
-            remaining = self.deadline - time.monotonic()
-            if remaining <= 0:
-                self.expired = True
-                return
+            remaining = self.deadline - now
             if self.stop is not None:
-                if self.stop():
-                    return
                 remaining = min(remaining, 0.02)
-            if not poller.poll(max(1, int(remaining * 1000) + 1)):
+            if not poller.poll(0 if self.expired else max(1, int(remaining * 1000) + 1)):
+                if self.expired:
+                    break
                 continue
             try:
                 chunk = os.read(descriptor, 65536)
             except BlockingIOError:
                 continue
-            if not chunk:  # EOF: a final line without a newline still belongs to the arm.
-                if len(pending) > MAX_LINE_BYTES:
-                    raise _StreamLineTooLarge
-                if pending:
-                    yield bytes(pending)
-                return
+            if not chunk:
+                self.eof = True
+                break
             pending += chunk
+        if pending:
+            yield bytes(pending)
 
 
 class _ArmRun(NamedTuple):
@@ -852,24 +862,6 @@ class _ArmRun(NamedTuple):
     stray: tuple[int, ...]
     pipe_holders: tuple[PipeHolder, ...] = ()
     containment_error: str | None = None
-
-
-def _pipe_inodes(child: subprocess.Popen[bytes]) -> frozenset[int]:
-    """The inodes of the pipes the arm inherited, read from our own ends while they are still open."""
-    inodes = set()
-    for pipe in (child.stdout, child.stderr):
-        if pipe is None:
-            continue
-        try:
-            target = os.readlink(f"/proc/self/fd/{pipe.fileno()}")
-        except (OSError, ValueError):
-            continue
-        if target.startswith("pipe:[") and target.endswith("]"):
-            try:
-                inodes.add(int(target[6:-1]))
-            except ValueError:
-                continue
-    return frozenset(inodes)
 
 
 def _stop_strays(
@@ -1166,19 +1158,27 @@ def _run_linux_arm(
             worker.start()
             drainer = worker
             group.send_input(child.stdin, message, run_until)
-            lines = _StdoutLines(child.stdout, run_until, stop=lambda: capture.overflow or capture.failed)
+
+            def stderr_fault() -> bool:
+                return capture.overflow or capture.failed
+
+            lines = _StdoutLines(
+                child.stdout,
+                run_until,
+                stop=stderr_fault,
+                drain_until=run_until + min(0.01, (deadline - run_until) / 2),
+            )
             try:
                 raw = _capture_stdout(iter(lines), observer, token)
             except _StreamLineTooLarge:
                 observer.failure = observer.failure or "stream_line_too_large"
-            if lines.expired:
-                timed_out = child.poll() is None
-                held_pipes = not timed_out
-            elif observer.failure is None and not (capture.overflow or capture.failed):
-                try:
-                    child.wait(timeout=max(0, run_until - time.monotonic()))
-                except subprocess.TimeoutExpired:
-                    timed_out = True
+            if observer.failure is None and not stderr_fault():
+                code_at_cutoff = poll_arm(child, run_until, lambda: capture.eof, stderr_fault)
+                timed_out = code_at_cutoff is None and not stderr_fault()
+            open_streams = [name for name, eof in (("stdout", lines.eof), ("stderr", capture.eof)) if not eof]
+            if open_streams:
+                observer.process_diagnostics.append(f"arm_pipes_open:{','.join(open_streams)}")
+                held_pipes = not (timed_out or stderr_fault() or observer.failure)
     except BaseException as exc:
         primary = exc
         raise
@@ -1193,7 +1193,6 @@ def _run_linux_arm(
             drainer.join(timeout=max(0, min(0.25, deadline - time.monotonic())))
             if drainer.is_alive() or capture.failed:
                 errors.append("stderr")
-            held_pipes |= not (capture.eof or capture.failed or timed_out or capture.overflow)
         elif child is not None and child.stderr is not None:
             try:
                 child.stderr.close()

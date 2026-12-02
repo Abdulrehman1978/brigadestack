@@ -2427,7 +2427,7 @@ def test_posix_cleanup_installs_no_error_handler(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux cgroup v2")
-@pytest.mark.parametrize("case", ["ordinary", "leader-exit-with-pipes", "timeout"])
+@pytest.mark.parametrize("case", ["ordinary", "leader-exit-with-pipes", "stderr-only", "late-stderr-eof", "timeout"])
 def test_linux_cell_contains_and_removes_nested_workload(tmp_path, monkeypatch, case, linux_delegation):
     if not linux_delegation:
         pytest.skip("cgroup v2 delegation unavailable")
@@ -2435,34 +2435,46 @@ def test_linux_cell_contains_and_removes_nested_workload(tmp_path, monkeypatch, 
     parent = proc_group.linux_cgroup_parent()
     original_groups = set(parent.glob("brigade-cell-*"))
     published = tmp_path / "nested.txt"
+    redirects = {
+        "ordinary": "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, ",
+        "stderr-only": "stdout=subprocess.DEVNULL, ",
+        "late-stderr-eof": "stdout=subprocess.DEVNULL, ",
+    }
     nested = PUBLISH_SOURCE + (
         "import os, subprocess, sys, time; from pathlib import Path; "
-        "leaf = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], start_new_session=True); "
+        "leaf = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], "
+        "start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
         "scope = Path('/proc/self/cgroup').read_text().strip(); "
         "assert Path(f'/proc/{leaf.pid}/cgroup').read_text().strip() == scope; "
         "publish(sys.argv[1], f'{os.getpid()} {leaf.pid} {scope}'); "
-        "time.sleep(20)"
+        + ("time.sleep(.18); os.write(2, b'late-stderr'); " if case == "late-stderr-eof" else "time.sleep(20)")
     )
     arm = (
         "import os, subprocess, sys, time; from pathlib import Path; "
         "print(Path('/proc/self/cgroup').read_text().strip(), file=sys.stderr); "
         "subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[1]], "
-        "start_new_session=True, env={}, "
-        + ("stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, " if case == "ordinary" else "")
-        + "); "
+        "start_new_session=True, env={}, " + redirects.get(case, "") + "); "
         "deadline = time.monotonic() + 3\n"
         "while not Path(sys.argv[1]).exists():\n"
         "    if time.monotonic() >= deadline: sys.exit(1)\n"
         "    time.sleep(.005)\n" + ("time.sleep(20)\n" if case == "timeout" else "")
     )
+    if case == "leader-exit-with-pipes":
+        arm += "os.write(1, b'   ')\n"  # A buffered partial line when stdout reaches the cutoff.
     timeout = 1.5
     env = {model_trial_claude.CELL_TOKEN_ENV: "test-cell"}
-    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"], env=env) as unrelated:
+    shell = _elf("sh")
+    with (
+        bind_executable(str(shell)) as bound,
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"], env=env) as unrelated,
+    ):
         try:
             observer = _Observer(expected_model="m", session_id="s", version="v", cwd=tmp_path)
             started = time.monotonic()
             run = _run_process(
-                [sys.executable, "-c", arm, str(published), nested],
+                bound.command(
+                    [bound.argv0, "-c", 'exec "$@"', "sh", sys.executable, "-c", arm, str(published), nested]
+                ),
                 env,
                 tmp_path,
                 "",
@@ -2470,19 +2482,31 @@ def test_linux_cell_contains_and_removes_nested_workload(tmp_path, monkeypatch, 
                 observer,
                 "tok",
                 cell_token="test-cell",
+                pass_fds=bound.pass_fds,
             )
             elapsed = time.monotonic() - started
             pid, leaf, scope = published.read_text().split(" ", 2)
             assert scope.startswith("0::") and "/brigade-cell-" in scope
-            assert run.stderr.decode().strip() == scope
+            expected_stderr = scope.encode() + b"\n" + (b"late-stderr" if case == "late-stderr-eof" else b"")
+            assert run.stderr == expected_stderr
+            assert run.stream == (b"   " if case == "leader-exit-with-pipes" else b"")
+            open_streams = {
+                "leader-exit-with-pipes": "stdout,stderr",
+                "stderr-only": "stderr",
+                "timeout": "stdout,stderr",
+            }.get(case)
+            assert observer.process_diagnostics == ([f"arm_pipes_open:{open_streams}"] if open_streams else [])
             living = sum(process_is_running(int(descendant)) for descendant in (pid, leaf))
-            print(f"{case}: living descendants={living}; budget={timeout:.3f}s; elapsed={elapsed:.6f}s")
+            print(
+                f"{case}: open={open_streams}; stdout={len(run.stream)}B; stderr={len(run.stderr)}B; "
+                f"living descendants={living}; budget={timeout:.3f}s; elapsed={elapsed:.6f}s"
+            )
             assert living == 0
             assert elapsed <= timeout
             assert unrelated.poll() is None
             assert not run.cleanup_failed and run.containment_error is None
             assert run.timed_out is (case == "timeout")
-            assert run.held_pipes is (case == "leader-exit-with-pipes")
+            assert run.held_pipes is (case in {"leader-exit-with-pipes", "stderr-only"})
             assert run.code == (-signal.SIGKILL if case == "timeout" else 0)
             assert set(parent.glob("brigade-cell-*")) == original_groups
         finally:
@@ -2593,3 +2617,77 @@ def test_linux_arm_reports_unverified_cleanup(tmp_path, monkeypatch, stage):
     assert run.cleanup_failed
     assert run.containment_error == model_trial_claude.CONTAINMENT_UNVERIFIED
     assert run.code == 0
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux arm runner")
+@pytest.mark.parametrize("ordering", ["stdout-eof-first", "stderr-fault-first"])
+@pytest.mark.parametrize("fault", ["overflow", "read-error"])
+def test_linux_stderr_fault_stops_arm_while_leader_is_running(tmp_path, monkeypatch, ordering, fault):
+    class FakeGroup(proc_group.CellCgroup):
+        def __init__(self):
+            pass
+
+        def launch(self, command, pass_fds, *, cwd, env):
+            self.child = subprocess.Popen(
+                command,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+            return self.child, None
+
+        def joined(self, ready, deadline):
+            return True
+
+        def kill(self):
+            self.child.kill()
+
+        def populated(self):
+            return False
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(proc_group.CellCgroup, "create", FakeGroup)
+    monkeypatch.setattr(model_trial_claude, "_linux_arm_containment", lambda: True)
+    if fault == "overflow":
+        monkeypatch.setattr(model_trial_claude, "MAX_STDERR_BYTES", 1)
+    else:
+        original_read = io.FileIO.read
+
+        def read(self, *args):
+            data = original_read(self, *args)
+            if data == b"boom":
+                raise OSError(errno.EIO, "injected stderr read error")
+            return data
+
+        class FailedCapture(_StderrCapture):
+            def drain(self, pipe, on_overflow):
+                with pytest.MonkeyPatch.context() as patch:
+                    patch.setattr(pipe, "read", lambda *args: read(pipe, *args))
+                    super().drain(pipe, on_overflow)
+
+        monkeypatch.setattr(model_trial_claude, "_StderrCapture", FailedCapture)
+
+    source = "import os, time; "
+    if ordering == "stdout-eof-first":
+        source += "os.close(1); time.sleep(.15); "
+    source += "os.write(2, b'boom'); time.sleep(20)"
+    observer = _Observer(expected_model="m", session_id="s", version="v", cwd=tmp_path)
+    timeout = 1.5
+    started = time.monotonic()
+    run = _run_process([sys.executable, "-c", source], {}, tmp_path, "", timeout, observer, "tok", cell_token="test")
+    elapsed = time.monotonic() - started
+    open_streams = "stderr" if ordering == "stdout-eof-first" else "stdout,stderr"
+    assert observer.process_diagnostics == [f"arm_pipes_open:{open_streams}"]
+    print(
+        f"{ordering}/{fault}: open={open_streams}; stderr={len(run.stderr)}B; elapsed={elapsed:.6f}s; budget={timeout:.3f}s"
+    )
+    assert elapsed < 0.9
+    assert not run.timed_out and run.code == -signal.SIGKILL
+    assert run.cleanup_failed is (fault == "read-error")
+    assert observer.failure == ("stderr_too_large" if fault == "overflow" else None)
+    assert run.stderr == (b"boom" if fault == "overflow" else b"")
