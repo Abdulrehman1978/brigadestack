@@ -175,7 +175,26 @@ def _run_url(value: object, repository: str, run_id: int, attempt: int, *, api: 
     return f"https://{host}{parsed.path.lower()}"
 
 
-def _associations(value: object, repository: str) -> tuple[tuple[PullRequestAssociation, ...], AssociationState, bool]:
+def _base_repository_matches(value: object, repository: str, repository_id: int | None) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    supplied_id = _provider_id(value.get("id"))
+    if "id" in value and (supplied_id is None or (repository_id is not None and supplied_id != repository_id)):
+        return False
+    if "full_name" in value and _repository(value["full_name"]) != repository:
+        return False
+    url = _text(value.get("url"), 180)
+    if "url" in value and (url is None or url.lower() != f"https://api.github.com/repos/{repository}"):
+        return False
+    name = _text(value.get("name"), 100)
+    if "name" in value and (name is None or name.lower() != repository.split("/", 1)[1]):
+        return False
+    return "full_name" in value or "url" in value or (supplied_id is not None and supplied_id == repository_id)
+
+
+def _associations(
+    value: object, repository: str, repository_id: int | None
+) -> tuple[tuple[PullRequestAssociation, ...], AssociationState, bool]:
     if not isinstance(value, list):
         return (), "unknown", False
     truncated = len(value) > MAX_PULL_REQUESTS
@@ -192,6 +211,13 @@ def _associations(value: object, repository: str) -> tuple[tuple[PullRequestAsso
             continue
         seen.add(number)
         head, base = raw.get("head"), raw.get("base")
+        if (
+            isinstance(base, Mapping)
+            and "repo" in base
+            and not _base_repository_matches(base["repo"], repository, repository_id)
+        ):
+            partial = True
+            continue
         rows.append(
             PullRequestAssociation(
                 number=number,
@@ -246,7 +272,9 @@ def normalize_run(
         RunConclusion, conclusion_text if status == "completed" and conclusion_text in _CONCLUSIONS else "unknown"
     )
     head = _sha(run.get("head_sha"))
-    prs, prs_state, prs_truncated = _associations(run.get("pull_requests"), workflow.repository)
+    prs, prs_state, prs_truncated = _associations(
+        run.get("pull_requests"), workflow.repository, _provider_id(repository.get("id"))
+    )
     event = _text(run.get("event"), 64)
     if event is not None and re.fullmatch(r"[a-z][a-z0-9_]*", event) is None:
         event = None

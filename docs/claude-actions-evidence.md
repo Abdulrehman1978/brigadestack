@@ -53,6 +53,8 @@ remain `unknown`, including after successful execution.
 PR association state describes only the supplied list: `complete` means its
 rows were processed within the budget, `partial` marks invalid or duplicate
 rows or truncation, and `unknown` means the list was missing or malformed.
+When an association supplies a base repository, its identity must match the
+confirmed workflow repository before Brigade includes the association.
 An empty list is no proof about repository-wide PR association. The importer
 must separately record endpoint scope, pagination and any exclusion settings.
 

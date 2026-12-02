@@ -390,6 +390,34 @@ def test_run_history_missing_or_contradictory_facts_stay_out_of_current(history_
     assert result.current == ()
 
 
+@pytest.mark.parametrize(
+    ("base_repo", "matches"),
+    [
+        ({"id": 42, "url": f"https://api.github.com/repos/{REPO.upper()}"}, True),
+        ({"full_name": REPO}, True),
+        ({"id": 42, "url": "https://api.github.com/repos/other/example-repo"}, False),
+        ({"full_name": "other/example-repo"}, False),
+        ({"id": 43, "full_name": REPO}, False),
+        ({"name": REPO.split("/")[1]}, False),
+        (None, False),
+    ],
+)
+def test_run_history_checks_supplied_base_repository_identity(history_db, base_repo, matches):
+    store(
+        history_db,
+        repository={"id": 42, "full_name": REPO},
+        pull_requests=[{"number": 7, "head": {"sha": HEAD}, "base": {"sha": REVISION, "repo": base_repo}}],
+    )
+    result = history(history_db)
+    (row,) = result.recent
+    if matches:
+        assert result.current == (row,)
+        assert row.pull_requests[0].url == f"https://github.com/{REPO}/pull/7"
+    else:
+        assert result.current == row.pull_requests == ()
+        assert row.pull_requests_state == "partial"
+
+
 def test_run_history_uses_explicit_pr_and_head_at_read_time(history_db):
     store(history_db)
     assert history(history_db, pr=8).current == ()
