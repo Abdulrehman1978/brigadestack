@@ -397,6 +397,19 @@ def test_fleet_roster_preview_refuses_unreadable_local_roster(preview_files, cap
     assert output.err == "error: cannot load the effective local roster\n"
 
 
+@pytest.mark.parametrize("output_args", [[], ["--json"]], ids=["text", "json"])
+def test_fleet_roster_preview_refuses_overflowing_local_timeout(preview_files, capsys, output_args) -> None:
+    argv, local, _ = preview_files
+    with local.open("a", encoding="utf-8") as roster:
+        roster.write(f"\n[limits]\ntimeout_seconds = {10**309}\n")
+
+    assert cli.main([*argv, *output_args]) == 1
+
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == "error: cannot load the effective local roster\n"
+
+
 def test_cli_parser_defers_roster_validator_import() -> None:
     result = subprocess.run(
         [

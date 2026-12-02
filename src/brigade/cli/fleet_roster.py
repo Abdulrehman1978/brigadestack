@@ -64,7 +64,7 @@ def dispatch_preview(args: argparse.Namespace) -> int:
     try:
         resolution = roster.resolve_roster(args.target)
         local = roster.load_roster(resolution.path, resolution=resolution)
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, OverflowError, RuntimeError, ValueError):
         print("error: cannot load the effective local roster", file=sys.stderr)
         return 1
 
