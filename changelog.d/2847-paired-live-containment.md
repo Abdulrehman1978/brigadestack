@@ -1,0 +1,1 @@
+- Run Linux paired-live trial arms inside a delegated cgroup v2, reserve time for teardown within the cell deadline, and report when containment is unavailable or cannot be verified.
