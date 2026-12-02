@@ -1,4 +1,4 @@
-"""Bounded, read-only Worklore task projection for the Command Deck."""
+"""Bounded, read-only Worklore projections for the Command Deck."""
 
 from __future__ import annotations
 
@@ -10,12 +10,13 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import fleet_command_deck as deck
 from . import fleet_investigation as investigation
-from . import worklore_store, fleet_admin_explorer as explorer
+from . import worklore_campaigns, worklore_store, fleet_admin_explorer as explorer
 from .fleet_deck_overview import format_age, seconds_since
 from .ui_theme import empty_state
 from .worklore_validate import WorkloreValidationError, safe_https_url
 
 PAGE_SIZE = 25
+CAMPAIGN_LIMIT = 5
 CURSOR_MAX = 2048
 REFERENCE_LIMIT = 8
 TEXT_LIMIT = 256
@@ -39,7 +40,14 @@ def load_page(conn: sqlite3.Connection, *, cursor: str | None = None) -> dict[st
     # encoding error outside the store's validation-error contract.
     if cursor is not None and (not cursor or not cursor.isascii() or len(cursor) > CURSOR_MAX):
         raise ValueError("invalid work page cursor")
-    return worklore_store.list_items(conn, limit=PAGE_SIZE, cursor=cursor)
+    with worklore_store._read_snapshot(conn):
+        page = worklore_store.list_items(conn, limit=PAGE_SIZE, cursor=cursor)
+        try:
+            page["campaigns"] = worklore_campaigns.list_campaigns(conn, limit=CAMPAIGN_LIMIT)["campaigns"]
+        except (sqlite3.Error, worklore_store.WorkloreNotFound):
+            # A missing campaign projection must not hide readable task records.
+            page["campaigns"] = None
+    return page
 
 
 def _text(value: object, *, limit: int = TEXT_LIMIT) -> str:
@@ -201,6 +209,34 @@ def _item(item: Mapping[str, Any], *, now: datetime) -> str:
     )
 
 
+def _campaigns(page: Mapping[str, Any]) -> str:
+    campaigns = page.get("campaigns", [])
+    if campaigns is None:
+        content = '<p class="station-meta">Campaign summaries unavailable.</p>'
+    elif not campaigns:
+        content = '<p class="station-meta">No stored Worklore campaigns.</p>'
+    else:
+        rows = []
+        for campaign in campaigns[:CAMPAIGN_LIMIT]:
+            summary = campaign["summary"]
+            counts = " · ".join(
+                f"{summary[bucket]} {bucket.replace('_', ' ')}" for bucket in (*worklore_campaigns.BUCKETS, "drifted")
+            )
+            total = summary["total"]
+            noun = "member" if total == 1 else "members"
+            rows.append(
+                f'<li class="work-text"><strong>{_text(campaign["title"])}</strong>'
+                f'<br><span class="station-meta">{total} {noun} · {counts}</span></li>'
+            )
+        content = '<ul class="observer-list">' + "".join(rows) + "</ul>"
+        if len(campaigns) >= CAMPAIGN_LIMIT:
+            content += f'<p class="station-meta">Showing the {CAMPAIGN_LIMIT} newest stored campaigns.</p>'
+    return (
+        '<section class="panel" aria-labelledby="work-campaigns">'
+        '<h2 id="work-campaigns">Worklore campaigns</h2>' + content + "</section>"
+    )
+
+
 def render(page: Mapping[str, Any], *, nonce: str, now: datetime) -> str:
     """Render plain stored fields. No description parsing or execution inference."""
     items = page.get("items") or []
@@ -225,7 +261,7 @@ def render(page: Mapping[str, Any], *, nonce: str, now: datetime) -> str:
         href = "/deck/work?" + urlencode({"cursor": cursor})
         pagination += f'<a href="{deck._esc(href)}">Next page</a>'
     pagination += "</nav>"
-    body = '<main class="deck-shell admin-page">' + pagination + blocks + pagination + "</main>"
+    body = '<main class="deck-shell admin-page">' + _campaigns(page) + pagination + blocks + pagination + "</main>"
     return deck._document(
         body,
         nonce=nonce,
