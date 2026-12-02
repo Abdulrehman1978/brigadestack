@@ -1,0 +1,36 @@
+"""Run the offline conflict evaluation through the shipped CLI."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+DRIVER = Path(__file__).resolve().parents[1] / "evals/memory-retrieval/memory-care-conflicts/run.py"
+
+
+@pytest.mark.skipif(
+    os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"),
+    reason="local evidence and journal storage require safe descriptor IO",
+)
+def test_memory_care_conflict_eval():
+    result = subprocess.run([sys.executable, str(DRIVER)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    results = {case["id"]: case for case in report["cases"]}
+    assert report["proposal_only"]["case_count"] == len(results) == 10
+    assert report["proposal_only"]["unmeasured"] == 0
+    assert set(report["proposal_only"]["by_scope"]) == {"repo", "project"}
+    assert results["direct-result"]["observation"]["ingest_evidence"][0]["kind"] == "opposite-polarity"
+    assert results["direct-result"]["classification"] == "true_positive"
+    assert results["compatible-paraphrase"]["classification"] == "true_negative"
+    assert results["exact-support"]["observation"]["ingest_evidence"][0]["kind"] == "reinforced"
+    assert report["proposal_only"]["card_changes"] == 0
+    assert report["protection"]["measured_cases"] == 2
+    assert report["protection"]["violating_cases"] == 0
+    repair = report["explicit_local_fix_undo"]
+    assert repair["exact_successes"] == repair["attempts"] == repair["planned"] == 2
+    assert report["local_reflect_apply"]["unmeasured_undo"] == 1
+    assert report["unattended_care_supported"] is False
