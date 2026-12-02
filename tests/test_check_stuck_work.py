@@ -302,7 +302,7 @@ def test_enqueue_refuses_partial_or_ineligible_snapshot(invoke, case):
         assert not result["coverage_complete"]
 
 
-def test_one_shot_lower_bound_and_future_wake(invoke):
+def test_execution_count_is_not_rearm_evidence_and_future_wake_is_tracked(invoke):
     run, t3_db = invoke
     future = "2026-01-01T14:00:00Z"
     db_insert(
@@ -313,10 +313,22 @@ def test_one_shot_lower_bound_and_future_wake(invoke):
         ],
     )
     _, result, _ = run([], threads={"conductor": thread(pendingRequestCount=1)})
-    (finding,) = [item for item in result["findings"] if item["code"] == "one_shot_rearmed"]
-    assert finding["task"] == "once"
-    assert finding["rearms_at_least"] == 4
+    assert "one_shot_rearmed" not in codes(result)
     assert result["threads"][0]["wakes"] == ["future_schedule"]
+    assert "conductor_without_wake" not in codes(result)
+
+
+@pytest.mark.parametrize("due", [BEFORE, NOW])
+def test_enabled_schedule_due_for_dispatch_is_still_a_wake(invoke, due):
+    run, t3_db = invoke
+    db_insert(
+        t3_db,
+        [("once", "conductor", 1, json.dumps({"type": "once", "runAt": due}), due, 0, BEFORE, None)],
+    )
+    _, result, _ = run([], threads={"conductor": thread(pendingRequestCount=1)})
+    assert result["coverage_complete"]
+    assert result["threads"][0]["disposition"] == "waiting_for_wake"
+    assert result["threads"][0]["wakes"] == ["due_schedule"]
     assert "conductor_without_wake" not in codes(result)
 
 
@@ -453,7 +465,7 @@ def test_observes_four_run_at_changes_without_writing_t3_database(invoke):
         run_at = f"2026-01-01T{hour}:00:00Z"
         updated = f"2026-01-01T12:{hour}:00Z"
         db_insert(
-            t3_db, [("once", "conductor", 1, json.dumps({"type": "once", "runAt": run_at}), run_at, 0, updated, None)]
+            t3_db, [("once", "conductor", 1, json.dumps({"type": "once", "runAt": run_at}), run_at, 30, updated, None)]
         )
         before = t3_db.read_bytes()
         _, result, _ = run([])
@@ -462,6 +474,8 @@ def test_observes_four_run_at_changes_without_writing_t3_database(invoke):
     _, result, _ = run([])
     finding = next(item for item in result["findings"] if item["code"] == "one_shot_rearmed")
     assert finding["observed_run_at_changes"] == 4
+    assert finding["rearms_at_least"] == 4
+    assert finding["run_count"] == 30
 
 
 def test_changed_pr_fingerprint_restarts_the_watch_age(invoke):

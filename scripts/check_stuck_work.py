@@ -536,10 +536,10 @@ def observe(db, kind, key, value, seen, first_changed):
 
 
 def read_schedules(path, thread_ids, report, state):
-    futures = set()
+    scheduled_wakes = {}
     unknown = set()
     if not thread_ids:
-        return futures, unknown
+        return scheduled_wakes, unknown
     try:
         with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
             placeholders = ",".join("?" for _ in thread_ids)
@@ -551,7 +551,7 @@ def read_schedules(path, thread_ids, report, state):
             ).fetchall()
     except (OSError, ValueError, sqlite3.Error):
         report.gap("schedule_snapshot_unavailable", "Supply the selected threads' T3 statev2 database with --t3-db.")
-        return futures, set(thread_ids)
+        return scheduled_wakes, set(thread_ids)
     if len(rows) > SCHEDULE_LIMIT:
         report.gap("schedule_snapshot_truncated", "Reduce the selected conductor threads.", limit=SCHEDULE_LIMIT)
         unknown.update(thread_ids)
@@ -577,9 +577,10 @@ def read_schedules(path, thread_ids, report, state):
             unknown.add(thread)
             continue
         if enabled and kind != "webhook":
-            if due and due > report.now:
-                futures.add(thread)
-            elif due is None and not executed_once:
+            if due:
+                wake = "future_schedule" if due > report.now else "due_schedule"
+                scheduled_wakes.setdefault(thread, set()).add(wake)
+            elif not executed_once:
                 report.gap(
                     "schedule_due_unknown",
                     "Check the enabled schedule's next run time in T3.",
@@ -604,14 +605,13 @@ def read_schedules(path, thread_ids, report, state):
         except sqlite3.Error:
             report.gap("state_unavailable", "Could not persist schedule history.", task=task)
             observed = 0
-        rearms = max(runs - 1, observed)
-        if rearms > 3:
+        if observed > 3:
             report.add(
                 "one_shot_rearmed",
                 "Inspect repeated rearms on this one-shot schedule.",
                 thread=thread,
                 task=task,
-                rearms_at_least=rearms,
+                rearms_at_least=observed,
                 run_count=runs,
                 observed_run_at_changes=observed,
                 run_at=stamp(run_at),
@@ -619,7 +619,7 @@ def read_schedules(path, thread_ids, report, state):
                 last_run_at=last_run,
                 history="lower_bound",
             )
-    return futures, unknown
+    return scheduled_wakes, unknown
 
 
 class T3Threads:
@@ -692,10 +692,8 @@ def watch_status(report, stored, linked_pr, snapshot, thread):
 
 def inspect_thread(report, t3, thread, schedules, prs, state):
     thread_id = thread["threadId"]
-    futures, unknown_schedules = schedules
-    wakes = set()
-    if thread_id in futures:
-        wakes.add("future_schedule")
+    scheduled_wakes, unknown_schedules = schedules
+    wakes = set(scheduled_wakes.get(thread_id, ()))
     unknown = thread_id in unknown_schedules
     pr_links, pending = thread.get("pullRequests"), thread.get("pendingBackgroundTasks")
     requests, waiting = thread.get("pendingRequestCount"), thread.get("blockedOnThreadWait")

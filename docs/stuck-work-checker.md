@@ -20,9 +20,9 @@ covers incomplete data, a failed or unconfirmed repair, and invalid arguments.
 | --- | --- |
 | `green_without_queue` | Both required jobs passed on the current head, the rollup is green, and the queue entry is absent. The reported age starts at the later gate completion. GitHub does not give the time the PR first lacked a queue entry. |
 | `workflow_guard_cancelled` | The latest identifiable Workflow guard job on the exact head is cancelled. A later pending job supersedes an earlier cancellation. |
-| `one_shot_rearmed` | The larger of observed changes to `runAt` and executions after the first is greater than three. The count is a lower bound and misses edits between passes. Recurring schedules do not contribute. |
+| `one_shot_rearmed` | More than three changes to a one-shot task's `runAt` were observed. The count is a lower bound and misses edits between passes and before the first pass. Execution count is reported separately. |
 | `stale_pr_watch` | More than 30 minutes have elapsed since the newest of the watch start, visible PR and check activity, and the last observed change to the PR fingerprint. A T3 sync timestamp does not measure work. |
-| `conductor_without_wake` | A selected, ended conductor has an open linked PR, pending request, or pending task and no observed wake. T3 watches, future enabled schedules, live delegates, and explicit thread waits count as wakes. |
+| `conductor_without_wake` | A selected, ended conductor has an open linked PR, pending request, or pending task and no observed wake. T3 watches, enabled schedules pending dispatch, live delegates, and explicit thread waits count as wakes. |
 
 A one-shot schedule can still be marked enabled after it runs. When T3 has
 no next run time and records an execution at or after the current scheduled
