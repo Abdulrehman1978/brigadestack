@@ -1,0 +1,1 @@
+- Add opt-in collection and Hub-only reads of exact-head CI facts for named public BrigadeStack PRs.

@@ -21,6 +21,16 @@ LOCAL_GATE_SCHEMA_OBJECTS = (
 )
 
 
+PR_SNAPSHOT_SCHEMA_OBJECTS = (
+    (
+        "table",
+        "ci_pr_snapshots",
+        "CREATE TABLE IF NOT EXISTS ci_pr_snapshots (repo TEXT PRIMARY KEY, "
+        "repair_started_at TEXT NOT NULL, payload TEXT NOT NULL)",
+    ),
+)
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     for statement in (
         "CREATE TABLE IF NOT EXISTS ci_runs (repo TEXT NOT NULL, object_id INTEGER NOT NULL, "
@@ -37,5 +47,5 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         "cursor INTEGER NOT NULL, PRIMARY KEY(repo, relay))",
     ):
         conn.execute(statement)
-    for _, _, statement in LOCAL_GATE_SCHEMA_OBJECTS:
+    for _, _, statement in (*LOCAL_GATE_SCHEMA_OBJECTS, *PR_SNAPSHOT_SCHEMA_OBJECTS):
         conn.execute(statement)

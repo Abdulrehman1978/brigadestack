@@ -54,6 +54,43 @@ also remain unknown. Required checks combine classic branch protection and
 effective branch rules. A successful branch response with explicit `protected: false`, together with a successful empty effective-rules response, establishes an empty required set. Classic protection 404 alone never establishes that fact. A protected branch with inaccessible classic checks stays unknown. GitHub documents that branch protection includes both classic protections and rulesets in its [branch API](https://docs.github.com/en/rest/branches/branches#list-branches), while the [protection API](https://docs.github.com/en/rest/branches/branch-protection#get-branch-protection) requires Administration read permission. These primary docs were retrieved on 2026-10-22, not treated as publication dates. Empty, successfully observed required sets display
 `none-required`, not `passing`.
 
+## Public BrigadeStack PR snapshot pilot
+
+Run the collector from an enrolled node after the Hub CI work plan lists
+`escoffier-labs/brigadestack` as public. Pass one to 30 distinct PR numbers.
+
+```sh
+brigade fleet ci snapshot-prs --repo escoffier-labs/brigadestack --pr 4 --pr 5 --json
+brigade fleet ci show-pr --repo escoffier-labs/brigadestack --pr 4 --json
+```
+
+The collector uses the shared node GitHub read budget. It makes at most one
+fresh, no-fallback Octopool GraphQL call, with one alias per requested PR.
+Closed and merged PRs carry the state and lifecycle timestamps GitHub returned
+for that PR. A missing number has missing coverage. An open PR reports the
+representative `ci-gate` check when GitHub marks the latest matching Actions
+attempt required for that PR and the complete check page belongs to its head
+SHA. Ambiguous, replaced, or incomplete evidence produces `unknown`. This
+snapshot supplies one check fact for consumers that need the observed PR head.
+GitHub remains authoritative for merge decisions.
+
+The Hub stores the latest named batch for the pilot repository, up to 30 PRs.
+Each accepted write replaces the named scope in that batch. Writes with an
+equal or earlier Hub start marker leave the stored batch untouched. Missing
+facts in a newly accepted batch withdraw prior facts for those numbers. The
+Hub stamps the conservative observation age from its work-plan time, and
+required-check evidence expires after five minutes. The reader returns actual
+requested and observed scope, provider timestamps, and freshness. It reads
+the Hub only. `show-pr` exits 0 for fresh, complete facts and 1 for anything
+stale, missing, or incomplete. `snapshot-prs` exits 1 for an incomplete or
+superseded collection. Transport and validation errors exit 2.
+
+The pilot uses the existing bearer-authenticated `/ci` route. Read one PR with
+`GET /ci?repo=escoffier-labs%2Fbrigadestack&pr=4`. The collector publishes a
+bounded batch with `POST /ci?kind=pr-snapshot` using the enrolled node bearer.
+The Hub checks public visibility on both paths. The dedicated snapshot table
+keeps PR batch coverage distinct from Deck's repository observations.
+
 ## Pull relay events
 
 The relay from issue #1874 is not deployed. This interface is fixture-tested.

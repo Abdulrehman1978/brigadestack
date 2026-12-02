@@ -31,6 +31,7 @@ def missing_additive_schema(
     schema_objects = (
         *fleet_hub_events.SCHEMA_OBJECTS,
         *fleet_ci_schema.LOCAL_GATE_SCHEMA_OBJECTS,
+        *fleet_ci_schema.PR_SNAPSHOT_SCHEMA_OBJECTS,
     )
     absent = [(kind, name, ddl) for kind, name, ddl in schema_objects if (kind, name) not in existing]
     missing = [ddl for kind, _, ddl in absent if kind == "table"]
