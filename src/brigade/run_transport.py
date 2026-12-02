@@ -1174,6 +1174,36 @@ def dispatch(
                         transport=_receipt_transport(selected_agent, appserver=appserver),
                         requested_model=selected_agent.model,
                     )
+            from . import run_worker_memory
+
+            require_worker_grant = (
+                roster.local_worker_memory_grant
+                and direct
+                and sys.platform == "linux"
+                and selected_agent.cli is not None
+                and not selected_agent.cli.startswith("codex-cloud:")
+                and _receipt_transport(selected_agent, appserver=appserver) == "cli"
+            )
+
+            def launch_local() -> agents.AgentResult:
+                if require_worker_grant:
+                    try:
+                        with run_worker_memory.authorize(run_worker_memory.route_decision.get(), run_id):
+                            return _invoke_external(
+                                selected_agent, selected_prompt, resume_session_id=resume_session_id
+                            )
+                    except run_worker_memory.LaunchRefusal:
+                        return agents.AgentResult(
+                            text="",
+                            ok=False,
+                            detail=run_worker_memory.REFUSAL,
+                            failure_phase="preflight",
+                            failure_kind="worker-memory-refused",
+                            requested_model=selected_agent.model,
+                        )
+                return _invoke_external(selected_agent, selected_prompt, resume_session_id=resume_session_id)
+
+            route_state = run_worker_memory.route_decision.set("") if require_worker_grant else None
             try:
                 # The fleet route is resolved before the model lease is entered.
                 # A remote or blocked route returns from here, so the source
@@ -1188,7 +1218,7 @@ def dispatch(
                     remote_disposition[0] = dispatched.receipt()
                     result = _remote_agent_result(dispatched)
                 elif model_lease is None:
-                    result = _invoke_external(selected_agent, selected_prompt, resume_session_id=resume_session_id)
+                    result = launch_local()
                 else:
                     with model_lease(selected_agent) as lease_error:
                         if lease_error is not None:
@@ -1202,13 +1232,14 @@ def dispatch(
                                 requested_model=selected_agent.model,
                             )
                         else:
-                            result = _invoke_external(
-                                selected_agent, selected_prompt, resume_session_id=resume_session_id
-                            )
+                            result = launch_local()
             except BaseException:
                 if attempt is not None and on_dispatch_failed is not None:
                     on_dispatch_failed(selected_agent, attempt)
                 raise
+            finally:
+                if route_state is not None:
+                    run_worker_memory.route_decision.reset(route_state)
             if attempt is not None:
                 if on_dispatch_observed is not None:
                     on_dispatch_observed(selected_agent, attempt)

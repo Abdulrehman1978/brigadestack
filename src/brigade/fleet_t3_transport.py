@@ -897,6 +897,10 @@ class SourceTransport:
         resolution = self.resolve(seat)
         self.client.check_cancellation()
         if resolution.route == ROUTE_ORIGIN:
+            from . import run_worker_memory
+
+            if run_worker_memory.route_decision.get() is not None:
+                run_worker_memory.route_decision.set(resolution.decision_id)
             return None
         if resolution.route == ROUTE_BLOCKED:
             return RemoteDispatch(resolution=resolution)

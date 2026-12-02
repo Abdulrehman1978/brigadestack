@@ -1,0 +1,1 @@
+- Add opt-in read-only Hub memory access for eligible Linux direct workers, scoped to the repository admitted for each attempt.
