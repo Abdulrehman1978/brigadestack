@@ -661,24 +661,28 @@ class T3Threads:
         try:
             with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
                 rows = db.execute(
-                    """SELECT CASE WHEN typeof(payload_json) = 'text' AND json_valid(payload_json) THEN
-                            json_type(payload_json, '$.origin') = 'text'
-                            AND json_extract(payload_json, '$.origin') = 'app_owned'
-                            AND json_type(payload_json, '$.childThreadId') = 'null'
-                            AND json_type(payload_json, '$.remoteChild') = 'object'
-                            AND json_type(payload_json, '$.remoteChild.environmentId') = 'text'
-                            AND length(trim(json_extract(payload_json, '$.remoteChild.environmentId'))) > 0
-                            AND json_type(payload_json, '$.remoteChild.threadId') = 'text'
-                            AND length(trim(json_extract(payload_json, '$.remoteChild.threadId'))) > 0
-                        END
-                    FROM orchestration_v2_projection_turn_items
-                    WHERE thread_id = ? AND turn_item_id = ? AND type = 'subagent' AND status = 'running'
-                    LIMIT 2""",
+                    """SELECT json_extract(item, '$.origin') = 'app_owned'
+                           AND json_type(item, '$.childThreadId') = 'null'
+                           AND json_type(item, '$.remoteChild') = 'object'
+                           AND json_type(item, '$.remoteChild.environmentId') = 'text'
+                           AND json_type(item, '$.remoteChild.threadId') = 'text',
+                           json_extract(item, '$.remoteChild.environmentId'),
+                           json_extract(item, '$.remoteChild.threadId')
+                    FROM (
+                        SELECT CASE WHEN typeof(payload_json) = 'text' AND json_valid(payload_json)
+                                    THEN payload_json END AS item
+                        FROM orchestration_v2_projection_turn_items
+                        WHERE thread_id = ? AND turn_item_id = ? AND type = 'subagent' AND status = 'running'
+                        LIMIT 2
+                    )""",
                     (thread_id, task_id),
                 ).fetchall()
         except (OSError, ValueError, sqlite3.Error):
             return False
-        return rows == [(1,)]
+        if len(rows) != 1 or rows[0][0] != 1:
+            return False
+        _, environment_id, child_id = rows[0]
+        return bool(environment_id.strip() and child_id.strip())
 
 
 def watch_status(report, stored, linked_pr, snapshot, thread):

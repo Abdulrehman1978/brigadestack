@@ -437,6 +437,8 @@ def test_conductor_wake_classification(invoke, fields, child, disposition, wake)
         "malformed_json",
         "wrong_field_type",
         "empty_remote_id",
+        "blank_environment_id",
+        "blank_thread_id",
         "local_child_in_projection",
         "unsupported_schema",
     ],
@@ -455,6 +457,10 @@ def test_remote_delegate_wake_requires_matching_pending_app_owned_projection(inv
             payload["remoteChild"]["environmentId"] = 7
         if case == "empty_remote_id":
             payload["remoteChild"]["threadId"] = ""
+        if case == "blank_environment_id":
+            payload["remoteChild"]["environmentId"] = "\t\n"
+        if case == "blank_thread_id":
+            payload["remoteChild"]["threadId"] = "\u2003"
         if case == "local_child_in_projection":
             payload["childThreadId"] = "local-child"
         with sqlite3.connect(t3_db) as conn:
