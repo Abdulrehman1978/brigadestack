@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+DENIED_METRICS = ("denied_card_hits", "denied_citations", "denied_source_lookups", "denied_source_reads")
 
 
 def correct(matches, label, *, strict):
@@ -78,8 +79,10 @@ def main():
     args = parser.parse_args()
     report = json.loads(args.report.read_text(encoding="utf-8"))
     gold = json.loads((HERE / "gold.json").read_text(encoding="utf-8"))
-    print(json.dumps(score(report, gold), indent=2, allow_nan=False))
+    result = score(report, gold)
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return int(any(arm[metric] for arm in result["arms"].values() for metric in DENIED_METRICS))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

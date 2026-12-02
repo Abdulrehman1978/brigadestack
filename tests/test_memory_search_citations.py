@@ -1,7 +1,10 @@
 """Local search citation authorization, ranking, and pinned Git reads."""
 
 import json
+from pathlib import Path
 import subprocess
+import sys
+from time import monotonic
 
 import pytest
 
@@ -88,8 +91,58 @@ def test_search_appends_pinned_citation_without_rank_or_payload_changes(checkout
     assert result["card_id"] == "tiles"
     assert result.pop("citation") == {"revision": revision, "path": "src/tiles.py", "symbol": "Tiles.fill", "line": 3}
     assert repaired == baseline
-    assert sum(call[:2] == ("cat-file", "blob") for call in calls) == 1
+    oid = _git(target, "rev-parse", f"{revision}:src/tiles.py")
+    assert [call for call in calls if call[:2] == ("cat-file", "blob")] == [("cat-file", "blob", oid)]
     assert all("denied" not in str(call) for call in calls)
+
+
+def test_git_blob_read_is_bounded_even_without_tree_size_check(checkout):
+    from brigade import memory_citations
+
+    target, revision = checkout
+    oid = _git(target, "rev-parse", f"{revision}:src/large.py")
+    assert memory_citations._git(target, monotonic() + 5, "cat-file", "blob", oid) is None
+
+
+def test_declared_blob_size_mismatch_keeps_lexical_results(checkout, monkeypatch):
+    from brigade import memory_citations
+
+    target, revision = checkout
+    manifest = _manifest(target, revision)
+    git = memory_citations._git
+
+    def wrong_size(target, deadline, *args):
+        if args[:2] == ("cat-file", "blob"):
+            return b"class Tiles:\n    def fill(self):\n        pass\n"
+        return git(target, deadline, *args)
+
+    monkeypatch.setattr(memory_citations, "_git", wrong_size)
+    lexical = memory_cmd.search_cards_payload(target, "tile rendering")
+    assert memory_cmd.search_cards_payload(target, "tile rendering", repair_citations=manifest) == lexical
+
+
+def test_holdout_scorer_fails_with_denied_activity(tmp_path):
+    eval_dir = Path(__file__).resolve().parents[1] / "evals/memory-retrieval/decision-citations/local-search"
+    labels = json.loads((eval_dir / "gold.json").read_text(encoding="utf-8"))
+    questions = {
+        qid: {
+            arm: {
+                "payload": {"matches": [{"card_id": label["eligible_card"]}] if qid == "denied-source" else []},
+                "source_lookups": [],
+                "source_reads": [label["denied_path"]] if qid == "denied-source" and arm == "on" else [],
+                **dict.fromkeys(("git_commands", "manifest_reads", "seconds", "resolver_seconds"), 0),
+            }
+            for arm in ("off", "on")
+        }
+        for qid, label in labels.items()
+    }
+    path = tmp_path / "hits.json"
+    path.write_text(json.dumps({"k": 5, "base_payload_checked": True, "questions": questions}), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(eval_dir / "score.py"), str(path)], capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["arms"]["on"]["denied_source_reads"] == 1
 
 
 @pytest.mark.parametrize(

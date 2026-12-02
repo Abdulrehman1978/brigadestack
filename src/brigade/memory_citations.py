@@ -12,7 +12,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .handoff_worktrees import sanitized_git_env
+from .handoff_worktrees import _bounded_git_output, sanitized_git_env
 
 _MAX_MANIFEST_BYTES = 32 * 1024
 _MAX_ENTRIES = 32
@@ -74,18 +74,15 @@ def _git(target: Path, deadline: float, *args: str) -> bytes | None:
     if remaining <= 0:
         return None
     try:
-        result = subprocess.run(
-            ["git", "--no-replace-objects", "--literal-pathspecs", "--git-dir=.git", *args],
-            cwd=target,
-            env={**sanitized_git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=False,
+        return _bounded_git_output(
+            target,
+            ["--no-replace-objects", "--literal-pathspecs", "--git-dir=.git", *args],
+            _MAX_BLOB_BYTES,
             timeout=remaining,
+            env={**sanitized_git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return result.stdout if result.returncode == 0 else None
 
 
 def _read_source(target: Path, deadline: float, revision: str, path: str) -> bytes | None:
@@ -97,12 +94,15 @@ def _read_source(target: Path, deadline: float, revision: str, path: str) -> byt
     fields = metadata.split()
     if entry_path != path.encode("ascii") + b"\0" or len(fields) != 4:
         return None
-    mode, kind, _, size = fields
+    mode, kind, oid, size = fields
     if mode not in (b"100644", b"100755") or kind != b"blob":
         return None
     if not re.fullmatch(rb"[0-9]{1,6}", size) or int(size) > _MAX_BLOB_BYTES:
         return None
-    return _git(target, deadline, "cat-file", "blob", f"{revision}:{path}")
+    if len(oid) != len(revision) or not re.fullmatch(rb"[0-9a-f]+", oid):
+        return None
+    source = _git(target, deadline, "cat-file", "blob", oid.decode("ascii"))
+    return source if source is not None and len(source) == int(size) else None
 
 
 def _declarations(source: bytes) -> dict[str, int]:

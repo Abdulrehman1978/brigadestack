@@ -35,7 +35,8 @@ declaration line.
 The denied-card query targets a card excluded by memory-care configuration.
 The denied-source query returns an eligible card with a source claim in prose
 and a manifest hint whose path is outside the allowlist. The scorer counts
-denied hits, citations, path lookups, and blob reads across every query.
+denied hits, citations, and instrumented Git path lookups and blob reads
+across every query. It prints all counts and exits nonzero if any is nonzero.
 
 ## Results
 
@@ -49,6 +50,9 @@ cache eviction and quota reservation expiry. The flag-off CLI emitted no
 structured source citations. Across both canaries and all 18 searches in
 each arm, denied card hits, denied citations, denied path lookups and denied
 blob reads were each zero.
+
+Original pre-hard-limit timing on the first implementation commit
+`e10fe39d387936c4b7793f4970a066554cee2876`:
 
 | Arm | CLI time | Resolver time | Manifest reads | Git commands | Source blob reads |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -65,12 +65,25 @@ def retrieve(target, env, baseline_src):
     load = memory_citations._load_manifest
     repair = memory_citations.repair
     git_calls = []
+    source_reads = []
+    checked_blob = None
     manifests = []
     repair_times = []
 
     def trace_git(target, deadline, *args):
+        nonlocal checked_blob
         git_calls.append(args)
-        return git(target, deadline, *args)
+        if args[:2] == ("cat-file", "blob"):
+            if checked_blob is None or checked_blob[0] != args[-1]:
+                raise AssertionError("blob read is not tied to a checked tree path")
+            source_reads.append(checked_blob[1])
+        elif args[0] not in ("rev-parse", "ls-tree"):
+            raise AssertionError("untracked resolver Git operation")
+        output = git(target, deadline, *args)
+        if args[0] == "ls-tree":
+            metadata = (output or b"").partition(b"\t")[0].split()
+            checked_blob = (metadata[2].decode("ascii"), args[-1]) if len(metadata) == 4 else None
+        return output
 
     def trace_manifest(manifest):
         manifests.append(manifest)
@@ -103,6 +116,8 @@ def retrieve(target, env, baseline_src):
             order = (False, True) if index % 2 == 0 else (True, False)
             for enabled in order:
                 git_calls.clear()
+                source_reads.clear()
+                checked_blob = None
                 manifests.clear()
                 repair_times.clear()
                 stdout, stderr = io.StringIO(), io.StringIO()
@@ -120,9 +135,7 @@ def retrieve(target, env, baseline_src):
                     "manifest_reads": len(manifests),
                     "git_commands": len(git_calls),
                     "source_lookups": [args[-1] for args in git_calls if args[0] == "ls-tree"],
-                    "source_reads": [
-                        args[-1].split(":", 1)[1] for args in git_calls if args[:2] == ("cat-file", "blob")
-                    ],
+                    "source_reads": list(source_reads),
                 }
 
             off = arms["off"]
