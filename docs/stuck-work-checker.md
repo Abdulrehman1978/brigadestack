@@ -19,7 +19,7 @@ covers incomplete data, a failed or unconfirmed repair, and invalid arguments.
 | Finding code | Evidence |
 | --- | --- |
 | `pr_held` | The operator listed this open PR with `--hold-pr`. The checker excludes it from both repairs. |
-| `green_without_queue` | Both required jobs passed on the current head, the rollup is green, and the queue entry is absent. The reported age starts at the later gate completion. GitHub does not give the time the PR first lacked a queue entry. |
+| `green_without_queue` | Both required jobs passed on the current head, the rollup is green, and the PR and main queue views report no membership. The reported age starts at the later gate completion. GitHub does not give the time the PR first lacked a queue entry. |
 | `workflow_guard_cancelled` | The latest identifiable Workflow guard job on the exact head is cancelled. A later pending job supersedes an earlier cancellation. |
 | `one_shot_rearmed` | More than three changes to a one-shot task's `runAt` were observed. The count is a lower bound and misses edits between passes and before the first pass. Execution count is reported separately. |
 | `stale_pr_watch` | More than 30 minutes have elapsed since the newest of the watch start, visible PR and check activity, and the last observed change to the PR fingerprint. A T3 sync timestamp does not measure work. |
@@ -38,13 +38,14 @@ ID. If the projection cannot be verified, coverage is incomplete. The checker
 only reads local state for this lookup.
 
 One fresh Octopool GraphQL read covers up to 30 open PRs against
-`escoffier-labs/brigadestack:main` and 100 contexts per current head. The checker
-uses `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`. It reads up to 500 schedule
+`escoffier-labs/brigadestack:main`, 100 contexts per current head, and 30 entries in the main
+merge queue. The checker uses `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`. It reads up to 500 schedule
 rows and at most 40 T3 thread snapshots, including delegates. Watch activity
 coverage follows the GitHub query scope. Other GitHub repositories are listed
-for information when the watch has a valid start time, and the Watcher
-notifier deduplicates the notice for each watch. A missing or invalid watch
-start, missing activity snapshot for a watch in this repository, ambiguous
+for information when the watch has a valid start time. The checker emits one
+notice per thread, repository, PR number, and UTC watch start while that
+observation remains in the local ledger, including across temporary gaps. A missing
+or invalid watch start, missing activity snapshot for a watch in this repository, ambiguous
 check history, missing source, truncated page, or fewer than 300 remaining GraphQL
 points makes coverage incomplete and disables repairs. The report describes
 what these sources can establish at their respective observation times.
@@ -63,8 +64,12 @@ python3 scripts/check_stuck_work.py --thread "$CONDUCTOR_THREAD_ID" \
 ```
 
 Repairs require an open, non-draft, unqueued PR from the same repository and an
-in-house author. A guard repair submits the exact cancelled GitHub Actions job
-after verifying its run, attempt, and PR association. A submitted guard rerun
+in-house author. An entry in the main queue that matches the PR ID, number,
+and exact head establishes membership even if both PR-level queue fields
+report absence. This also covers directly queued PRs without auto-merge
+intent. Missing, malformed, truncated, or mismatched queue data blocks repairs.
+A guard repair submits the exact cancelled GitHub Actions job after verifying
+its run, attempt, and PR association. A submitted guard rerun
 defers auto-merge for the rest of that pass. GitHub can reject a rerun if the
 job changed after the snapshot.
 [GitHub job rerun behavior](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)

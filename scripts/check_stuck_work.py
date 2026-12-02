@@ -36,6 +36,7 @@ WORKFLOW_PATH = {
     "ci-gate": ".github/workflows/ci.yml",
 }
 HEAD_OID = re.compile(r"[0-9a-f]{40}")
+QUEUE_STATES = ("AWAITING_CHECKS", "LOCKED", "MERGEABLE", "QUEUED", "UNMERGEABLE")
 ALLOWED_PR = re.compile(r"([1-9][0-9]*):([0-9a-f]{40})")
 ACTIONS_PATH = re.compile(
     rf"/{re.escape(REPO)}/actions/runs/(?P<run>[1-9][0-9]*)"
@@ -47,7 +48,13 @@ query($owner: String!, $name: String!, $base: String!, $limit: Int!) {
   rateLimit { cost remaining resetAt }
   repository(owner: $owner, name: $name) {
     nameWithOwner autoMergeAllowed squashMergeAllowed
-    mergeQueue(branch: $base) { configuration { mergeMethod } }
+    mergeQueue(branch: $base) {
+      configuration { mergeMethod }
+      entries(first: $limit) {
+        pageInfo { hasNextPage }
+        nodes { state enqueuedAt headCommit { oid } pullRequest { id number baseRefName } }
+      }
+    }
     pullRequests(first: $limit, states: OPEN, baseRefName: $base,
                  orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage }
@@ -341,7 +348,65 @@ def guard_target(check, number):
     return run_path["run"], attempt, job_path["job"]
 
 
-def pr_snapshot(report, pr, held_prs):
+def valid_queue_entry(entry, now):
+    enqueued_at = timestamp(obj(entry).get("enqueuedAt"))
+    return enqueued_at is not None and enqueued_at <= now and entry.get("state") in QUEUE_STATES
+
+
+def branch_queue_entries(report, repo):
+    if not repo:
+        return None  # The GitHub read already marked coverage incomplete.
+    if "mergeQueue" in repo and repo["mergeQueue"] is None:
+        return {}
+    try:
+        nodes, truncated = connection(obj(repo.get("mergeQueue")).get("entries"))
+        if truncated or len(nodes) > PR_LIMIT:
+            raise SourceError("queue entries exceed the single-page limit")
+        entries = {}
+        ids = set()
+        for entry in nodes:
+            linked_pr = obj(entry.get("pullRequest"))
+            number, pr_id = linked_pr.get("number"), linked_pr.get("id")
+            head = obj(entry.get("headCommit")).get("oid")
+            if (
+                type(number) is not int
+                or number < 1
+                or number in entries
+                or not isinstance(pr_id, str)
+                or not pr_id
+                or pr_id in ids
+                or linked_pr.get("baseRefName") != BASE
+                or not isinstance(head, str)
+                or not HEAD_OID.fullmatch(head)
+                or not valid_queue_entry(entry, report.now)
+            ):
+                raise SourceError("queue entry identity or state is invalid or duplicated")
+            ids.add(pr_id)
+            entries[number] = entry
+    except SourceError as exc:
+        report.gap("queue_snapshot_incomplete", "Check the bounded main merge queue snapshot.", error=str(exc))
+        return None
+    return entries
+
+
+def pr_queue_entry(report, pr, entries):
+    direct = pr["mergeQueueEntry"]
+    if direct is not None and not valid_queue_entry(direct, report.now):
+        raise SourceError("invalid PR queue entry")
+    if entries is None:
+        return direct  # A validated positive is usable even when the branch page is unavailable.
+    listed = entries.get(pr["number"])
+    if listed is None:
+        if direct is not None or any(entry["pullRequest"]["id"] == pr.get("id") for entry in entries.values()):
+            raise SourceError("PR queue membership disagrees with the branch queue")
+        return None
+    if listed["pullRequest"]["id"] != pr.get("id") or listed["headCommit"]["oid"] != pr["headRefOid"]:
+        raise SourceError("branch queue entry does not match the exact PR head")
+    # The branch can expose an exact entry while the two PR fields both report absence.
+    return direct or {"state": listed["state"], "enqueuedAt": listed["enqueuedAt"]}
+
+
+def pr_snapshot(report, pr, held_prs, entries):
     number, head = pr.get("number"), pr.get("headRefOid")
     if (
         type(number) is not int
@@ -356,6 +421,14 @@ def pr_snapshot(report, pr, held_prs):
         or not HEAD_OID.fullmatch(head)
     ):
         report.gap("pr_snapshot_unverified", "Check open PR identity and state on GitHub.", pr=number)
+        return None
+
+    try:
+        queue = pr_queue_entry(report, pr, entries)
+    except SourceError as exc:
+        report.gap(
+            "pr_queue_unverified", "Check the PR and main queue membership on GitHub.", pr=number, error=str(exc)
+        )
         return None
 
     evidence = {"pr": number, "head": head, "url": pr["url"]}
@@ -418,8 +491,7 @@ def pr_snapshot(report, pr, held_prs):
         green_since = None
 
     auto = obj(pr.get("autoMergeRequest"))
-    queue = obj(pr.get("mergeQueueEntry"))
-    if not held and green_since and pr["mergeQueueEntry"] is None:
+    if not held and green_since and entries is not None and queue is None:
         report.add(
             "green_without_queue",
             "Review why this green head has no queue entry and confirm merge intent.",
@@ -446,7 +518,7 @@ def pr_snapshot(report, pr, held_prs):
             job_id=target[2] if target else None,
         )
 
-    activity = [pr.get("updatedAt"), auto.get("enabledAt"), queue.get("enqueuedAt")]
+    activity = [pr.get("updatedAt"), auto.get("enabledAt"), obj(queue).get("enqueuedAt")]
     for check in contexts:
         run = obj(obj(check.get("checkSuite")).get("workflowRun"))
         activity.extend(
@@ -460,7 +532,7 @@ def pr_snapshot(report, pr, held_prs):
                 head,
                 pr.get("mergeStateStatus"),
                 pr.get("reviewDecision"),
-                queue,
+                obj(queue),
                 auto.get("enabledAt"),
                 rollup.get("state"),
                 sorted(json.dumps(item, sort_keys=True) for item in contexts),
@@ -472,6 +544,7 @@ def pr_snapshot(report, pr, held_prs):
         "pr": pr,
         "evidence": evidence,
         "green_since": green_since,
+        "queued": queue is not None,
         "guard_cancelled": guard_cancelled,
         "guard_target": target,
         "last_activity": last_activity,
@@ -508,9 +581,9 @@ def open_state(path):
 
 
 def observe(db, kind, key, value, seen, first_changed):
-    """Record changes atomically. An older observation cannot overwrite a newer one."""
+    """Record changes atomically and return the change time, count, and whether the key was new."""
     if db is None:
-        return first_changed, 0
+        return first_changed, 0, False
     with db:
         db.execute("BEGIN IMMEDIATE")
         prior = db.execute(
@@ -536,7 +609,7 @@ def observe(db, kind, key, value, seen, first_changed):
             " SELECT rowid FROM observations ORDER BY julianday(seen) DESC, rowid DESC LIMIT -1 OFFSET ?)",
             (STATE_LIMIT,),
         )
-    return changed, count
+    return changed, count, prior is None
 
 
 def read_schedules(path, thread_ids, report, state):
@@ -605,7 +678,7 @@ def read_schedules(path, thread_ids, report, state):
             unknown.add(thread)
             continue
         try:
-            _, observed = observe(state, "schedule", task, stamp(run_at), updated_at, updated_at)
+            _, observed, _ = observe(state, "schedule", task, stamp(run_at), updated_at, updated_at)
         except sqlite3.Error:
             report.gap("state_unavailable", "Could not persist schedule history.", task=task)
             observed = 0
@@ -699,7 +772,7 @@ def watch_status(report, stored, linked_pr, snapshot, thread):
         return
     observed = max(watch_at, activity)
     try:
-        changed, _ = observe(
+        changed, _, _ = observe(
             stored,
             "watch",
             f"{thread}:{linked_pr['number']}:{stamp(watch_at)}",
@@ -721,6 +794,25 @@ def watch_status(report, stored, linked_pr, snapshot, thread):
             last_github_activity_at=stamp(activity),
             quiet_since=stamp(quiet_since),
             quiet_minutes=minutes(report.now - quiet_since),
+        )
+
+
+def external_watch_notice(report, state, thread, repository, number, watch_at):
+    started = stamp(watch_at)
+    key = json.dumps([thread, repository, number, started])
+    try:
+        _, _, first_seen = observe(state, "external_watch", key, "", report.now, report.now)
+    except sqlite3.Error:
+        report.gap("state_unavailable", "Could not persist the external watch notice.", thread=thread)
+        return
+    if first_seen:
+        report.add(
+            "watch_repository_out_of_scope",
+            "This watch can wake the conductor. Its PR activity is outside the checker repository.",
+            thread=thread,
+            pr=number,
+            repository=repository,
+            watch_started_at=started,
         )
 
 
@@ -770,14 +862,7 @@ def inspect_thread(report, t3, thread, schedules, prs, state):
                     and number > 0
                 )
                 if valid_github_watch and repository.casefold() != REPO and watch_at and watch_at <= report.now:
-                    report.add(
-                        "watch_repository_out_of_scope",
-                        "This watch can wake the conductor. Its PR activity is outside the checker repository.",
-                        thread=thread_id,
-                        pr=number,
-                        repository=repository.casefold(),
-                        watch_started_at=stamp(watch_at),
-                    )
+                    external_watch_notice(report, state, thread_id, repository.casefold(), number, watch_at)
                 else:
                     snapshot = prs.get(number) if valid_github_watch else None
                     watch_status(report, state, link, snapshot, thread_id)
@@ -963,7 +1048,7 @@ def apply_repairs(report, state, repo, prs, allowed, clock):
         pr = snapshot["pr"]
         if (
             pr["isDraft"]
-            or pr["mergeQueueEntry"] is not None
+            or snapshot["queued"]
             or pr.get("isCrossRepository") is not False
             or str(obj(pr.get("headRepository")).get("nameWithOwner", "")).casefold() != REPO
             or pr.get("authorAssociation") not in {"MEMBER", "OWNER", "COLLABORATOR"}
@@ -1103,9 +1188,10 @@ def main(argv=None, *, clock=utc_now):
 
     report = Report(clock())
     repo, nodes = read_github(report)
+    entries = branch_queue_entries(report, repo)
     prs = {}
     for item in nodes:
-        snapshot = pr_snapshot(report, item, held_prs)
+        snapshot = pr_snapshot(report, item, held_prs, entries)
         if snapshot:
             number = item["number"]
             if number in prs:
