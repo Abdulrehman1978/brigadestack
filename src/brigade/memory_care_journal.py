@@ -62,11 +62,19 @@ def serialized(fn: Callable[P, R]) -> Callable[P, R]:
 
 
 JOURNAL_REL = ".brigade/memory-care/journal"
-_BEFORE_STATE_REL = ".brigade/memory/reflect/before-state"
+_BEFORE_STATE_REL = ".brigade/memory-care/before-state"
+# Bound stat work for many small cards independently of the duplicate byte budget.
+_BEFORE_STATE_MAX_ENTRIES = 1024
+_BEFORE_STATE_MAX_BYTES = 64 * INSPECTION_CEILING
+_BEFORE_STATE_NAME = re.compile(r"(?:[0-9a-f]{64}\.bin|\.[0-9a-f]{64}\.bin\.[0-9a-f]{32}\.tmp)")
 
 
 class JournalConflict(ValueError):
     """A path no longer has the expected bytes."""
+
+
+class BeforeStateCapacity(JournalConflict):
+    """The private duplicate store cannot admit more capture bytes."""
 
 
 class SymlinkPath(JournalConflict):
@@ -282,6 +290,36 @@ def _open_capture_directory(parent: int, component: str, *, leaf: bool) -> int:
     return dirfd.open_child_directory(parent, component)
 
 
+def _capture_inventory(parent: int) -> tuple[int, int]:
+    names = dirfd.child_names(parent, _BEFORE_STATE_MAX_ENTRIES + 1)
+    if len(names) > _BEFORE_STATE_MAX_ENTRIES:
+        raise BeforeStateCapacity("before-state capture store is at capacity")
+    total = 0
+    for name in names:
+        if not _BEFORE_STATE_NAME.fullmatch(name):
+            raise JournalConflict("unsafe before-state inventory entry")
+        if os.name == "nt":
+            # Held private opens validate the DACL and refuse reparse points.
+            fd = _open_capture_file(parent, name, os.O_RDONLY)
+            try:
+                info = os.fstat(fd)
+            finally:
+                os.close(fd)
+        else:
+            info = dirfd.stat_child(parent, name)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or not 0 <= info.st_size <= INSPECTION_CEILING
+            or (os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077))
+        ):
+            raise JournalConflict("unsafe before-state inventory entry")
+        total += info.st_size
+        if total > _BEFORE_STATE_MAX_BYTES:
+            raise BeforeStateCapacity("before-state capture store is at capacity")
+    return len(names), total
+
+
 def _capture_before_state(target: Path, before: bytes | None) -> dict[str, str | int | bool]:
     if before is None:
         return {"absent": True}
@@ -303,9 +341,15 @@ def _capture_before_state(target: Path, before: bytes | None) -> dict[str, str |
         if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise JournalConflict("unsafe before-state directory")
 
+        # The checked handoff caller holds proposal.lock throughout inventory and publication.
+        count, total = _capture_inventory(parent)
         try:
             _verify_capture(parent, name, digest, len(before))
         except FileNotFoundError:
+            # POSIX no-replace may link before unlinking. Reserve both names at full size.
+            slots = 2 if dirfd.posix_available() else 1
+            if count + slots > _BEFORE_STATE_MAX_ENTRIES or total + slots * len(before) > _BEFORE_STATE_MAX_BYTES:
+                raise BeforeStateCapacity("before-state capture store is at capacity") from None
             try:
                 _publish_capture(parent, name, before)
             except FileExistsError:

@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -15,7 +17,7 @@ from tests.test_runs_cmd import _write_checkpointed_parent_run
 RUN = "20260817-120000-parent-aaaaaa"
 OTHER = "20260817-120001-other-bbbbbb"
 CARD_REL = Path(CARD_PATH)
-BEFORE_STATE = Path(".brigade/memory/reflect/before-state")
+BEFORE_STATE = Path(".brigade/memory-care/before-state")
 
 
 def _run(target, run_id, *, plan=False):
@@ -210,6 +212,125 @@ def test_before_state_checks_newly_published_bytes(workspace, monkeypatch):
     assert stats.promoted == 0
     assert dest.read_bytes() == before
     assert not list((workspace / journal.JOURNAL_REL).glob("*/decision.json"))
+
+
+def test_before_state_does_not_mark_workspace_as_reflect_folder(workspace):
+    from brigade import memory_verify_run
+
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(CARD.encode())
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    assert run_ingest(workspace).promoted == 1
+    assert (workspace / BEFORE_STATE).is_dir()
+    assert not memory_verify_run.reflect_folder(workspace)
+    assert memory_verify_run.install_refusal(workspace) != memory_verify_run.REFLECT_REFUSAL
+
+    (workspace / memory_verify_run.REFLECT_FOLDER).mkdir(parents=True)
+    assert memory_verify_run.install_refusal(workspace) == memory_verify_run.REFLECT_REFUSAL
+    with pytest.raises(memory_verify_run.VerifyRunError, match="must not be the reflect job"):
+        memory_verify_run._run(workspace, {}, dry_run=True, list_ids=False, now=0, commits=None)
+
+
+@pytest.mark.parametrize("budget", ["entries", "bytes"])
+def test_before_state_capacity_counts_orphans_and_allows_reuse(workspace, monkeypatch, capsys, budget):
+    from tests.test_ingest_content_policy import review_reason
+
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    before = CARD.encode()
+    orphan = before.replace(b"A durable fact.", b"An orphan fact.")
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    assert run_ingest(workspace).promoted == 1
+    captures = workspace / BEFORE_STATE
+    first = captures / f"{hashlib.sha256(before).hexdigest()}.bin"
+
+    dest.write_bytes(orphan)
+    _draft(workspace, parent=f"run:{OTHER}", update=True, change="Another fact.")
+    assert run_ingest(workspace).promoted == 1
+    orphan_blob = captures / f"{hashlib.sha256(orphan).hexdigest()}.bin"
+    orphan_stage = captures / f".{orphan_blob.name}.{'f' * 32}.tmp"
+    orphan_blob.rename(orphan_stage)
+
+    if budget == "entries":
+        monkeypatch.setattr(journal, "_BEFORE_STATE_MAX_ENTRIES", 2)
+    else:
+        # The new capture would fit beside the final blob alone, but not with the staging orphan.
+        monkeypatch.setattr(journal, "_BEFORE_STATE_MAX_BYTES", len(before) + len(orphan))
+    original = first.stat()
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True, change="Reuse the first bytes.")
+    assert run_ingest(workspace).promoted == 1
+    assert os.path.samestat(original, first.stat())
+
+    new = b"x"
+    dest.write_bytes(new)
+    _draft(workspace, parent=f"run:{RUN}", update=True, change="A new capture.")
+    stats = run_ingest(workspace)
+    assert stats.promoted == 0 and stats.inboxed == stats.failed == 1
+    assert "before-state capture store is at capacity" in capsys.readouterr().err
+    assert review_reason(workspace) == "reason: content-policy-error"
+    assert dest.read_bytes() == new
+    assert set(captures.iterdir()) == {first, orphan_stage}
+    assert len(list((workspace / journal.JOURNAL_REL).glob("*/decision.json"))) == 3
+
+
+def test_before_state_admission_and_publication_hold_the_proposal_lock(workspace, monkeypatch):
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(CARD.encode())
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    path = workspace / ".brigade/memory/proposals/proposal.lock"
+    probe = """
+import sys
+from pathlib import Path
+from brigade.inbox_lock import InboxLockTimeout, held_file_lock
+
+try:
+    with held_file_lock(Path(sys.argv[1]), deadline_seconds=0.05):
+        pass
+except InboxLockTimeout:
+    sys.exit(3)
+"""
+
+    def child_exit_code():
+        return subprocess.run([sys.executable, "-c", probe, str(path)], timeout=10, check=False).returncode
+
+    observed = []
+    inventory = journal._capture_inventory
+    publish = journal._publish_capture
+
+    def check_inventory(parent):
+        observed.append(("inventory", child_exit_code()))
+        return inventory(parent)
+
+    def check_publication(parent, name, data):
+        observed.append(("publication", child_exit_code()))
+        return publish(parent, name, data)
+
+    monkeypatch.setattr(journal, "_capture_inventory", check_inventory)
+    monkeypatch.setattr(journal, "_publish_capture", check_publication)
+    assert run_ingest(workspace).promoted == 1
+    assert observed == [("inventory", 3), ("publication", 3)]
+    assert child_exit_code() == 0
+
+
+def test_before_state_unsafe_inventory_refuses_digest_reuse(workspace):
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    before = CARD.encode()
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    assert run_ingest(workspace).promoted == 1
+    captures = workspace / BEFORE_STATE
+    (captures / f"{'a' * 64}.bin").mkdir()
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True, change="Would reuse the capture.")
+    stats = run_ingest(workspace)
+    assert stats.promoted == 0 and stats.inboxed == stats.failed == 1
+    assert dest.read_bytes() == before
+    assert len(list((workspace / journal.JOURNAL_REL).glob("*/decision.json"))) == 1
 
 
 def test_before_state_dry_run_writes_nothing(workspace):

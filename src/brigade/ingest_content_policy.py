@@ -194,6 +194,7 @@ def file_card(
                         changes=[journal.Change(relative, before, after)],
                         writer=write_card,
                         rollback=rollback,
+                        # This is the sole capture writer. Keep admission and publication inside proposal.lock.
                         capture_before_state=receipt is not None,
                         metadata={
                             "decision": "content-policy",
@@ -208,6 +209,9 @@ def file_card(
         card_ids.register(relative, built)
     except InboxLockTimeout:
         return "card-publication-busy"
+    except journal.BeforeStateCapacity as exc:
+        print(f"warning: {exc}", file=sys.stderr)
+        return "content-policy-error"
     except Exception:
         if not committed:
             return "content-policy-error"

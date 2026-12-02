@@ -1,1 +1,1 @@
-- Capture and verify the previous card bytes before filing a handoff with checked causal lineage, and record the digest or explicit absence in the pending decision.
+- Capture and verify the previous card bytes in bounded private journal storage before filing a handoff with checked causal lineage, and record the digest or explicit absence in the pending decision.
