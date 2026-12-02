@@ -24,7 +24,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Literal, Protocol
 from urllib.parse import quote, unquote, urlencode
 
-from brigade.claude_review_import import GetResponse
+from brigade.claude_review_import import GetResponse, decode_evidence_json
 from brigade.github_read_ledger import BudgetLedger
 
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
@@ -195,7 +195,7 @@ def _http(output: bytes) -> tuple[int, dict[str, str], bytes]:
 
 def _octopool(output: bytes) -> tuple[int, dict[str, str], bytes, bool]:
     # Response envelope and encodings: https://docs.octopool.dev/relay.html#response-envelope
-    envelope = json.loads(output)
+    envelope = decode_evidence_json(output)
     status = envelope.get("status")
     if type(status) is not int or not 100 <= status <= 599:
         raise ValueError("missing relay status")

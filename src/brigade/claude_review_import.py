@@ -83,6 +83,11 @@ def _constant(value: str) -> Any:
     raise ValueError("non-JSON constant")
 
 
+def decode_evidence_json(raw: bytes) -> Any:
+    """Decode bounded provider JSON without collapsing duplicate object keys."""
+    return json.loads(raw, object_pairs_hook=_pairs, parse_constant=_constant)
+
+
 def _count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
 
@@ -176,7 +181,7 @@ class _Reader:
             if not source["complete"]:
                 return rows, source
             try:
-                payload = json.loads(response.body, object_pairs_hook=_pairs, parse_constant=_constant)
+                payload = decode_evidence_json(response.body)
                 if checks and not isinstance(payload, dict):
                     raise ValueError("not a check envelope")
                 items = payload.get("check_runs") if checks else payload

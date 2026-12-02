@@ -110,6 +110,8 @@ def managed_reader(tmp_path):
             empty = {"total_count": 0, "check_runs": []} if path == CHECKS else []
             status, payload, headers = pages.get((path, int(page)), (200, empty, {}))
             if argv[0] == "octopool":
+                if isinstance(payload, bytes):
+                    return CommandResult(0, payload)
                 body = {"status": status, "body": payload, "headers": headers, "body_encoding": "json"}
                 return CommandResult(0, json.dumps(body).encode())
             head = f"HTTP/2.0 {status} fixture\r\n"
@@ -218,6 +220,18 @@ def test_managed_reader_keeps_public_denial_inconclusive_without_fallback(manage
     assert not result["complete"]
     assert all(argv[0] == "octopool" and env["OCTOPOOL_NO_FALLBACK"] == "1" for argv, env, _ in calls)
     assert "PRIVATE" not in json.dumps(result)
+
+
+def test_managed_reader_rejects_duplicate_app_keys_in_relay_json(managed_reader):
+    configure, calls = managed_reader
+    body = {"total_count": 1, "check_runs": [check()]}
+    envelope = json.dumps({"status": 200, "body": body, "headers": {}, "body_encoding": "json"})
+    malformed = envelope.replace('"app":', '"app": {"id": 456}, "app":', 1).encode()
+    result = collect(configure({(CHECKS, 1): (200, malformed, {})}, visibility="public"))
+    assert not result["complete"]
+    assert not result["checks"]
+    assert result["sources"][0]["reasons"] == ["inconclusive"]
+    assert all(argv[0] == "octopool" and not any(arg.endswith("/annotations") for arg in argv) for argv, _, _ in calls)
 
 
 @pytest.mark.parametrize(
