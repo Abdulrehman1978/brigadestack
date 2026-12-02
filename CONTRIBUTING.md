@@ -111,7 +111,7 @@ After applying the required repository label, use `@coderabbitai review` for an 
 An issue, pull request, or GitHub comment written by an agent ends with an attribution block. It names the orchestrator model and the models that did implementation, verification, and review. List only models that did each role, write `none` for a role no model filled, and keep the human author identity unchanged. Put the exact checks and their observed results in the body above the block. The `Test/verification` line names the model and points at them, or says `not run`.
 
 ```text
-Sent on behalf of Solomon by <orchestrator model> via <harness> in <client>
+Sent on behalf of <your name> by <orchestrator model> via <harness> in <client>
 Models used:
 - Implementation/build: <model> via <harness>, or none
 - Test/verification: <model> via <harness> (checks: listed above), or not run
