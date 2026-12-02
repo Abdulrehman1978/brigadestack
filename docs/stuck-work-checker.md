@@ -33,7 +33,7 @@ One fresh Octopool GraphQL read covers up to 30 open PRs against
 uses `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`. It reads up to 500 schedule
 rows and at most 40 T3 thread snapshots, including delegates. Watch activity
 coverage follows the GitHub query scope. A watch outside it, ambiguous check
-history, missing source, truncated page, or fewer than 50 remaining GraphQL
+history, missing source, truncated page, or fewer than 300 remaining GraphQL
 points makes coverage incomplete and disables repairs. The report describes
 what these sources can establish at their respective observation times.
 
@@ -54,14 +54,15 @@ defers auto-merge for the rest of that pass. GitHub can reject a rerun if the
 job changed after the snapshot.
 [GitHub job rerun behavior](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
 
-Auto-merge repair requires existing squash intent, a configured squash merge
-queue on `main`, a clean merge state, and more than 30 minutes since the gates
-passed, auto-merge was enabled, and the PR was updated. The checker submits
-`enablePullRequestAutoMerge` with `expectedHeadOid` and leaves the prior request
-in place. A refusal or unchanged response is reported for operator review.
-GitHub can check the head at mutation time. The observed queue policy and
-existing intent are snapshot evidence.
-[GitHub auto-merge mutation](https://docs.github.com/en/graphql/reference/pulls#enablepullrequestautomerge)
+Queue repair requires existing squash auto-merge intent, a configured squash
+merge queue on `main`, a clean merge state, and more than 30 minutes since the
+gates passed, auto-merge was enabled, and the PR was updated. The checker
+submits `enqueuePullRequest` with `expectedHeadOid` and `jump: false`. GitHub's
+merge queue handles the merge and its required gates. The script only confirms
+success when GitHub returns the ordinary queue entry for the exact PR head.
+GitHub verifies the head at mutation time. The queue policy and existing
+auto-merge intent come from the fresh read snapshot.
+[GitHub enqueue input](https://docs.github.com/en/graphql/reference/pulls#enqueuepullrequestinput)
 
 A local transaction records each repair attempt before the request, including
 requests that later time out. Keep the ledger to prevent repeats. The oldest

@@ -112,7 +112,17 @@ def invoke(tmp_path, monkeypatch, capsys):
         )
 
     def run(
-        prs, *, threads=None, extra=(), remaining=4999, page=False, writes_ok=True, repo_change=None, db=t3_db, at=NOW
+        prs,
+        *,
+        threads=None,
+        extra=(),
+        remaining=4999,
+        page=False,
+        writes_ok=True,
+        entry_change=None,
+        repo_change=None,
+        db=t3_db,
+        at=NOW,
     ):
         assert SCRIPT.is_file(), "The standalone checker must be implemented"
         threads = threads if threads is not None else {"conductor": thread()}
@@ -140,24 +150,27 @@ def invoke(tmp_path, monkeypatch, capsys):
                 assert argv[0] == "gh", argv
                 if "graphql" in argv:
                     body = json.loads(kwargs["input"])
-                    assert "enablePullRequestAutoMerge" in body["query"]
+                    assert "enqueuePullRequest" in body["query"]
+                    assert "enablePullRequestAutoMerge" not in body["query"]
                     assert "disablePullRequestAutoMerge" not in body["query"]
+                    assert "mergePullRequest" not in body["query"]
                     assert body["variables"]["input"] == {
                         "pullRequestId": "pr-1",
                         "expectedHeadOid": HEAD,
-                        "includeStack": False,
-                        "mergeMethod": "SQUASH",
+                        "jump": False,
                     }
                 if not writes_ok:
                     return subprocess.CompletedProcess(argv, 1, "", "mutation refused")
                 value = (
                     {
                         "data": {
-                            "enablePullRequestAutoMerge": {
-                                "pullRequest": {
-                                    "state": "OPEN",
-                                    "headRefOid": HEAD,
-                                    "mergeQueueEntry": {"state": "QUEUED"},
+                            "enqueuePullRequest": {
+                                "mergeQueueEntry": {
+                                    "state": "QUEUED",
+                                    "jump": False,
+                                    "headCommit": {"oid": HEAD},
+                                    "pullRequest": {"id": "pr-1", "baseRefName": "main"},
+                                    **(entry_change or {}),
                                 }
                             }
                         }
@@ -222,7 +235,7 @@ def test_never_reruns_pending_ambiguous_wrong_head_or_unready(invoke, guard, cha
         assert "workflow_guard_cancelled" not in codes(result)
 
 
-def test_rerun_exact_job_dedupes_and_defers_auto_merge(invoke):
+def test_rerun_exact_job_dedupes_and_defers_enqueue(invoke):
     run, _ = invoke
     extra = ("--apply", "--allow-pr", f"1:{HEAD}", "--allow-pr", f"2:{'b' * 40}")
     data = [pr(guard=[check(conclusion="CANCELLED")]), pr(2, head="b" * 40)]
@@ -230,7 +243,7 @@ def test_rerun_exact_job_dedupes_and_defers_auto_merge(invoke):
     assert mutations(calls) == [
         ["gh", "api", "--hostname", "github.com", "--method", "POST", f"repos/{REPO}/actions/jobs/20/rerun"]
     ]
-    assert {"guard_rerun_requested", "auto_merge_deferred"} <= codes(result)
+    assert {"guard_rerun_requested", "queue_repair_deferred"} <= codes(result)
     _, result, calls = run(data[:1], extra=extra)
     assert not mutations(calls)
     assert "guard_rerun_already_attempted" in codes(result)
@@ -239,12 +252,12 @@ def test_rerun_exact_job_dedupes_and_defers_auto_merge(invoke):
     assert mutations(calls)[0][-1].endswith("/21/rerun")
 
 
-def test_auto_merge_enables_with_expected_head_and_preserves_intent_on_failure(invoke):
+def test_enqueue_uses_expected_head_and_preserves_intent_on_failure(invoke):
     run, _ = invoke
     extra = ("--apply", "--allow-pr", f"1:{HEAD}")
     code, result, calls = run([pr()], extra=extra, writes_ok=False)
     assert code == 2
-    assert "auto_merge_failed" in codes(result)
+    assert "queue_repair_failed" in codes(result)
     (call,) = mutations(calls)
     assert call[-2:] == ["--input", "-"]
 
@@ -257,25 +270,29 @@ def test_auto_merge_enables_with_expected_head_and_preserves_intent_on_failure(i
         "no-policy",
         "draft",
         "no-intent",
+        "non-squash-intent",
+        "unauthorized-head",
         "same-head-wrong-repo",
         "blocked",
         "marked-queued",
         "disabled-on-pr",
     ],
 )
-def test_auto_merge_refuses_partial_or_ineligible_snapshot(invoke, case):
+def test_enqueue_refuses_partial_or_ineligible_snapshot(invoke, case):
     run, _ = invoke
     fields = {
         "draft": {"isDraft": True},
         "no-intent": {"autoMergeRequest": None},
+        "non-squash-intent": {"autoMergeRequest": {"enabledAt": BEFORE, "mergeMethod": "MERGE"}},
         "same-head-wrong-repo": {"headRepository": {"nameWithOwner": "outside/fork"}},
         "blocked": {"mergeStateStatus": "BLOCKED"},
         "marked-queued": {"isInMergeQueue": True},
         "disabled-on-pr": {"isMergeQueueEnabled": False},
     }.get(case, {})
+    authorized_head = "b" * 40 if case == "unauthorized-head" else HEAD
     _, result, calls = run(
         [pr(**fields)],
-        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+        extra=("--apply", "--allow-pr", f"1:{authorized_head}"),
         remaining=3 if case == "low-quota" else 4999,
         page=case == "truncated",
         repo_change={"mergeQueue": None} if case == "no-policy" else None,
@@ -384,16 +401,29 @@ def test_missing_schedule_snapshot_is_unknown_wake_and_report_only(invoke):
     assert not mutations(calls)
 
 
-def test_auto_merge_accepts_confirmed_queue_and_dedupes(invoke):
+def test_enqueue_accepts_confirmed_entry_and_dedupes(invoke):
     run, _ = invoke
     extra = ("--apply", "--allow-pr", f"1:{HEAD}")
     code, result, calls = run([pr()], extra=extra)
     assert code == 0
-    assert "auto_merge_rearmed" in codes(result)
+    assert "queue_repair_enqueued" in codes(result)
     assert len(mutations(calls)) == 1
     _, result, calls = run([pr()], extra=extra)
-    assert "auto_merge_already_attempted" in codes(result)
+    assert "queue_repair_already_attempted" in codes(result)
     assert not mutations(calls)
+
+
+@pytest.mark.parametrize(
+    "entry_change",
+    [{"headCommit": {"oid": "b" * 40}}, {"jump": True}, {"pullRequest": {"id": "other", "baseRefName": "main"}}],
+)
+def test_enqueue_requires_confirmation_for_ordinary_queue_and_exact_pr_head(invoke, entry_change):
+    run, _ = invoke
+    code, result, calls = run([pr()], extra=("--apply", "--allow-pr", f"1:{HEAD}"), entry_change=entry_change)
+    assert code == 2
+    assert "queue_repair_unconfirmed" in codes(result)
+    assert "queue_repair_enqueued" not in codes(result)
+    assert len(mutations(calls)) == 1
 
 
 def test_guard_job_for_a_different_pr_is_never_rerun(invoke):

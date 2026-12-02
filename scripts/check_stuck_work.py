@@ -26,7 +26,7 @@ THREAD_LIMIT = 20
 SCHEDULE_LIMIT = 500
 PR_LIMIT = 30
 STATE_LIMIT = 2048
-QUOTA_FLOOR = 50
+QUOTA_FLOOR = 300
 STALE_AFTER = timedelta(minutes=30)
 MAX_FIX_SNAPSHOT_AGE = timedelta(minutes=2)
 ACTIVE = {"preparing", "queued", "starting", "running", "waiting"}
@@ -57,7 +57,7 @@ query($owner: String!, $name: String!, $base: String!, $limit: Int!) {
         authorAssociation headRepository { nameWithOwner }
         mergeable mergeStateStatus reviewDecision
         mergeQueueEntry { state enqueuedAt }
-        autoMergeRequest { enabledAt mergeMethod commitHeadline commitBody authorEmail }
+        autoMergeRequest { enabledAt mergeMethod }
         commits(last: 1) { nodes { commit {
           oid
           statusCheckRollup {
@@ -87,10 +87,14 @@ query($owner: String!, $name: String!, $base: String!, $limit: Int!) {
   }
 }
 """
-ENABLE_MUTATION = """
-mutation($input: EnablePullRequestAutoMergeInput!) {
-  enablePullRequestAutoMerge(input: $input) {
-    pullRequest { headRefOid state mergeQueueEntry { state } autoMergeRequest { enabledAt } }
+ENQUEUE_MUTATION = """
+mutation($input: EnqueuePullRequestInput!) {
+  enqueuePullRequest(input: $input) {
+    mergeQueueEntry {
+      state jump
+      headCommit { oid }
+      pullRequest { id baseRefName }
+    }
   }
 }
 """
@@ -842,56 +846,53 @@ def request_rerun(report, state, snapshot):
     return True
 
 
-def request_auto_merge(report, state, snapshot):
+def request_enqueue(report, state, snapshot):
     pr = snapshot["pr"]
     evidence = snapshot["evidence"]
     auto = pr["autoMergeRequest"]
-    key = f"auto:{REPO}:{pr['number']}:{evidence['head']}:{auto['enabledAt']}"
+    key = f"queue:{REPO}:{pr['number']}:{evidence['head']}:{auto['enabledAt']}"
     try:
         if not reserve_attempt(state, key):
-            report.add("auto_merge_already_attempted", "Inspect the current auto-merge request on GitHub.", **evidence)
+            report.add("queue_repair_already_attempted", "Inspect the prior queue repair on GitHub.", **evidence)
             return
     except (SourceError, sqlite3.Error) as exc:
-        report.gap("repair_ledger_unavailable", "Cannot durably reserve an auto-merge request.", error=str(exc))
+        report.gap("repair_ledger_unavailable", "Cannot durably reserve a queue repair.", error=str(exc))
         return
     inputs = {
         "pullRequestId": pr["id"],
         "expectedHeadOid": evidence["head"],
-        "mergeMethod": "SQUASH",
-        "includeStack": False,
+        "jump": False,
     }
-    for field in ("commitHeadline", "commitBody", "authorEmail"):
-        if auto.get(field) is not None:
-            inputs[field] = auto[field]
     try:
         value = command(
             ["gh", "api", "graphql", "--hostname", HOST, "--method", "POST", "--input", "-"],
-            body=json.dumps({"query": ENABLE_MUTATION, "variables": {"input": inputs}}),
+            body=json.dumps({"query": ENQUEUE_MUTATION, "variables": {"input": inputs}}),
         )
-        response = obj(obj(obj(value.get("data")).get("enablePullRequestAutoMerge")).get("pullRequest"))
+        entry = obj(obj(obj(value.get("data")).get("enqueuePullRequest")).get("mergeQueueEntry"))
     except SourceError as exc:
         report.action_failed = True
         report.add(
-            "auto_merge_failed",
-            "GitHub rejected or did not confirm enable. Check the existing intent on GitHub.",
+            "queue_repair_failed",
+            "GitHub rejected or did not confirm enqueue. Check the PR on GitHub.",
             **evidence,
             error=str(exc),
         )
         return
 
-    new_enabled = timestamp(obj(response.get("autoMergeRequest")).get("enabledAt"))
-    old_enabled = timestamp(auto["enabledAt"])
+    response_pr = obj(entry.get("pullRequest"))
     if (
-        response.get("state") != "OPEN"
-        or response.get("headRefOid") != evidence["head"]
-        or not (obj(response.get("mergeQueueEntry")).get("state") or (new_enabled and new_enabled > old_enabled))
+        response_pr.get("id") != pr["id"]
+        or response_pr.get("baseRefName") != BASE
+        or obj(entry.get("headCommit")).get("oid") != evidence["head"]
+        or entry.get("jump") is not False
+        or not entry.get("state")
     ):
         report.action_failed = True
         report.add(
-            "auto_merge_unconfirmed", "GitHub did not confirm a new request or queue entry for this head.", **evidence
+            "queue_repair_unconfirmed", "GitHub did not confirm the ordinary queue entry for this head.", **evidence
         )
     else:
-        report.add("auto_merge_rearmed", "GitHub confirmed a new auto-merge request or queue entry.", **evidence)
+        report.add("queue_repair_enqueued", "GitHub confirmed the ordinary queue entry for this head.", **evidence)
 
 
 def apply_repairs(report, state, repo, prs, allowed, clock):
@@ -942,7 +943,9 @@ def apply_repairs(report, state, repo, prs, allowed, clock):
         evidence = snapshot["evidence"]
         if guard_requested:
             report.add(
-                "auto_merge_deferred", "A guard rerun was requested in this pass. Recheck on a later pass.", **evidence
+                "queue_repair_deferred",
+                "A guard rerun was requested in this pass. Recheck on a later pass.",
+                **evidence,
             )
             continue
         if not report.complete or not fresh():
@@ -968,12 +971,12 @@ def apply_repairs(report, state, repo, prs, allowed, clock):
             or pr["reviewDecision"] not in (None, "APPROVED")
         ):
             report.add(
-                "auto_merge_ineligible",
+                "queue_repair_ineligible",
                 "Check the existing intent, age, merge eligibility, and main squash queue.",
                 **evidence,
             )
             continue
-        request_auto_merge(report, state, snapshot)
+        request_enqueue(report, state, snapshot)
 
 
 @contextmanager
