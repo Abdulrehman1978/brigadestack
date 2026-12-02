@@ -161,6 +161,8 @@ def _classify_native_snapshot(
         return result("awaiting", "malformed-snapshot")
     if snapshot["taskId"] != expected.task_id:
         return result("refused", "task-mismatch")
+    if not require_result_evidence and "remoteChild" not in snapshot:
+        return result("awaiting", "missing-evidence")
     remote = snapshot.get("remoteChild")
     if remote is not None and (
         not isinstance(remote, Mapping)

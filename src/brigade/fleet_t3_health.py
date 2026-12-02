@@ -14,6 +14,7 @@ the node is not reporting). The table is optional: it is created on the first re
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
@@ -29,6 +30,10 @@ STALE_AFTER_SECONDS = 300
 SESSIONS_UNKNOWN = "sessions-unknown"
 T3_HEALTH_MISSING = "t3-health-missing"
 _FIELDS = frozenset({"node_id", "ok", "memory_used"})
+_PRESENCE_RECEIPT_STAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS fleet_t3_observations (
@@ -140,18 +145,18 @@ def _within_ttl(stamp: datetime, moment: datetime, ttl: int) -> bool:
 def presence_diagnostic(observed_at: object, *, now: datetime) -> dict[str, str]:
     """Report freshness for one correlated presence fixture using the session TTL.
 
-    The fixture supplies a receipt timestamp with an explicit timezone. The
-    caller supplies the evaluation time so the readback is deterministic.
+    The fixture supplies a receipt timestamp with seconds and a Z or numeric
+    UTC offset. The caller supplies the evaluation time.
     """
     if now.utcoffset() is None:
         raise ValueError("presence evaluation time must be timezone-aware")
     stamp = None
-    if type(observed_at) is str and len(observed_at) <= 64:
+    if type(observed_at) is str and _PRESENCE_RECEIPT_STAMP.fullmatch(observed_at):
         try:
             stamp = datetime.fromisoformat(observed_at)
         except ValueError:
             pass
-    if stamp is None or stamp.utcoffset() is None or stamp > now:
+    if stamp is None or stamp > now:
         return {"state": "unknown", "reason": "presence-time-unknown"}
     if _within_ttl(stamp, now, STALE_AFTER_SECONDS):
         return {"state": "fresh", "reason": "presence-observed"}

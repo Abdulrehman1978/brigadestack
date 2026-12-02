@@ -484,6 +484,17 @@ def test_exact_remote_thread_mismatch(exact_request, reference):
     assert read("execution", expected=retained)["execution"] == {"state": "unmatched", "reason": "remote-mismatch"}
 
 
+@pytest.mark.parametrize("remote", [False, True])
+def test_exact_execution_missing_remote_child_is_unknown(exact_request, reference, remote):
+    fixtures, read = exact_request
+    snapshot = fixtures["execution"]["snapshot"]
+    del snapshot["remoteChild"]
+    if remote:
+        reference = replace(reference, remote_environment_id="example-remote", remote_thread_id="example-thread")
+    assert read("execution", expected=reference)["execution"] == {"state": "unknown", "reason": "missing-evidence"}
+    assert classify(reference, snapshot).family == ("refused" if remote else "terminal-candidate")
+
+
 @pytest.mark.parametrize("source", ["reservation", "presence"])
 def test_exact_evidence_cannot_adopt_a_target(exact_request, source):
     _, read = exact_request

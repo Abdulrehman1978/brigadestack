@@ -642,6 +642,8 @@ def test_a_memory_read_failure_is_none(conn):
         ("2026-09-05T11:55:00Z", "expired", "presence-expired"),
         ("2026-09-05T12:00:01Z", "unknown", "presence-time-unknown"),
         ("2026-09-05T11:59:59", "unknown", "presence-time-unknown"),
+        ("2026-09-05T12:59:59+00:60", "unknown", "presence-time-unknown"),
+        ("2026-09-05T12:59:59.125+01:00", "fresh", "presence-observed"),
         ("invalid", "unknown", "presence-time-unknown"),
         (None, "unknown", "presence-time-unknown"),
         ("9" * 513, "unknown", "presence-time-unknown"),
