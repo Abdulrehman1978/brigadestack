@@ -94,7 +94,7 @@ def queue_entry(number, *, head=HEAD, base="main", **fields):
         "state": "AWAITING_CHECKS",
         "enqueuedAt": BEFORE,
         "headCommit": {"oid": head},
-        "pullRequest": {"id": f"pr-{number}", "number": number, "baseRefName": base},
+        "pullRequest": {"id": f"pr-{number}", "number": number, "baseRefName": base, "headRefOid": head},
         **fields,
     }
 
@@ -261,6 +261,29 @@ def test_branch_queue_membership_blocks_both_repairs(invoke, guard):
     assert not mutations(calls)
 
 
+def test_branch_queue_uses_associated_pull_head_in_live_entry_shapes(invoke):
+    run, _ = invoke
+    pulls = []
+    entries = []
+    allowed = ["--apply"]
+    for position in range(1, 6):
+        head = f"{position:040x}"
+        state = "AWAITING_CHECKS" if position <= 3 else "QUEUED"
+        group_commit = {"oid": f"{position + 5:040x}"} if position <= 3 else None
+        pulls.append(pr(position, head=head, autoMergeRequest=None))
+        entries.append(queue_entry(position, head=head, state=state, headCommit=group_commit))
+        allowed.extend(("--allow-pr", f"{position}:{head}"))
+
+    code, result, calls = run(pulls, extra=allowed, repo_change={"mergeQueue": merge_queue(*entries)})
+    assert code == 0
+    assert result["coverage_complete"]
+    assert {finding["pr"] for finding in result["findings"] if finding["code"] == "repair_pr_ineligible"} == set(
+        range(1, 6)
+    )
+    assert "green_without_queue" not in codes(result)
+    assert not mutations(calls)
+
+
 @pytest.mark.parametrize(
     "queue",
     [
@@ -275,6 +298,7 @@ def test_branch_queue_membership_blocks_both_repairs(invoke, guard):
         merge_queue(queue_entry(1, state="invalid")),
         merge_queue(queue_entry(1, enqueuedAt="invalid")),
         merge_queue(queue_entry(1, pullRequest={"id": "other", "number": 1, "baseRefName": "main"})),
+        merge_queue(queue_entry(1, pullRequest={"id": "pr-1", "number": 1, "baseRefName": "main"})),
     ],
 )
 def test_uncertain_branch_queue_membership_stops_repair(invoke, queue):

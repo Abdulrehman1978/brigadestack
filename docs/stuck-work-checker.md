@@ -66,10 +66,11 @@ python3 scripts/check_stuck_work.py --thread "$CONDUCTOR_THREAD_ID" \
 ```
 
 Repairs require an open, non-draft, unqueued PR from the same repository and an
-in-house author. An entry in the main queue that matches the PR ID, number,
-and exact head establishes membership even if both PR-level queue fields
-report absence. This also covers directly queued PRs without auto-merge
-intent. Missing, malformed, truncated, or mismatched queue data blocks repairs.
+in-house author. The checker compares the PR ID, number, and head with the PR
+associated with a main queue entry. The entry's merge-group commit can differ
+from the PR head or be absent. This also covers directly queued PRs without
+auto-merge intent, even when the PR-level queue fields both report absence.
+Missing, malformed, truncated, or mismatched queue data blocks repairs.
 A guard repair submits the exact cancelled GitHub Actions job after verifying
 its run, attempt, and PR association. A submitted guard rerun
 defers auto-merge for the rest of that pass. GitHub can reject a rerun if the
