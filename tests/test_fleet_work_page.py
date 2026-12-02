@@ -238,6 +238,40 @@ def test_work_page_keeps_tasks_when_campaign_rollup_is_unavailable(tmp_path):
         assert "Campaign summaries unavailable" in _campaign_section(body)
 
 
+def test_work_page_keeps_tasks_when_stored_campaign_offer_is_invalid(tmp_path):
+    with _hub(tmp_path) as (hub, db):
+        conn = fleet_hub.open_db(db)
+        try:
+            store.create_item(conn, {"title": "Stored task remains visible", "kind": "fleet"}, actor_id="operator")
+            campaigns.create_campaign(
+                conn,
+                {
+                    "campaign_key": "invalid-offer",
+                    "title": "Campaign with bad stored offer",
+                    "acceptance": ["Record the results"],
+                    "members": [{"repo": "sample/repo"}],
+                    "offer": {
+                        "allowed_nodes": ["node-a"],
+                        "per_node_concurrency": 1,
+                        "attempt_budget": {"cap": 2, "source_ref": "budget-1"},
+                        "authorization_ref": "grant-1",
+                        "exclusions": [],
+                    },
+                },
+                actor_id="operator",
+            )
+            with conn:
+                changed = conn.execute("UPDATE work_events SET detail_json='[]' WHERE event_type='campaign-offered'")
+                assert changed.rowcount == 1
+        finally:
+            conn.close()
+        status, _, body = _request(hub, "/deck/work", headers=_bearer())
+        assert status == 200
+        assert "Stored task remains visible" in body
+        assert "Campaign summaries unavailable" in _campaign_section(body)
+        assert _request(hub, "/deck/work?cursor=bad", headers=_bearer())[0] == 400
+
+
 class _Markup(HTMLParser):
     def __init__(self, body):
         super().__init__()

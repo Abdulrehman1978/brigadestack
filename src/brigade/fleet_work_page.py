@@ -44,7 +44,7 @@ def load_page(conn: sqlite3.Connection, *, cursor: str | None = None) -> dict[st
         page = worklore_store.list_items(conn, limit=PAGE_SIZE, cursor=cursor)
         try:
             page["campaigns"] = worklore_campaigns.list_campaigns(conn, limit=CAMPAIGN_LIMIT)["campaigns"]
-        except (sqlite3.Error, worklore_store.WorkloreNotFound):
+        except (sqlite3.Error, worklore_store.WorkloreNotFound, WorkloreValidationError):
             # A missing campaign projection must not hide readable task records.
             page["campaigns"] = None
     return page
