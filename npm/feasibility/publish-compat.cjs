@@ -81,7 +81,7 @@ async function main() {
   const before=state();
   if(before==='unknown') throw new Error(`Cannot establish registry state before publish: ${name}@${version}`);
   if(before==='absent') {
-    requireLatestAdvance(npm,name,version);
+    await requireLatestAdvance(name,version);
     const r=npm(['publish',tarball,'--provenance','--access','public','--tag','latest','--ignore-scripts']);
     // Even a timeout or E403 may follow a successful registry write.
     console.log(JSON.stringify({name,publishExit:r.status,uncertain:!!r.error || r.status!==0}));

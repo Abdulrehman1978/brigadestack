@@ -113,7 +113,7 @@ async function main() {
     if(state==='unknown') throw new Error(`Cannot establish registry state before publish: ${a.name}`);
     if(state==='absent') {
       requireBudget(`before publishing ${a.name}@${version}`);
-      requireLatestAdvance(npm,a.name,version);
+      await requireLatestAdvance(a.name,version);
       requireBudget(`after reading latest for ${a.name}@${version}`);
       const r=npm(['publish',path.join(root,a.filename),'--provenance','--access','public','--tag','latest','--ignore-scripts']);
       // Even a timeout or E403 may follow a successful registry write.

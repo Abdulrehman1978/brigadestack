@@ -38,6 +38,8 @@ if args[0]=='view':
         if not live or mode=='no-attestation': print(json.dumps({'error':{'code':'E404'}}));sys.exit(1)
         print(json.dumps({'url':'https://registry.npmjs.org/-/npm/v1/attestations/'+NAME+'@'+VERSION}))
     elif field=='dist-tags':
+        if mode in ('no-latest','empty-latest-response'): sys.exit(0)
+        if mode=='malformed-latest-response': print('{'); sys.exit(0)
         print(json.dumps({'latest':'0.32.0' if mode=='newer-latest' else '0.30.0'}))
     elif field=='dist-tags.latest':
         print(json.dumps('0.30.0' if mode=='latest-never' else VERSION))
@@ -102,7 +104,15 @@ def run(tmp_path, state, *, repository="escoffier-labs/brigadestack", repository
             "PUBLISH_FIXTURE": str(tmp_path),
             "PUBLISH_STATE": state,
             "npm_execpath": str(cli),
-            "NODE_OPTIONS": "--require=" + str(FEASIBILITY / "fixtures/compat-provenance-preload.cjs"),
+            "NODE_OPTIONS": f'--require="{FEASIBILITY / "fixtures/compat-provenance-preload.cjs"}" '
+            f'--require="{FEASIBILITY / "fixtures/dist-tags-preload.cjs"}"',
+            "FIXTURE_DIST_TAG_PACKAGES": json.dumps([NAME]),
+            "FIXTURE_DIST_TAG_BODY": {
+                "no-latest": "{}",
+                "newer-latest": '{"latest":"0.32.0"}',
+                "empty-latest-response": "",
+                "malformed-latest-response": "{",
+            }.get(state, '{"latest":"0.30.0"}'),
             "GITHUB_SHA": "a" * 40,
             "GITHUB_REF": f"refs/tags/v{VERSION}",
             "GITHUB_REPOSITORY": repository,
@@ -120,12 +130,16 @@ def run(tmp_path, state, *, repository="escoffier-labs/brigadestack", repository
     return result, [call for call in calls if call[0] == "publish"], calls
 
 
-@pytest.mark.parametrize("state", ["absent", "uncertain"])
+@pytest.mark.parametrize("state", ["absent", "no-latest", "uncertain"])
 def test_absent_version_is_published_then_reconciled(tmp_path, state):
     result, publications, calls = run(tmp_path, state)
     assert result.returncode == 0, result.stderr
     assert len(publications) == 1
+    assert calls[calls.index(publications[0]) - 1] == ["dist-tags", NAME]
     assert ["verify"] in calls
+
+
+DIST_TAG_REJECTION_READS = [["view", f"{NAME}@{VERSION}", "dist.integrity", "--json"], ["dist-tags", NAME]]
 
 
 @pytest.mark.parametrize(
@@ -134,8 +148,10 @@ def test_absent_version_is_published_then_reconciled(tmp_path, state):
         (
             "newer-latest",
             "latest is already 0.32.0",
-            [["view", f"{NAME}@{VERSION}", "dist.integrity", "--json"], ["view", NAME, "dist-tags", "--json"]],
+            DIST_TAG_REJECTION_READS,
         ),
+        ("empty-latest-response", "Cannot establish current latest", DIST_TAG_REJECTION_READS),
+        ("malformed-latest-response", "Cannot establish current latest", DIST_TAG_REJECTION_READS),
         ("wrong-digest", "compatibility tarball digest mismatch", []),
         ("wrong-dependency", "0.32.0", []),
     ],

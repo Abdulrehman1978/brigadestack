@@ -305,6 +305,8 @@ def test_stable_payload_audit_binds_tag_inventory_and_only_release_manifest(tmp_
         "latest-mismatch",
         "newer-latest",
         "unknown-latest",
+        "no-latest",
+        "empty-latest-response",
         "latest-after-deadline",
         "unavailable",
         "no-attestation",
@@ -381,6 +383,7 @@ if args[0]=='view':
     name=args[1] if args[2] in ('versions','dist-tags') else args[1].rsplit('@',1)[0]
     if args[2]=='dist-tags':
         if mode=='unknown-latest': print('{'); sys.exit(0)
+        if mode in ('no-latest','empty-latest-response'): sys.exit(0)
         print(json.dumps({'latest':'12.0.35' if mode=='newer-latest' else '12.0.33'}));sys.exit(0)
     a=next(a for a in metadata['artifacts'] if a['name']==name)
     published=(root/(a['filename']+'.published')).exists()
@@ -411,7 +414,7 @@ if args[0]=='view':
         import time; time.sleep(10.5)
     if mode=='malformed-integrity': print('{');sys.exit(0)
     if mode=='unavailable': print(json.dumps({'error':{'code':'E503'}}));sys.exit(1)
-    if mode in ['absent','uncertain','no-attestation','deadline-after-read','slow-pre-publish-read','newer-latest','unknown-latest'] and not published:
+    if mode in ['absent','uncertain','no-attestation','deadline-after-read','slow-pre-publish-read','newer-latest','unknown-latest','no-latest','empty-latest-response'] and not published:
         print(json.dumps({'error':{'code':'E404'}}));sys.exit(1)
     if args[2]=='dist.integrity': print(json.dumps('sha512-wrong' if mode=='mismatch' else a['integrity']))
     elif args[2]=='dist.attestations': print(json.dumps(None if mode=='no-attestation' else {'url':'https://registry.npmjs.org/-/npm/v1/attestations/'+name+'@12.0.34'}))
@@ -455,7 +458,15 @@ else:
             "PUBLISH_FIXTURE": str(tmp_path),
             "PUBLISH_STATE": state,
             "npm_execpath": str(cli),
-            "NODE_OPTIONS": "--require=" + str(SOURCE.parent / "fixtures/publisher-provenance-preload.cjs"),
+            "NODE_OPTIONS": f'--require="{SOURCE.parent / "fixtures/publisher-provenance-preload.cjs"}" '
+            f'--require="{SOURCE.parent / "fixtures/dist-tags-preload.cjs"}"',
+            "FIXTURE_DIST_TAG_PACKAGES": json.dumps([a["name"] for a in packages]),
+            "FIXTURE_DIST_TAG_BODY": {
+                "no-latest": '{"bootstrap":"0.0.0-bootstrap"}',
+                "newer-latest": '{"latest":"12.0.35"}',
+                "empty-latest-response": "",
+                "unknown-latest": "{",
+            }.get(state, '{"latest":"12.0.33"}'),
             "GITHUB_REF": "refs/tags/v12.0.34",
             "GITHUB_SHA": "" if state == "missing-sha" else "b" * 40 if state == "sha-mismatch" else "a" * 40,
             # A reused repository name carries another ID, and only the two Brigade names are accepted.
@@ -469,6 +480,7 @@ else:
     elapsed = time.monotonic() - started if started is not None else None
     successful = {
         "absent",
+        "no-latest",
         "equal",
         "uncertain",
         "lagging",
@@ -502,9 +514,9 @@ else:
     if state == "slow-pre-publish-read":
         assert "Registry reconciliation incomplete" in result.stderr
         assert [Path(call[1]).name for call in publications] == [packages[0]["filename"]]
-    if state in {"newer-latest", "unknown-latest"}:
+    if state in {"newer-latest", "unknown-latest", "empty-latest-response"}:
         assert not publications
-        assert calls[-1] == ["view", packages[0]["name"], "dist-tags", "--json"]
+        assert calls[-1] == ["dist-tags", packages[0]["name"]]
         assert (
             "latest is already 12.0.35" if state == "newer-latest" else "Cannot establish current latest"
         ) in result.stderr
@@ -512,10 +524,10 @@ else:
         assert "Registry reconciliation incomplete" in result.stderr
     if state == "latest-after-deadline":
         assert result.returncode == 0, result.stderr
-    if state in {"absent", "uncertain", "lagging", "blank-versions-string", "blank-versions-array"}:
+    if state in {"absent", "no-latest", "uncertain", "lagging", "blank-versions-string", "blank-versions-array"}:
         assert [Path(call[1]).name for call in publications] == [a["filename"] for a in packages]
         for call, package in zip(publications, packages, strict=True):
-            assert calls[calls.index(call) - 1] == ["view", package["name"], "dist-tags", "--json"]
+            assert calls[calls.index(call) - 1] == ["dist-tags", package["name"]]
         assert len([call for call in calls if call[0] == "view" and call[2] == "dist.attestations"]) >= 6
     if state == "no-attestation":
         assert all(Path(call[1]).name != packages[-1]["filename"] for call in publications)

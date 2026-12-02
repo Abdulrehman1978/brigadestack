@@ -12,12 +12,22 @@ function readbackDelays(totalMs=600000,firstMs=15000,capMs=60000) {
 const registrySemver=/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*))*)?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
 // Check the package's tags independently of the missing exact version. An
 // explicit tags object with no latest is valid for a bootstrapped package.
-function requireLatestAdvance(npm,name,version) {
-  const result=npm(['view',name,'dist-tags','--json']);
-  const tags=result.json;
-  if(result.status!==0 || !tags || typeof tags!=='object' || Array.isArray(tags) ||
+async function requireLatestAdvance(name,version) {
+  // npm view resolves a version through latest before returning fields.
+  const packagePath=encodeURIComponent(name).replace(/^%40/,'@');
+  const url=`https://registry.npmjs.org/-/package/${packagePath}/dist-tags`;
+  const failure=`Cannot establish current latest tag for ${name}`;
+  let tags;
+  try {
+    const response=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)});
+    if(!response.ok) throw new Error(`registry returned HTTP ${response.status}`);
+    tags=await response.json();
+  } catch(cause) {
+    throw new Error(failure,{cause});
+  }
+  if(!tags || typeof tags!=='object' || Array.isArray(tags) ||
       !Object.values(tags).every(value=>typeof value==='string' && registrySemver.test(value))) {
-    throw new Error(`Cannot establish current latest tag for ${name}`);
+    throw new Error(failure);
   }
   if(!Object.hasOwn(tags,'latest')) return;
   const latest=tags.latest.split('+')[0];
