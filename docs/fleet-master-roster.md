@@ -80,10 +80,31 @@ is SHA-256 over compact JSON with sorted object keys, encoded as UTF-8 without
 ASCII escaping. It does not publish the document or change the local execution
 roster.
 
+## Preview missing seats
+
+```bash
+brigade fleet roster preview --file master-roster.json --target .
+```
+
+Preview validates the master file and resolves the local roster in the usual
+order: workspace, linked worktree's parent checkout, then the user roster.
+`--target` defaults to the current directory. A missing or invalid local
+roster stops the preview.
+
+Each exact local name takes precedence for the entire seat, even if that seat
+is disabled or cannot run on this machine. The preview lists only enabled
+master seats whose names are absent locally. A candidate needs local execution
+setup if Brigade has no adapter for its CLI, local policy disallows the
+adapter, or its executable is unavailable. The preview checks executable
+availability without launching a CLI or checking sign-in.
+
+Use `--json` to get a `fills` list of seat names and
+`needs_local_setup` booleans. Both output formats omit local paths, commands,
+environment values, and authentication references. The preview runs offline
+and writes no roster or other state.
+
 ## Remaining work
 
-This contract is the first independently useful slice. The follow-up must add
-admin-only publication to the Hub, enrolled-node retrieval and a private
-last-known-good cache, local seat availability checks, runtime overlay rules,
-and hub-down behavior. The existing local roster remains the source for
-machine-specific executable and authentication availability.
+Follow-up work includes admin-only publication to the Hub, enrolled-node
+retrieval and a private last-known-good cache, runtime fill-only selection, and
+Hub-down behavior. Each machine resolves its own execution and sign-in.
