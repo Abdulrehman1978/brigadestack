@@ -392,14 +392,17 @@ def test_watch_staleness_uses_activity_not_synced_at(invoke):
 
 
 @pytest.mark.parametrize(
-    ("repository", "expected", "complete"),
+    ("repository", "watch_start", "expected", "complete"),
     [
-        ("example/Other-Repo", "watch_repository_out_of_scope", True),
-        (REPO, "watch_activity_unavailable", False),
-        ("", "watch_activity_unavailable", False),
+        ("example/Other-Repo", BEFORE, "watch_repository_out_of_scope", True),
+        ("example/Other-Repo", None, "watch_activity_unavailable", False),
+        ("example/Other-Repo", "invalid", "watch_activity_unavailable", False),
+        ("example/Other-Repo", "2026-01-01T14:00:00Z", "watch_activity_unavailable", False),
+        (REPO, BEFORE, "watch_activity_unavailable", False),
+        ("", BEFORE, "watch_activity_unavailable", False),
     ],
 )
-def test_watch_activity_coverage_is_scoped_to_the_repository(invoke, repository, expected, complete):
+def test_watch_activity_coverage_is_scoped_to_the_repository(invoke, repository, watch_start, expected, complete):
     run, _ = invoke
     watch = {
         "number": 32,
@@ -407,8 +410,9 @@ def test_watch_activity_coverage_is_scoped_to_the_repository(invoke, repository,
         "repository": repository,
         "state": "open",
         "watching": True,
-        "watchStartedAt": BEFORE,
     }
+    if watch_start is not None:
+        watch["watchStartedAt"] = watch_start
     code, result, calls = run([], threads={"conductor": thread(pullRequests=[watch], openPullRequestCount=1)})
     assert code == (0 if complete else 2)
     assert result["coverage_complete"] is complete

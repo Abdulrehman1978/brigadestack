@@ -761,6 +761,7 @@ def inspect_thread(report, t3, thread, schedules, prs, state):
                 wakes.add("pr_watch")
                 repository = link.get("repository")
                 number = link.get("number")
+                watch_at = timestamp(link.get("watchStartedAt"))
                 valid_github_watch = (
                     link.get("host") == HOST
                     and isinstance(repository, str)
@@ -768,14 +769,14 @@ def inspect_thread(report, t3, thread, schedules, prs, state):
                     and type(number) is int
                     and number > 0
                 )
-                if valid_github_watch and repository.casefold() != REPO:
+                if valid_github_watch and repository.casefold() != REPO and watch_at and watch_at <= report.now:
                     report.add(
                         "watch_repository_out_of_scope",
                         "This watch can wake the conductor. Its PR activity is outside the checker repository.",
                         thread=thread_id,
                         pr=number,
                         repository=repository.casefold(),
-                        watch_started_at=stamp(timestamp(link.get("watchStartedAt"))),
+                        watch_started_at=stamp(watch_at),
                     )
                 else:
                     snapshot = prs.get(number) if valid_github_watch else None
