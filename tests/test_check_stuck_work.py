@@ -293,11 +293,9 @@ def test_branch_queue_uses_associated_pull_head_in_live_entry_shapes(invoke):
         merge_queue(None),
         merge_queue(queue_entry(2)),
         merge_queue(queue_entry(1), queue_entry(1)),
-        merge_queue(queue_entry(1, head="b" * 40)),
         merge_queue(queue_entry(1, base="stable")),
         merge_queue(queue_entry(1, state="invalid")),
         merge_queue(queue_entry(1, enqueuedAt="invalid")),
-        merge_queue(queue_entry(1, pullRequest={"id": "other", "number": 1, "baseRefName": "main"})),
         merge_queue(queue_entry(1, pullRequest={"id": "pr-1", "number": 1, "baseRefName": "main"})),
     ],
 )
@@ -310,6 +308,27 @@ def test_uncertain_branch_queue_membership_stops_repair(invoke, queue):
     )
     assert code == 2
     assert "apply_report_only" in codes(result)
+    assert "green_without_queue" not in codes(result)
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize("mismatch", [{"id": "other"}, {"headRefOid": "b" * 40}])
+def test_conflicting_branch_queue_identity_stops_repair(invoke, mismatch):
+    run, _ = invoke
+    entry = queue_entry(1)
+    entry["pullRequest"].update(mismatch)
+    code, result, calls = run(
+        [pr()],
+        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+        repo_change={"mergeQueue": merge_queue(entry)},
+    )
+    assert code == 2
+    assert not result["coverage_complete"]
+    assert any(
+        finding["code"] == "pr_queue_unverified"
+        and finding["error"] == "branch queue entry does not match the exact PR head"
+        for finding in result["findings"]
+    )
     assert "green_without_queue" not in codes(result)
     assert not mutations(calls)
 
