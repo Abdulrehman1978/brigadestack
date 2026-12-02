@@ -290,6 +290,24 @@ def test_uncertain_branch_queue_membership_stops_repair(invoke, queue):
     assert not mutations(calls)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("different_number", [False, True])
+def test_duplicate_pr_identity_cannot_emit_green_without_queue(invoke, reverse, different_number):
+    run, _ = invoke
+    queued = pr(
+        2 if different_number else 1,
+        id="pr-1",
+        isInMergeQueue=True,
+        mergeQueueEntry={"state": "AWAITING_CHECKS", "enqueuedAt": BEFORE},
+    )
+    rows = [queued, pr()] if reverse else [pr(), queued]
+    code, result, calls = run(rows, extra=("--apply", "--allow-pr", f"1:{HEAD}"))
+    assert code == 2
+    assert "pr_snapshot_duplicate" in codes(result)
+    assert "green_without_queue" not in codes(result)
+    assert not mutations(calls)
+
+
 def test_null_queue_with_enabled_pr_blocks_guard_rerun(invoke):
     run, _ = invoke
     code, result, calls = run(

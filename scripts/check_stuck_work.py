@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import subprocess
+from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -273,6 +274,22 @@ def read_github(report):
             "github_quota_low_or_unknown", "GitHub quota is low or unavailable. Wait for reset.", floor=QUOTA_FLOOR
         )
     return repo, prs
+
+
+def unique_pr_rows(report, rows):
+    numbers = Counter(row["number"] for row in rows if type(row.get("number")) is int)
+    ids = Counter(row["id"] for row in rows if isinstance(row.get("id"), str) and row["id"])
+    unique = []
+    repeated = set()
+    for row in rows:
+        number, pr_id = row.get("number"), row.get("id")
+        if (type(number) is int and numbers[number] > 1) or (isinstance(pr_id, str) and ids[pr_id] > 1):
+            repeated.add(number if type(number) is int else None)
+        else:
+            unique.append(row)
+    for number in sorted(repeated, key=lambda value: (value is None, value)):
+        report.gap("pr_snapshot_duplicate", "GitHub returned duplicate PR records.", pr=number)
+    return unique
 
 
 def latest_gate(contexts, name):
@@ -1215,13 +1232,10 @@ def main(argv=None, *, clock=utc_now):
     entries = branch_queue_entries(report, repo, nodes)
     queue_enabled = repo.get("mergeQueue") is not None
     prs = {}
-    for item in nodes:
+    for item in unique_pr_rows(report, nodes):
         snapshot = pr_snapshot(report, item, held_prs, entries, queue_enabled)
         if snapshot:
-            number = item["number"]
-            if number in prs:
-                report.gap("pr_snapshot_duplicate", "GitHub returned duplicate PR records.", pr=number)
-            prs[number] = snapshot
+            prs[item["number"]] = snapshot
 
     with checker_state(args.state, args.t3_db, report) as state:
         if not thread_ids:
