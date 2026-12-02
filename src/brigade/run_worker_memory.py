@@ -3,22 +3,32 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import sys
 from threading import Lock
 from urllib.parse import urlsplit
-from uuid import uuid4
 
 from . import fleet_client, memory_hub_client as hubc, run_grant_delivery as delivery
 
 REFUSAL = "worker memory authority is unavailable"
+dispatch_attempt: ContextVar[int | None] = ContextVar("worker_memory_attempt", default=None)
 route_decision: ContextVar[str | None] = ContextVar("worker_memory_route", default=None)
 active_path: ContextVar[Path | None] = ContextVar("worker_memory_active_path", default=None)
 
 
-_pending: dict[str, tuple[hubc.MemoryHubClient, str]] = {}
+@dataclass
+class Cleanup:
+    client: hubc.MemoryHubClient
+    fields: dict[str, str]
+    delivery_path: Path | None = None
+    invalidated: bool = False
+
+
+_pending: dict[str, Cleanup] = {}
 _pending_lock = Lock()
 
 
@@ -33,42 +43,80 @@ def _hub_endpoint(endpoint: str) -> str:
     return endpoint
 
 
-def _cleanup(client: hubc.MemoryHubClient, admission: str) -> None:
-    report = client.call("worker_cleanup", admission_id=admission)
-    if report.get("status") != "invalidated" or report.get("admission_id") != admission:
+def _cleanup(state: Cleanup) -> None:
+    identity = "admission_id" if "admission_id" in state.fields else "decision_id"
+    report = state.client.call("worker_cleanup", timeout=None, **state.fields)
+    if report.get("status") != "invalidated" or report.get(identity) != state.fields[identity]:
         raise LaunchRefusal(REFUSAL)
+
+
+def _finish_cleanup(state: Cleanup) -> None:
+    if state.delivery_path is not None:
+        try:
+            delivery.cleanup(state.delivery_path)
+        except delivery.CleanupRefusal:
+            pass
+        else:
+            state.delivery_path = None
+    if not state.invalidated:
+        try:
+            _cleanup(state)
+        except (LaunchRefusal, HTTPException, hubc.HubRefusal, hubc.HubUnavailable):
+            pass
+        else:
+            state.invalidated = True
+    if state.delivery_path is not None or not state.invalidated:
+        raise LaunchRefusal(REFUSAL)
+
+
+def finish_previous(run_id: str | None) -> None:
+    """Keep retries closed until both cleanup steps are confirmed."""
+    if run_id is None:
+        return
+    with _pending_lock:
+        previous = _pending.get(run_id)
+        if previous is not None:
+            _finish_cleanup(previous)
+            del _pending[run_id]
 
 
 @contextmanager
-def authorize(decision_id: str | None, run_id: str | None) -> Iterator[None]:
+def authorize(decision_id: str | None, run_id: str | None, seat: str, attempt: int | None) -> Iterator[None]:
     """Admit, issue, deliver and invalidate one worker attempt."""
-    if not decision_id or not run_id:
+    if not decision_id or not run_id or attempt is None or attempt < 1:
         raise LaunchRefusal(REFUSAL)
+    dispatch_fields = {"decision_id": decision_id, "run_id": run_id, "seat": seat, "attempt_id": str(attempt)}
     try:
-        with _pending_lock:
-            previous = _pending.get(run_id)
-            if previous is not None:
-                _cleanup(*previous)
-                del _pending[run_id]
+        finish_previous(run_id)
         with delivery._open_runtime():
             pass
         settings = fleet_client.load_fleet_settings(strict=True, include_admin=False)
         client = hubc.MemoryHubClient(_hub_endpoint(settings["hub_url"]), settings["node_token"])
-        attempt = uuid4().hex
-        admitted = client.call("worker_admit", decision_id=decision_id, run_id=run_id, attempt_id=attempt)
-        admission = admitted.get("admission_id")
-        if not isinstance(admission, str) or not admission:
-            raise LaunchRefusal(REFUSAL)
     except (
         fleet_client.FleetClientError,
         ValueError,
         OSError,
+        HTTPException,
         delivery.DeliveryRefusal,
         hubc.HubConfigError,
         hubc.HubRefusal,
         hubc.HubUnavailable,
     ):
         raise LaunchRefusal(REFUSAL) from None
+    cleanup_state = Cleanup(client, dispatch_fields)
+    try:
+        admitted = client.call("worker_admit", timeout=None, **dispatch_fields)
+    except (HTTPException, hubc.HubRefusal, hubc.HubUnavailable) as error:
+        if not isinstance(error, hubc.HubRefusal) or error.status >= 500:
+            with _pending_lock:
+                _pending[run_id] = cleanup_state
+        raise LaunchRefusal(REFUSAL) from None
+    admission = admitted.get("admission_id")
+    if not isinstance(admission, str) or not admission:
+        with _pending_lock:
+            _pending[run_id] = cleanup_state
+        raise LaunchRefusal(REFUSAL)
+    cleanup_state.fields = {"admission_id": admission}
     try:
         reply = client.call("worker_issue", admission_id=admission)
         bearer = reply.pop("bearer", None)
@@ -80,15 +128,16 @@ def authorize(decision_id: str | None, run_id: str | None) -> Iterator[None]:
                 yield
             finally:
                 active_path.reset(state)
-    except (delivery.DeliveryRefusal, hubc.HubRefusal, hubc.HubUnavailable):
+    except delivery.CleanupRefusal as caught:
+        cleanup_state.delivery_path = caught.path
+        raise LaunchRefusal(REFUSAL) from None
+    except (HTTPException, delivery.DeliveryRefusal, hubc.HubRefusal, hubc.HubUnavailable):
         raise LaunchRefusal(REFUSAL) from None
     finally:
-        try:
-            _cleanup(client, admission)
-        except (LaunchRefusal, hubc.HubRefusal, hubc.HubUnavailable):
-            with _pending_lock:
-                _pending[run_id] = (client, admission)
-            raise LaunchRefusal(REFUSAL) from None
+        with _pending_lock:
+            _pending[run_id] = cleanup_state
+            _finish_cleanup(cleanup_state)
+            del _pending[run_id]
 
 
 def environment(environ: dict[str, str], path: Path) -> dict[str, str]:
@@ -134,7 +183,7 @@ def dispatch(args, *, transport: hubc.Transport | None = None) -> int:
             body = client.call("card", **fields)
         else:
             raise hubc.HubRefusal(403, {"code": "worker_memory_refused", "error": REFUSAL})
-    except (hubc.HubRefusal, hubc.HubUnavailable):
+    except (HTTPException, hubc.HubRefusal, hubc.HubUnavailable):
         return refuse(args)
     if getattr(args, "json", False):
         print(json.dumps(body))

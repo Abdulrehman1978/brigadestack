@@ -344,7 +344,12 @@ def databases(directory: Path):
         conn.execute("DROP TABLE worker_memory_admissions")
         conn.commit()
         yield "before-worker-memory", conn
-    with closing(fleet_hub.init_db(worker_before)) as conn:
+    worker_after = directory / "with-worker-memory.db"
+    with closing(sqlite3.connect(worker_before)) as before, closing(sqlite3.connect(worker_after)) as after:
+        before.backup(after)
+    with closing(fleet_hub.init_db(worker_after)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (51,)
+        assert conn.execute("SELECT count(*) FROM worker_memory_admissions").fetchone() == (0,)
         yield "with-worker-memory", conn
     # Existing v51 hubs are also readable by Rust before Python adds the
     # latest-status projection and its maintenance trigger.

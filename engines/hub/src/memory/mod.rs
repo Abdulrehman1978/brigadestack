@@ -1056,10 +1056,10 @@ impl Store {
         .await
     }
     pub async fn handle(&self, credential: &Credential, body: &[u8]) -> Reply {
-        if !matches!(credential, Credential::Worker { .. })
-            && let Some(refusal) = self.verifier_refusal(credential).await
-        {
-            return refusal;
+        if !matches!(credential, Credential::Worker { .. }) {
+            if let Some(refusal) = self.verifier_refusal(credential).await {
+                return refusal;
+            }
         }
         let raw: Json = match serde_json::from_slice(body) {
             Ok(v) => v,

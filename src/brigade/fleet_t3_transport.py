@@ -879,10 +879,13 @@ class SourceTransport:
     def parent_request_id(self, seat: str) -> str:
         return f"brigade-run:{self.run_id}:{seat}"
 
-    def resolve(self, seat: str) -> RouteResolution:
+    def resolve(self, seat: str, *, dispatch_attempt: int | None = None) -> RouteResolution:
+        session_id = self.session_id(seat)
+        if dispatch_attempt is not None:
+            session_id = f"{session_id}:{dispatch_attempt}"
         return resolve_route(
             seat=seat,
-            session_id=self.session_id(seat),
+            session_id=session_id,
             workload=self.workload,
             repo_identity=self.repo_identity,
             node_id=self.node_id,
@@ -894,12 +897,13 @@ class SourceTransport:
 
     def __call__(self, seat: str, task: str, prompt: str) -> RemoteDispatch | None:
         self.client.check_cancellation()
-        resolution = self.resolve(seat)
+        from . import run_worker_memory
+
+        attempt = run_worker_memory.dispatch_attempt.get()
+        resolution = self.resolve(seat, dispatch_attempt=attempt) if attempt is not None else self.resolve(seat)
         self.client.check_cancellation()
         if resolution.route == ROUTE_ORIGIN:
-            from . import run_worker_memory
-
-            if run_worker_memory.route_decision.get() is not None:
+            if attempt is not None and resolution.seat == seat:
                 run_worker_memory.route_decision.set(resolution.decision_id)
             return None
         if resolution.route == ROUTE_BLOCKED:

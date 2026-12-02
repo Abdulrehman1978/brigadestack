@@ -61,6 +61,8 @@ def test_run_grant_delivery_refuses_unsafe_path(runtime, kind):
             with pytest.raises(delivery.DeliveryRefusal):
                 delivery.resolve(path)
         finally:
+            if kind == "parent-mode":
+                path.parent.chmod(0o700)
             if kind == "directory":
                 shutil.rmtree(path)
 

@@ -15,6 +15,14 @@ class DeliveryRefusal(Exception):
     """The worker grant could not be delivered or read safely."""
 
 
+class CleanupRefusal(DeliveryRefusal):
+    """The private grant path still needs cleanup."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__("worker grant delivery cleanup is unavailable")
+        self.path = path
+
+
 _ATTEMPT = re.compile(r"brigade-run-grant-[0-9a-f]{32}(?:\.([A-Za-z0-9_-]{1,200}))?")
 PATH_ENV = "BRIGADE_WORKER_GRANT_PATH"
 _BEARER = re.compile(rb"brw\.[A-Za-z0-9_-]{43}")
@@ -80,6 +88,30 @@ def _attempt_dir(runtime: int, name: str) -> Iterator[int]:
         os.close(fd)
 
 
+def cleanup(path: Path) -> None:
+    """Retry removal using verified directory descriptors."""
+    name = path.parent.name
+    if path.parent.parent != _runtime_path() or path.name != _FILE or not _ATTEMPT.fullmatch(name):
+        raise CleanupRefusal(path)
+    try:
+        with _open_runtime() as runtime:
+            _remove_attempt(runtime, name)
+    except (OSError, DeliveryRefusal):
+        raise CleanupRefusal(path) from None
+
+
+def _remove_attempt(runtime: int, name: str) -> None:
+    try:
+        with _attempt_dir(runtime, name) as attempt:
+            try:
+                os.unlink(_FILE, dir_fd=attempt)
+            except FileNotFoundError:
+                pass
+        os.rmdir(name, dir_fd=runtime)
+    except FileNotFoundError:
+        pass
+
+
 def stage(bearer: str, *, hub: str = "") -> AbstractContextManager[Path]:
     """Store only the bearer and remove the private delivery path on exit."""
 
@@ -97,22 +129,20 @@ def stage(bearer: str, *, hub: str = "") -> AbstractContextManager[Path]:
                 if not _ATTEMPT.fullmatch(name):
                     raise DeliveryRefusal("worker grant Hub identity is too long")
                 os.mkdir(name, 0o700, dir_fd=runtime)
+                path = _runtime_path() / name / _FILE
                 try:
                     with _attempt_dir(runtime, name) as attempt:
                         fd = os.open(_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=attempt)
-                        try:
-                            with os.fdopen(fd, "wb") as handle:
-                                _check(handle.fileno(), directory=False)
-                                handle.write(data)
-                            delivering = False
-                            yield _runtime_path() / name / _FILE
-                        finally:
-                            try:
-                                os.unlink(_FILE, dir_fd=attempt)
-                            except FileNotFoundError:
-                                pass
+                        with os.fdopen(fd, "wb") as handle:
+                            _check(handle.fileno(), directory=False)
+                            handle.write(data)
+                    delivering = False
+                    yield path
                 finally:
-                    os.rmdir(name, dir_fd=runtime)
+                    try:
+                        _remove_attempt(runtime, name)
+                    except (OSError, DeliveryRefusal):
+                        raise CleanupRefusal(path) from None
         except (OSError, UnicodeError):
             if not delivering:
                 raise

@@ -27,13 +27,17 @@ fn fixture() -> (Hub, String) {
             ended_ms INTEGER, UNIQUE (decision_id, attempt_id));
         CREATE TABLE fleet_route_decisions (decision_id TEXT, reservation_id TEXT,
             origin_node TEXT, policy_version INTEGER, consumer TEXT, session_id TEXT,
-            selected_machine TEXT, repo_identity TEXT);
+            selected_machine TEXT, selected_seat TEXT, repo_identity TEXT);
         CREATE TABLE fleet_reservations (reservation_id TEXT, decision_id TEXT, node_id TEXT,
             origin_node TEXT, state TEXT, expires_at TEXT, session_id TEXT, machine TEXT, seat TEXT);
+        CREATE TABLE fleet_dispatch_intents (decision_id TEXT, state TEXT);
         INSERT INTO fleet_route_decisions VALUES
-            ('decision','reservation','node-1',1,'brigade-run','run:seat','machine','example.test/project/repo');
+            ('decision-1','reservation-1','node-1',1,'brigade-run','run:seat:1','machine','seat','example.test/project/repo'),
+            ('decision-2','reservation-2','node-1',1,'brigade-run','run:seat:2','machine','seat','example.test/project/repo');
+        INSERT INTO fleet_dispatch_intents VALUES ('decision-1','pending'),('decision-2','pending');
         INSERT INTO fleet_reservations VALUES
-            ('reservation','decision','node-1','node-1','active','2099-01-01T00:00:00Z','run:seat','machine','seat');
+            ('reservation-1','decision-1','node-1','node-1','active','2099-01-01T00:00:00Z','run:seat:1','machine','seat'),
+            ('reservation-2','decision-2','node-1','node-1','active','2099-01-01T00:00:00Z','run:seat:2','machine','seat');
     ").unwrap();
     db.execute(
         "UPDATE nodes SET token_sha256=?1 WHERE node_id='node-1'",
@@ -52,7 +56,7 @@ fn fixture() -> (Hub, String) {
 }
 
 async fn admit(hub: &Hub, node: &str, attempt: &str) -> String {
-    let admitted = hub.call(node, json!({"action":"worker_admit","run_id":"run","attempt_id":attempt,"decision_id":"decision"})).await;
+    let admitted = hub.call(node, json!({"action":"worker_admit","run_id":"run","seat":"seat","attempt_id":attempt,"decision_id":format!("decision-{attempt}")})).await;
     assert_eq!(admitted.status, 201);
     admitted.body["admission_id"].as_str().unwrap().to_owned()
 }
@@ -88,13 +92,13 @@ async fn worker_reads_are_scoped_and_record_no_evidence() {
             .status,
         201
     );
-    let id = admit(&hub, &node, "first").await;
+    let id = admit(&hub, &node, "1").await;
     let grant = issue(&hub, &node, &id).await;
     let card = hub
         .call(&grant, json!({"action":"card","card_id":"one"}))
         .await;
     assert_eq!(card.status, 200);
-    assert_eq!(card.body["card"]["scope"], SCOPE);
+    assert!(card.body["card"]["scope"].as_str() == Some(SCOPE));
     assert_eq!(
         hub.call(
             &grant,
@@ -110,7 +114,7 @@ async fn worker_reads_are_scoped_and_record_no_evidence() {
     assert_eq!(found.status, 200);
     let matches = found.body["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 1);
-    assert_eq!(matches[0]["scope"], SCOPE);
+    assert!(matches[0]["scope"].as_str() == Some(SCOPE));
     let mut interactive = json!({"action":"search","query":"needle","scopes":[SCOPE],"session_id":"test","session_kind":"interactive","query_source":"explicit"});
     assert_eq!(hub.call(&grant, interactive.clone()).await.status, 403);
     for action in [
@@ -143,7 +147,7 @@ async fn worker_reads_are_scoped_and_record_no_evidence() {
 #[tokio::test]
 async fn worker_grant_issuance_is_once_and_cleanup_fences_delayed_issuance() {
     let (hub, node) = fixture();
-    let id = admit(&hub, &node, "first").await;
+    let id = admit(&hub, &node, "1").await;
     let request = json!({"action":"worker_issue","admission_id":id});
     let (a, b) = tokio::join!(
         hub.call(&node, request.clone()),
@@ -164,12 +168,10 @@ async fn worker_grant_issuance_is_once_and_cleanup_fences_delayed_issuance() {
     assert!(replay.body.get("bearer").is_none());
     let issued = if a.status == 201 { a.body } else { b.body };
     let grant = issued["bearer"].as_str().unwrap();
-    assert_eq!(
-        hub.call(&node, json!({"action":"worker_cleanup","admission_id":id}))
-            .await
-            .body["status"],
-        "invalidated"
-    );
+    let cleanup = hub
+        .call(&node, json!({"action":"worker_cleanup","admission_id":id}))
+        .await;
+    assert!(cleanup.body["status"].as_str() == Some("invalidated"));
     assert_eq!(
         hub.call(grant, json!({"action":"search","query":"needle"}))
             .await
@@ -177,13 +179,21 @@ async fn worker_grant_issuance_is_once_and_cleanup_fences_delayed_issuance() {
         403
     );
     assert_eq!(hub.call(&node, request).await.status, 403);
-    let id = admit(&hub, &node, "second").await;
-    assert_eq!(
-        hub.call(&node, json!({"action":"worker_cleanup","admission_id":id}))
-            .await
-            .body["status"],
-        "invalidated"
-    );
+    for (seat, attempt) in [("seat", "1"), ("seat", "2"), ("other", "1")] {
+        let reply = hub
+            .call(
+                &node,
+                json!({"action":"worker_admit","run_id":"run","seat":seat,
+            "attempt_id":attempt,"decision_id":"decision-1"}),
+            )
+            .await;
+        assert_eq!(reply.status, 403);
+    }
+    let id = admit(&hub, &node, "2").await;
+    let cleanup = hub
+        .call(&node, json!({"action":"worker_cleanup","admission_id":id}))
+        .await;
+    assert!(cleanup.body["status"].as_str() == Some("invalidated"));
     assert_eq!(
         hub.call(&node, json!({"action":"worker_issue","admission_id":id}))
             .await
@@ -196,7 +206,7 @@ async fn worker_grant_issuance_is_once_and_cleanup_fences_delayed_issuance() {
 async fn worker_grants_expire_and_lose_live_authority() {
     for reason in ["clock", "rotation", "node", "delegation", "dispatch"] {
         let (hub, node) = fixture();
-        let id = admit(&hub, &node, "first").await;
+        let id = admit(&hub, &node, "1").await;
         let grant = issue(&hub, &node, &id).await;
         let request: Json = json!({"action":"search","query":"needle"});
         assert_eq!(hub.call(&grant, request.clone()).await.status, 200);
@@ -211,8 +221,14 @@ async fn worker_grants_expire_and_lose_live_authority() {
                 db.execute("UPDATE nodes SET revoked_at='now'", []).unwrap();
             }
             "delegation" => {
-                db.execute("UPDATE fleet_policy_revisions SET document='{}'", [])
-                    .unwrap();
+                db.execute_batch(
+                    "INSERT INTO fleet_policy_revisions VALUES (2,'removed','{}');
+                    UPDATE fleet_policy_meta SET current_revision=2;
+                    INSERT INTO fleet_policy_revisions SELECT 3,'restored',document
+                        FROM fleet_policy_revisions WHERE revision=1;
+                    UPDATE fleet_policy_meta SET current_revision=3;",
+                )
+                .unwrap();
             }
             _ => {
                 db.execute("UPDATE fleet_reservations SET state='released'", [])
@@ -220,5 +236,17 @@ async fn worker_grants_expire_and_lose_live_authority() {
             }
         }
         assert_eq!(hub.call(&grant, request).await.status, 403, "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn worker_action_is_checked_before_dispatch() {
+    let (hub, node) = fixture();
+    let id = admit(&hub, &node, "1").await;
+    let grant = issue(&hub, &node, &id).await;
+    for request in [json!({}), json!({"action":false})] {
+        let reply = hub.call(&grant, request).await;
+        assert_eq!(reply.status, 403);
+        assert!(reply.body["code"].as_str() == Some("worker_memory_refused"));
     }
 }
