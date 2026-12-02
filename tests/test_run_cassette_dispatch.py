@@ -8,13 +8,86 @@ from threading import Event, Thread
 
 import pytest
 
-from brigade import aboyeur, agents, fleet_session_bootstrap, proc, run_journal, run_transport, runguard
+from brigade import aboyeur, agents, fleet_session_bootstrap, proc, run_audit, run_journal, run_transport, runguard
 from brigade.roster import Agent, Roster
 from brigade.run_seat import SeatInvoker
 from tests.run_test_helpers import run_aboyeur_guarded
 from tests.test_aboyeur import _IntentOnlyAppServer
+from tests.test_run_batch_worktrees import invoke as invoke_batch
+from tests.test_run_batch_worktrees import site as site
 from tests.test_run_cassette import _documents
 from tests.test_run_cassette import auto_recording as auto_recording
+
+
+@pytest.mark.parametrize("second_read_only", [False, True], ids=["mixed", "uniform"])
+def test_batch_cassettes_match_each_same_seat_invocation(site, capsys, monkeypatch, second_read_only):
+    calls = []
+
+    def worker(cli, prompt, *, read_only, sandbox=None, **kwargs):
+        task_id = next(line.split()[-1] for line in prompt.splitlines() if line.startswith("Batch task_id: "))
+        argv = agents._codex_argv(prompt, read_only, sandbox, kwargs["cwd"])
+        effective_sandbox = argv[argv.index("--sandbox") + 1] if "--sandbox" in argv else None
+        calls.append((hashlib.sha256(task_id.encode()).hexdigest(), (read_only, effective_sandbox)))
+        return agents.AgentResult(text="done", ok=True, transport="cli")
+
+    monkeypatch.setattr(agents, "run_agent", worker)
+    tasks = [
+        site.task("inspect", text="Review the result", read_only=True),
+        site.task("write", text="Review the result", read_only=second_read_only),
+    ]
+    rc, result, err = invoke_batch(site, capsys, tasks)
+    assert rc == 0, err
+    assert all(row["status"] == "completed" for row in result["tasks"].values())
+    run_dir = site.run_dir()
+    assert json.loads((run_dir / "run.json").read_text())["read_only"] is second_read_only
+    assert len(calls) == 2
+    assert dict(calls) == {
+        hashlib.sha256(b"inspect").hexdigest(): (True, "read-only"),
+        hashlib.sha256(b"write").hexdigest(): (second_read_only, "read-only" if second_read_only else None),
+    }
+    manifests = [doc for doc in _documents(run_dir) if doc["privacy_class"] == "public-metadata"]
+    assert len(manifests) == len({doc["key"] for doc in manifests}) == 2
+    assert {doc["task_id_sha256"]: (doc["effective_read_only"], doc["effective_sandbox"]) for doc in manifests} == dict(
+        calls
+    )
+
+
+@pytest.mark.parametrize(
+    "sandbox_read_only,sandbox,expected",
+    [(None, None, (True, "read-only")), (False, "workspace-write", (False, "workspace-write"))],
+    ids=["default", "override"],
+)
+def test_non_batch_cassette_matches_invocation(tmp_path, monkeypatch, sandbox_read_only, sandbox, expected):
+    calls = []
+
+    def worker(cli, prompt, *, read_only, sandbox=None, **kwargs):
+        argv = agents._codex_argv(prompt, read_only, sandbox, kwargs["cwd"])
+        calls.append((read_only, argv[argv.index("--sandbox") + 1]))
+        return agents.AgentResult(text="done", ok=True, transport="cli")
+
+    monkeypatch.setattr(agents, "run_agent", worker)
+    roster = Roster(orchestrator="chef", agents={"worker": Agent(name="worker", cli="codex", role="write")})
+    run_dir = tmp_path / ".brigade" / "runs" / "20261020-120000-cassette"
+    [result] = run_transport.dispatch(
+        [run_transport.Assignment(worker="worker", task="task")],
+        roster,
+        build_prompt=lambda *args, **kw: "task",
+        run_appserver_worker=lambda *args, **kw: None,
+        event_writer=lambda *args, **kw: None,
+        cwd=tmp_path,
+        output_dir=run_dir,
+        read_only=True,
+        sandbox_read_only=sandbox_read_only,
+        sandbox=sandbox,
+    )
+    assert result.ok
+    assert calls == [expected]
+    manifest = next(doc for doc in _documents(run_dir) if doc["privacy_class"] == "public-metadata")
+    assert (manifest["effective_read_only"], manifest["effective_sandbox"]) == expected
+    assert "task_id_sha256" not in manifest
+    assert manifest["coordinator_prompt_fingerprint"] == run_audit.composed_prompt_fingerprint(
+        worker="worker", role="write", task="task", read_only=True, skill_policy=None
+    )
 
 
 @pytest.mark.parametrize("retry_ok,reprobe", [(True, True), (False, True), (False, False)])

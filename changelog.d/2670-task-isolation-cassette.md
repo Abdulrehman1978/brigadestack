@@ -1,0 +1,1 @@
+- Record each worker's effective read-only and sandbox settings in its cassette, including tasks in mixed batches.
