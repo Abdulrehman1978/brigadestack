@@ -1855,7 +1855,13 @@ def card_search_match(fields: dict[str, Any], score: float) -> dict[str, Any]:
 
 
 def search_cards_payload(
-    target: Path, query: str, *, limit: int = 20, config: MemoryCareConfig | None = None, include_archived: bool = False
+    target: Path,
+    query: str,
+    *,
+    limit: int = 20,
+    config: MemoryCareConfig | None = None,
+    include_archived: bool = False,
+    repair_citations: Path | None = None,
 ) -> dict[str, Any]:
     target = target.expanduser().resolve()
     # BM25 over one field per card, rebuilt per call (no cache, no index file).
@@ -1864,19 +1870,32 @@ def search_cards_payload(
     ranked = memory_bm25.rank([memory_bm25.card_text(fields) for fields in cards], query)
     matches = [card_search_match(cards[index], score) for index, score in ranked]
     matches.sort(key=lambda item: (-item["score"], item["path"]))
+    returned = matches[:limit]
+    if repair_citations is not None:
+        from . import memory_citations
+
+        memory_citations.repair(target, repair_citations, returned, (card["card_id"] for card in cards))
     return {
         "target": str(target),
         "query": query,
         "match_count": len(matches),
-        "matches": matches[:limit],
+        "matches": returned,
     }
 
 
 def search(
-    *, target: Path, query: str, limit: int = 20, json_output: bool = False, include_archived: bool = False
+    *,
+    target: Path,
+    query: str,
+    limit: int = 20,
+    json_output: bool = False,
+    include_archived: bool = False,
+    repair_citations: Path | None = None,
 ) -> int:
     try:
-        payload = search_cards_payload(target, query, limit=limit, include_archived=include_archived)
+        payload = search_cards_payload(
+            target, query, limit=limit, include_archived=include_archived, repair_citations=repair_citations
+        )
     except ValueError as exc:
         print(f"error: invalid memory-care config: {exc}", file=sys.stderr)
         return 2
@@ -1892,6 +1911,8 @@ def search(
     print(f"memory search: {payload['query']} ({payload['match_count']} match(es))")
     for match in payload["matches"]:
         print(f"- {match['path']}  [{match['score']:.2f}]  {match['title']}")
+        if citation := match.get("citation"):
+            print(f"  {citation['revision']}:{citation['path']}:{citation['line']} ({citation['symbol']})")
     return 0
 
 

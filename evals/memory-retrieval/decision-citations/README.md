@@ -157,3 +157,9 @@ added a total of 12.79 ms, with the opening call included in startup. Hybrid
 also requires the lexical and dense ranking work shown above. Citation
 augmentation makes zero extra embedding calls. These are single runs on one
 host and include model and filesystem cache effects.
+
+## Production local search
+
+The [local search holdout](local-search/README.md) measures the CLI's opt-in
+citation repair on a separate fixture with 16 answerable questions and two
+scope canaries.
