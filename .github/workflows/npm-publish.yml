@@ -350,7 +350,6 @@ jobs:
   # registry copy of brigadestack passed native acceptance.
   prepare-compat:
     needs: [build, registry-acceptance]
-    if: github.repository_id == '1238165856'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
