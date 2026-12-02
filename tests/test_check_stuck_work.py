@@ -16,7 +16,7 @@ BEFORE = "2026-01-01T12:00:00Z"
 NOW = "2026-01-01T13:00:00Z"
 
 
-def check(name="workflow-guard", *, run=10, attempt=1, job=20, conclusion="SUCCESS"):
+def check(name="workflow-guard", *, run=10, attempt=1, job=20, conclusion="SUCCESS", pr_number=1):
     guard = name == "workflow-guard"
     return {
         "id": f"check-{job}",
@@ -25,7 +25,7 @@ def check(name="workflow-guard", *, run=10, attempt=1, job=20, conclusion="SUCCE
         "conclusion": conclusion,
         "startedAt": BEFORE if conclusion else None,
         "completedAt": BEFORE if conclusion else None,
-        "detailsUrl": f"https://github.com/{REPO}/actions/runs/{run}/job/{job}?pr=1",
+        "detailsUrl": f"https://github.com/{REPO}/actions/runs/{run}/job/{job}?pr={pr_number}",
         "checkSuite": {
             "status": "COMPLETED" if conclusion else "QUEUED",
             "workflowRun": {
@@ -42,7 +42,10 @@ def check(name="workflow-guard", *, run=10, attempt=1, job=20, conclusion="SUCCE
 
 
 def pr(number=1, *, guard=None, head=HEAD, **fields):
-    checks = [check("ci-gate", run=30, job=40), *(guard if guard is not None else [check()])]
+    checks = [
+        check("ci-gate", run=30, job=40, pr_number=number),
+        *(guard if guard is not None else [check(pr_number=number)]),
+    ]
     return {
         "id": f"pr-{number}",
         "number": number,
@@ -75,6 +78,23 @@ def pr(number=1, *, guard=None, head=HEAD, **fields):
                 }
             ]
         },
+        **fields,
+    }
+
+
+def merge_queue(*entries, more=False):
+    return {
+        "configuration": {"mergeMethod": "SQUASH"},
+        "entries": {"pageInfo": {"hasNextPage": more}, "nodes": list(entries)},
+    }
+
+
+def queue_entry(number, *, head=HEAD, base="main", **fields):
+    return {
+        "state": "AWAITING_CHECKS",
+        "enqueuedAt": BEFORE,
+        "headCommit": {"oid": head},
+        "pullRequest": {"id": f"pr-{number}", "number": number, "baseRefName": base},
         **fields,
     }
 
@@ -123,14 +143,15 @@ def invoke(tmp_path, monkeypatch, capsys):
         repo_change=None,
         db=t3_db,
         at=NOW,
+        thread_id="conductor",
     ):
         assert SCRIPT.is_file(), "The standalone checker must be implemented"
-        threads = threads if threads is not None else {"conductor": thread()}
+        threads = threads if threads is not None else {thread_id: thread(thread_id)}
         repo = {
             "nameWithOwner": REPO,
             "autoMergeAllowed": True,
             "squashMergeAllowed": True,
-            "mergeQueue": {"configuration": {"mergeMethod": "SQUASH"}},
+            "mergeQueue": merge_queue(),
             "pullRequests": {"pageInfo": {"hasNextPage": page}, "nodes": prs},
         }
         repo.update(repo_change or {})
@@ -182,7 +203,7 @@ def invoke(tmp_path, monkeypatch, capsys):
 
         monkeypatch.setattr(subprocess, "run", subprocess_run)
         main = runpy.run_path(str(SCRIPT))["main"]
-        args = ["--json", "--state", str(states), "--t3-db", str(db), "--thread", "conductor", *extra]
+        args = ["--json", "--state", str(states), "--t3-db", str(db), "--thread", thread_id, *extra]
         code = main(args, clock=lambda: datetime.fromisoformat(at).astimezone(timezone.utc))
         return code, json.loads(capsys.readouterr().out), calls
 
@@ -206,6 +227,123 @@ def test_green_and_held_reports_time_with_one_read_and_no_write(invoke):
     assert finding["gates_green_since"] == BEFORE
     assert finding["green_minutes"] == 60
     assert sum(argv[0] == "octopool" for argv in calls) == 1
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize("pr_reports_entry", [True, False])
+def test_directly_queued_green_pr_without_auto_merge(invoke, pr_reports_entry):
+    run, _ = invoke
+    entry = queue_entry(3203)
+    pr_fields = {"isInMergeQueue": True, "mergeQueueEntry": {"state": "AWAITING_CHECKS", "enqueuedAt": BEFORE}}
+    code, result, calls = run(
+        [pr(3203, autoMergeRequest=None, **(pr_fields if pr_reports_entry else {}))],
+        extra=("--apply", "--allow-pr", f"3203:{HEAD}"),
+        repo_change={"mergeQueue": merge_queue(entry)},
+    )
+    assert code == 0
+    assert "green_without_queue" not in codes(result)
+    assert not mutations(calls)
+    (read,) = [argv for argv in calls if argv[0] == "octopool"]
+    assert "entries(first: $limit)" in next(arg for arg in read if arg.startswith("query="))
+
+
+@pytest.mark.parametrize("guard", [None, [check(conclusion="CANCELLED")]])
+def test_branch_queue_membership_blocks_both_repairs(invoke, guard):
+    run, _ = invoke
+    code, result, calls = run(
+        [pr(guard=guard)],
+        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+        repo_change={"mergeQueue": merge_queue(queue_entry(1))},
+    )
+    assert code == 0
+    assert "repair_pr_ineligible" in codes(result)
+    assert "green_without_queue" not in codes(result)
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize(
+    "queue",
+    [
+        None,
+        {},
+        merge_queue(more=True),
+        merge_queue(None),
+        merge_queue(queue_entry(2)),
+        merge_queue(queue_entry(1), queue_entry(1)),
+        merge_queue(queue_entry(1, head="b" * 40)),
+        merge_queue(queue_entry(1, base="stable")),
+        merge_queue(queue_entry(1, state="invalid")),
+        merge_queue(queue_entry(1, enqueuedAt="invalid")),
+        merge_queue(queue_entry(1, pullRequest={"id": "other", "number": 1, "baseRefName": "main"})),
+    ],
+)
+def test_uncertain_branch_queue_membership_stops_repair(invoke, queue):
+    run, _ = invoke
+    code, result, calls = run(
+        [pr()],
+        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+        repo_change={"mergeQueue": queue},
+    )
+    assert code == 2
+    assert "apply_report_only" in codes(result)
+    assert "green_without_queue" not in codes(result)
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("different_number", [False, True])
+def test_duplicate_pr_identity_cannot_emit_green_without_queue(invoke, reverse, different_number):
+    run, _ = invoke
+    queued = pr(
+        2 if different_number else 1,
+        id="pr-1",
+        isInMergeQueue=True,
+        mergeQueueEntry={"state": "AWAITING_CHECKS", "enqueuedAt": BEFORE},
+    )
+    rows = [queued, pr()] if reverse else [pr(), queued]
+    code, result, calls = run(rows, extra=("--apply", "--allow-pr", f"1:{HEAD}"))
+    assert code == 2
+    assert "pr_snapshot_duplicate" in codes(result)
+    assert "green_without_queue" not in codes(result)
+    assert not mutations(calls)
+
+
+def test_null_queue_with_enabled_pr_blocks_guard_rerun(invoke):
+    run, _ = invoke
+    code, result, calls = run(
+        [pr(guard=[check(conclusion="CANCELLED")])],
+        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+        repo_change={"mergeQueue": None},
+    )
+    assert code == 2
+    assert "apply_report_only" in codes(result)
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"isInMergeQueue": True},
+        {"mergeQueueEntry": {"state": "AWAITING_CHECKS", "enqueuedAt": BEFORE}},
+        {"isInMergeQueue": True, "mergeQueueEntry": {"state": "AWAITING_CHECKS"}},
+        {"isInMergeQueue": True, "mergeQueueEntry": "AWAITING_CHECKS"},
+        {"isMergeQueueEnabled": None},
+        {"isMergeQueueEnabled": "true"},
+        {"isMergeQueueEnabled": False},
+        {"isInMergeQueue": True, "mergeQueueEntry": {"state": "LOCKED", "enqueuedAt": BEFORE}},
+        {"isInMergeQueue": True, "mergeQueueEntry": {"state": "AWAITING_CHECKS", "enqueuedAt": NOW}},
+    ],
+)
+def test_uncertain_pr_queue_membership_stops_repair_even_with_branch_entry(invoke, fields):
+    run, _ = invoke
+    code, result, calls = run(
+        [pr(**fields)],
+        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+        repo_change={"mergeQueue": merge_queue(queue_entry(1))},
+    )
+    assert code == 2
+    assert "apply_report_only" in codes(result)
+    assert "green_without_queue" not in codes(result)
     assert not mutations(calls)
 
 
@@ -424,6 +562,69 @@ def test_watch_activity_coverage_is_scoped_to_the_repository(invoke, repository,
         assert finding["watch_started_at"] == BEFORE
     assert sum(argv[0] == "octopool" for argv in calls) == 1
     assert not mutations(calls)
+
+
+def test_external_watch_notice_survives_temporary_disappearance(invoke):
+    run, _ = invoke
+    watch = {
+        "number": 32,
+        "host": "github.com",
+        "repository": "example/Other-Repo",
+        "state": "open",
+        "watching": True,
+        "watchStartedAt": BEFORE,
+    }
+
+    def notices(*links, thread_id="conductor", digest=True):
+        threads = {thread_id: thread(thread_id, pullRequests=list(links), openPullRequestCount=len(links))}
+        extra = ("--dedupe-external-watches",) if digest else ()
+        code, result, calls = run([], threads=threads, thread_id=thread_id, extra=extra)
+        assert code == 0
+        assert not mutations(calls)
+        assert result["threads"][0]["wakes"] == (["pr_watch"] if links else [])
+        return [
+            (item["thread"], item["repository"], item["pr"], item["watch_started_at"])
+            for item in result["findings"]
+            if item["code"] == "watch_repository_out_of_scope"
+        ]
+
+    key = ("conductor", "example/other-repo", 32, BEFORE)
+    assert notices(watch, digest=False) == [key]
+    assert notices(watch, watch) == [key]
+    assert notices({**watch, "repository": "EXAMPLE/other-repo", "watchStartedAt": "2026-01-01T07:00:00-05:00"}) == []
+    assert notices() == []
+    assert notices(watch) == []
+    assert notices({**watch, "watchStartedAt": NOW}) == [(*key[:3], NOW)]
+    assert notices(watch, thread_id="other") == [("other", *key[1:])]
+    assert notices({**watch, "repository": "example/third-repo"}) == [("conductor", "example/third-repo", 32, BEFORE)]
+    assert notices({**watch, "number": 33}) == [("conductor", "example/other-repo", 33, BEFORE)]
+
+
+def test_external_watch_notice_storage_failure_is_informational(invoke, tmp_path):
+    run, _ = invoke
+    run([])
+    with sqlite3.connect(tmp_path / "checker.sqlite") as db:
+        db.execute(
+            "CREATE TRIGGER reject_notice BEFORE INSERT ON observations WHEN NEW.kind = 'external_watch' "
+            "BEGIN SELECT RAISE(ABORT, 'fixture rejects notice'); END"
+        )
+    watch = {
+        "number": 32,
+        "host": "github.com",
+        "repository": "example/other-repo",
+        "state": "open",
+        "watching": True,
+        "watchStartedAt": BEFORE,
+    }
+    code, result, _ = run(
+        [],
+        threads={"conductor": thread(pullRequests=[watch], openPullRequestCount=1)},
+        extra=("--dedupe-external-watches",),
+    )
+    assert code == 0
+    assert result["coverage_complete"]
+    assert result["threads"][0]["wakes"] == ["pr_watch"]
+    assert codes(result) == {"external_watch_notice_unavailable", "watch_repository_out_of_scope"}
 
 
 @pytest.mark.parametrize(

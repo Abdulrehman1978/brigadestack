@@ -1,0 +1,1 @@
+- Recognize stuck-work checker PR queue membership from the exact head in the main queue and deduplicate out-of-repository watch notices across passes.
