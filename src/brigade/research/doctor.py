@@ -317,6 +317,7 @@ def doctor_payload(
             return cached
         raw_probe = probe(agent)
         normalized = _normalize_probe(raw_probe)
+        normalized.pop("_browser_preflight_projection", None)
         if agent.cli == "oracle":
             projection = browser_preflight.project(
                 raw_probe.get("browser_preflight"),
