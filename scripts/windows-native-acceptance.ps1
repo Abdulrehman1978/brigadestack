@@ -1620,6 +1620,8 @@ function Invoke-HubTaskSchedulerQualification {
     $probeSid = 'S-1-5-20' # NetworkService
     $operators = @{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl' }
     $operators[[Security.Principal.WindowsIdentity]::GetCurrent().User.Value] = 'FullControl'
+    # The elevated runner accesses backups through builtin Administrators.
+    $backupGrants = @{ 'S-1-5-18' = 'FullControl'; 'S-1-5-32-544' = 'FullControl' }
     $loopback = [Net.IPAddress]::Loopback.IPAddressToString
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $launcher = Join-Path $root 'Task Control\Launch Hub.ps1'
@@ -1643,7 +1645,7 @@ function Invoke-HubTaskSchedulerQualification {
     try {
         Set-HubQualificationAcl $root ($operators + @{ $hubSid = 'ReadAndExecute'; $probeSid = 'ReadAndExecute' })
         foreach ($name in @('Task Control', 'Pinned Python Environment', 'Private Tokens', 'Source Checkout', 'Live State',
-                'Restored State', 'Hub Logs', 'Backup Copies', 'ACL Result')) {
+                'Restored State', 'Hub Logs', 'ACL Result')) {
             $directory = Join-Path $root $name
             $null = New-Item -ItemType Directory -Path $directory
             $grants = $operators.Clone()
@@ -1655,6 +1657,8 @@ function Invoke-HubTaskSchedulerQualification {
             }
             Set-HubQualificationAcl $directory $grants -Inherit
         }
+        $null = New-Item -ItemType Directory -Path $backupRoot
+        Set-HubQualificationAcl $backupRoot $backupGrants -Inherit
 
         & python -m venv $runtime
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the Hub virtual environment' }
@@ -1749,13 +1753,13 @@ exit $code
         }
         $backupAcl = Get-Acl -LiteralPath $backupRoot
         $backupRules = $backupAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        if (-not $backupAcl.AreAccessRulesProtected -or $backupRules.Count -ne $operators.Count) {
+        if (-not $backupAcl.AreAccessRulesProtected -or $backupRules.Count -ne $backupGrants.Count) {
             throw 'Backup Copies must have a protected DACL with exactly two access rules'
         }
-        foreach ($sid in $operators.Keys) {
+        foreach ($sid in $backupGrants.Keys) {
             $matching = @($backupRules | Where-Object { $_.IdentityReference.Value -eq $sid })
             if ($matching.Count -ne 1 -or $matching[0].AccessControlType -ne 'Allow' -or
-                $matching[0].FileSystemRights -ne 'FullControl' -or $matching[0].IsInherited -or
+                $matching[0].FileSystemRights -ne $backupGrants[$sid] -or $matching[0].IsInherited -or
                 $matching[0].InheritanceFlags -ne 'ContainerInherit, ObjectInherit' -or
                 $matching[0].PropagationFlags -ne 'None') {
                 throw "Backup Copies must grant only inheritable FullControl to $sid"
