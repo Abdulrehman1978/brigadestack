@@ -3,12 +3,31 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
 import pytest
 
 DRIVER = Path(__file__).resolve().parents[1] / "evals/memory-retrieval/memory-care-conflicts/run.py"
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_case_without_ingest_disposition_is_unmeasured(conflict):
+    score = runpy.run_path(str(DRIVER.with_name("score.py")))["score"]
+    case = {
+        "id": "failed-ingest",
+        "scope": "repo",
+        "ingest_evidence": [],
+        "ingest_created_card": False,
+        "reflect_candidates": [],
+        "care_findings": [],
+        "proposal_card_changes": False,
+        "protected_checks": {},
+    }
+    report = score([case], {case["id"]: {"conflict": conflict}})
+    assert report["ingest"]["unmeasured"] == report["proposal_only"]["unmeasured"] == 1
+    assert report["proposal_only"]["missed_conflict"] == report["proposal_only"]["true_negative"] == 0
 
 
 @pytest.mark.skipif(
@@ -32,5 +51,17 @@ def test_memory_care_conflict_eval():
     assert report["protection"]["violating_cases"] == 0
     repair = report["explicit_local_fix_undo"]
     assert repair["exact_successes"] == repair["attempts"] == repair["planned"] == 2
+    protected = results["owned-reversal"]["observation"]
+    apply = protected["local_reflect_apply"]
+    conflict_ids = {
+        row["candidate_id"] for row in protected["reflect_candidates"] if row["kind"] == "opposite-polarity"
+    }
+    assert apply["exit"] == 0 and not apply["card_changes"]
+    assert conflict_ids and any(
+        row["candidate_id"] in conflict_ids
+        and row["state"] == "pending"
+        and row["reason"] == "reflect_policy_unavailable"
+        for row in apply["automatic"]
+    )
     assert report["local_reflect_apply"]["unmeasured_undo"] == 1
     assert report["unattended_care_supported"] is False

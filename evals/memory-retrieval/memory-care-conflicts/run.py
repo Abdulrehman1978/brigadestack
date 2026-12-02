@@ -172,7 +172,8 @@ def observe(root, case):
     post_ingest = workspace.cards()
     scan = json.loads(workspace.cli("memory", "care", "scan", "--json").stdout)
     check_protected("scan")
-    scan_changed_cards = workspace.cards() != post_ingest
+    post_scan = workspace.cards()
+    scan_changed_cards = post_scan != post_ingest
     reflect = ("memory", "reflect", "run", "--scope", case["scope"], "--json")
     preview = json.loads(workspace.cli(*reflect, "--dry-run").stdout)
     check_protected("reflect-preview")
@@ -202,7 +203,7 @@ def observe(root, case):
         "ingest_created_card": "observation.md" in post_ingest,
         "care_findings": findings,
         "reflect_candidates": candidates,
-        "proposal_card_changes": scan_changed_cards or workspace.cards() != post_ingest,
+        "proposal_card_changes": scan_changed_cards or workspace.cards() != post_scan,
         "protected_checks": checks,
     }
 

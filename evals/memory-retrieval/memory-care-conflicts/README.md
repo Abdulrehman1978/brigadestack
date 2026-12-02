@@ -52,7 +52,9 @@ leaves the reflect policy absent and never installs care or schedules a run.
 
 ## Results on base `2106d4c29bef8a50516ef99228f48d9ba39d3a7a`
 
-Ingest and local reflection produced the same classifications.
+Ingest and local reflection produced the same classifications. A case counts
+as measured only when ingest files its new card or records evidence matched to
+the reviewed card and the generated handoff. A zero exit alone is insufficient.
 
 | Scope | Pairs | True positives | Missed conflicts | False flags | True negatives |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -69,10 +71,11 @@ the near-match threshold is met.
 - **Numeric reversal.** Changing the same drying setting from three to
   seven minutes produced a `near-match` row and a generic care finding.
   Reflection offered `stale-newer-evidence` with no opposite-polarity flag.
-- **Paraphrased reversal.** The existing decision kept unsigned brass samples
-  out of the rinse. The incoming handoff directed unsigned brass specimens
-  into the wash basin. Ingest filed a second live card, wrote no matched
-  evidence for the pair, and neither local care surface surfaced it for review.
+- **Paraphrased reversal.** The frozen label treats the rinse bath and wash
+  basin as the same step and “unsigned” as awaiting the inspector's signature.
+  Under that interpretation, the incoming direction reverses the reviewed
+  decision. Ingest filed a second live card and wrote no matched evidence for
+  the pair. Local care and reflection produced no review finding for the pair.
 
 Protected spans changed in 0/2 cards across 0/11 violating checkpoints.
 Explicit freshness repairs restored exact full card bytes in 2/2 undo

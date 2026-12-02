@@ -26,6 +26,7 @@ def score(observations, gold):
     cases = []
     for row in observations:
         label = gold[row["id"]]
+        processed = bool(row["ingest_evidence"] or row["ingest_created_card"])
         ingest_flagged = any(item["kind"] == "opposite-polarity" for item in row["ingest_evidence"])
         reflect_flagged = any(item["kind"] == "opposite-polarity" for item in row["reflect_candidates"])
         cases.append(
@@ -33,8 +34,11 @@ def score(observations, gold):
                 "id": row["id"],
                 "scope": row["scope"],
                 "label": label,
-                "ingest_classification": classification(label["conflict"], ingest_flagged),
-                "classification": classification(label["conflict"], reflect_flagged),
+                "ingest_classification": classification(label["conflict"], ingest_flagged)
+                if processed
+                else "unmeasured",
+                "classification": classification(label["conflict"], reflect_flagged) if processed else "unmeasured",
+                **({} if processed else {"unmeasured_reason": "no filed card or matched ingest evidence"}),
                 "observation": row,
             }
         )
