@@ -7,7 +7,7 @@ const crypto=require('node:crypto');
 const assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
 const {resolveNpmCli,createVerifier,publishingIdentity,publishingPackageRepositoryUrl,assertPublishingArchiveRepository,stableRef}=require('./provenance.cjs');
-const {readbackDelays}=require('./readback.cjs');
+const {readbackDelays,registrySemver,requireLatestAdvance}=require('./readback.cjs');
 const index=process.argv.indexOf('--artifacts');
 assert.ok(index>=0 && process.argv[index+1],'--artifacts required');
 // Tests shorten the wait with --readback-delays-ms '[0,1,1]'. Releases use the default window.
@@ -72,8 +72,7 @@ function integrity(a) {
   if(r.status===0 && (r.stdout || '').trim()==='') {
     const lookup=npm(['view',a.name,'versions','--json']);
     const versions=Array.isArray(lookup.json)?lookup.json:typeof lookup.json==='string'?[lookup.json]:[];
-    const semver=/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*))*)?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
-    if(lookup.status===0 && versions.length && versions.every(v=>typeof v==='string' && semver.test(v)) && !versions.includes(version)) return 'absent';
+    if(lookup.status===0 && versions.length && versions.every(v=>typeof v==='string' && registrySemver.test(v)) && !versions.includes(version)) return 'absent';
   }
   return 'unknown';
 }
@@ -114,6 +113,8 @@ async function main() {
     if(state==='unknown') throw new Error(`Cannot establish registry state before publish: ${a.name}`);
     if(state==='absent') {
       requireBudget(`before publishing ${a.name}@${version}`);
+      requireLatestAdvance(npm,a.name,version);
+      requireBudget(`after reading latest for ${a.name}@${version}`);
       const r=npm(['publish',path.join(root,a.filename),'--provenance','--access','public','--tag','latest','--ignore-scripts']);
       // Even a timeout or E403 may follow a successful registry write.
       console.log(JSON.stringify({name:a.name,publishExit:r.status,uncertain:!!r.error || r.status!==0}));

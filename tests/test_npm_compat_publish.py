@@ -37,6 +37,8 @@ if args[0]=='view':
     elif field=='dist.attestations':
         if not live or mode=='no-attestation': print(json.dumps({'error':{'code':'E404'}}));sys.exit(1)
         print(json.dumps({'url':'https://registry.npmjs.org/-/npm/v1/attestations/'+NAME+'@'+VERSION}))
+    elif field=='dist-tags':
+        print(json.dumps({'latest':'0.32.0' if mode=='newer-latest' else '0.30.0'}))
     elif field=='dist-tags.latest':
         print(json.dumps('0.30.0' if mode=='latest-never' else VERSION))
 else:
@@ -47,7 +49,15 @@ else:
 
 
 def run(tmp_path, state, *, repository="escoffier-labs/brigadestack", repository_id="1238165856"):
-    manifest = {"repository": {"url": f"git+https://github.com/{repository}.git"}}
+    manifest = {
+        "name": NAME,
+        "version": VERSION,
+        "dependencies": {"brigadestack": VERSION},
+        "bin": {"brigade": "launcher.cjs"},
+        "repository": {"url": f"git+https://github.com/{repository}.git"},
+    }
+    if state == "wrong-dependency":
+        manifest["dependencies"]["brigadestack"] = "0.32.0"
     if state == "mismatched-repository-url":
         manifest["repository"]["url"] = "git+https://github.com/escoffier-labs/brigade.git"
     if state == "missing-repository-url":
@@ -82,6 +92,8 @@ def run(tmp_path, state, *, repository="escoffier-labs/brigadestack", repository
             NAME,
             "--version",
             VERSION,
+            "--sha256",
+            "0" * 64 if state == "wrong-digest" else hashlib.sha256(data).hexdigest(),
             "--readback-delays-ms",
             "[0,1,1]",
         ],
@@ -114,6 +126,25 @@ def test_absent_version_is_published_then_reconciled(tmp_path, state):
     assert result.returncode == 0, result.stderr
     assert len(publications) == 1
     assert ["verify"] in calls
+
+
+@pytest.mark.parametrize(
+    ("state", "error", "reads"),
+    [
+        (
+            "newer-latest",
+            "latest is already 0.32.0",
+            [["view", f"{NAME}@{VERSION}", "dist.integrity", "--json"], ["view", NAME, "dist-tags", "--json"]],
+        ),
+        ("wrong-digest", "compatibility tarball digest mismatch", []),
+        ("wrong-dependency", "0.32.0", []),
+    ],
+)
+def test_compat_refuses_rollback_and_unbound_bytes(tmp_path, state, error, reads):
+    result, publications, calls = run(tmp_path, state)
+    assert result.returncode == 1 and error in result.stderr
+    assert not publications
+    assert calls == reads
 
 
 def test_identical_live_tarball_skips_the_publish_and_still_verifies_provenance(tmp_path):

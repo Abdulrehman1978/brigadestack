@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: stable-npm-publication-${{ github.ref }}
+  group: stable-npm-publication
+  queue: max
   cancel-in-progress: false
 
 defaults:
@@ -29,6 +30,8 @@ jobs:
       identity: ${{ steps.release.outputs.identity }}
       snapshot: ${{ steps.release.outputs.snapshot }}
       pin: ${{ steps.release.outputs.pin }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      metadata-sha256: ${{ steps.metadata.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         env:
@@ -76,10 +79,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--release-pin",process.env.RELEASE_PIN,"--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 120 --capture brigade-work
+      - name: Record the original archive metadata digest
+        id: metadata
+        run: |
+          sha256=$(sha256sum "$RUNNER_TEMP/npm-artifacts/artifacts.json")
+          printf 'sha256=%s\n' "${sha256%% *}" >> "$GITHUB_OUTPUT"
       # Retained artifacts in this public repository are public, not confidential.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
         with:
-          name: stable-npm-release-archives
+          name: stable-npm-release-archives-${{ steps.release.outputs.version }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/npm-artifacts/*.tgz
             ${{ runner.temp }}/npm-artifacts/artifacts.json
@@ -134,9 +143,14 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.12'
+      - name: Require a single immutable artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: stable-npm-release-archives
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/npm-artifacts
       - name: Verify stable payload and packaging identities against clean source
         run: |
@@ -203,16 +217,22 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.12'
+      - name: Require a single immutable artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: stable-npm-release-archives
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/npm-artifacts
       - name: Bind original archives to the qualified tag source before registry writes
         env:
           RELEASE_PIN: ${{ needs.build.outputs.pin }}
+          METADATA_SHA256: ${{ needs.build.outputs.metadata-sha256 }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--release-pin",process.env.RELEASE_PIN,"--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
+          argv=$(node -e 'process.stdout.write(JSON.stringify(["python","npm/feasibility/prepare.py","--release-pin",process.env.RELEASE_PIN,"--metadata-sha256",process.env.METADATA_SHA256,"--verify-artifacts",process.env.RUNNER_TEMP+"/npm-artifacts"]))')
           PYTHONPATH=src python -m brigade work verify run --target . --argv-json "$argv" --timeout 120 --capture brigade-work
       - name: Recheck the qualified release immediately before registry writes
         env:
@@ -275,9 +295,14 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.12'
+      - name: Require a single immutable artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: stable-npm-release-archives
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/npm-artifacts
       - name: Verify stable payload and packaging identities against clean source
         run: |
@@ -322,17 +347,17 @@ jobs:
 
   # @escoffier-labs/brigade is the compatibility package: it depends on exactly the
   # brigadestack version this run published, so it publishes last, only after the
-  # registry copy of brigadestack passed native acceptance. It uses this workflow's
-  # existing npm trust entry, so renaming this file or the npm environment breaks it.
-  publish-compat:
+  # registry copy of brigadestack passed native acceptance.
+  prepare-compat:
     needs: [build, registry-acceptance]
     if: github.repository_id == '1238165856'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    environment: npm
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
     env:
       COMPAT_DIR: distribution/escoffier-labs-brigade/npm
       VERSION: ${{ needs.build.outputs.version }}
@@ -362,30 +387,6 @@ jobs:
           assert.deepEqual(manifest.bin, {brigade: 'launcher.cjs'});
           assert.deepEqual(manifest.files, ['launcher.cjs', 'README.md', 'LICENSE']);
           JS
-      - name: Require the published dependency, and a version above latest unless it is already live
-        run: |
-          test "$(npm view "brigadestack@$VERSION" version)" = "$VERSION"
-          versions=$(npm view @escoffier-labs/brigade versions --json)
-          latest=$(npm view @escoffier-labs/brigade dist-tags.latest)
-          node - "$VERSION" "$versions" "$latest" <<'JS'
-          const [version, versionsJson, latest] = process.argv.slice(2);
-          // npm prints a bare string instead of an array when only one version exists.
-          if ([].concat(JSON.parse(versionsJson)).includes(version)) {
-            // A rerun after a publish that landed: publish-compat.cjs compares integrity and provenance.
-            console.log(`@escoffier-labs/brigade@${version} is already on npm; the publisher decides whether its bytes match`);
-            process.exit(0);
-          }
-          if (!/^\d+\.\d+\.\d+/.test(latest)) {
-            console.log(`::error::cannot read the current @escoffier-labs/brigade latest dist-tag (got '${latest}')`);
-            process.exit(1);
-          }
-          const triple = v => v.split(/[.-]/).slice(0, 3).map(Number);
-          const [a, b] = [triple(version), triple(latest)];
-          if ((a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) <= 0) {
-            console.log(`::error::@escoffier-labs/brigade@${version} is not above latest ${latest}; publishing it with --tag latest would move latest backwards`);
-            process.exit(1);
-          }
-          JS
       - name: Run compatibility launcher contract tests
         working-directory: ${{ env.COMPAT_DIR }}
         run: node --test launcher.test.cjs
@@ -402,7 +403,14 @@ jobs:
           test "$(ls "$out")" = "escoffier-labs-brigade-$VERSION.tgz"
           entries=$(tar -tzf "$out/escoffier-labs-brigade-$VERSION.tgz" | LC_ALL=C sort | tr '\n' ' ')
           test "$entries" = 'package/LICENSE package/README.md package/launcher.cjs package/package.json '
+      - name: Record the original compatibility tarball digest
+        id: digest
+        run: |
+          sha256=$(sha256sum "$RUNNER_TEMP/escoffier-brigade-npm/escoffier-labs-brigade-$VERSION.tgz")
+          printf 'sha256=%s\n' "${sha256%% *}" >> "$GITHUB_OUTPUT"
       - name: Install the tarball with its real dependency and exercise the command
+        env:
+          COMPAT_SHA256: ${{ steps.digest.outputs.sha256 }}
         run: |
           prefix="$RUNNER_TEMP/escoffier-brigade-smoke"
           npm install --global --prefix "$prefix" "$RUNNER_TEMP/escoffier-brigade-npm/escoffier-labs-brigade-$VERSION.tgz"
@@ -411,6 +419,51 @@ jobs:
           printf '%s\n' "$reported"
           test "$reported" = "brigade $VERSION"
           "$prefix/bin/brigade" --help
+          printf '%s  %s\n' "$COMPAT_SHA256" "$RUNNER_TEMP/escoffier-brigade-npm/escoffier-labs-brigade-$VERSION.tgz" | sha256sum --check --strict
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        with:
+          name: stable-npm-compat-${{ needs.build.outputs.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/escoffier-brigade-npm/*.tgz
+          retention-days: 14
+          if-no-files-found: error
+
+  # This publisher uses the existing trust entry for this workflow and the npm environment.
+  publish-compat:
+    needs: [build, prepare-compat]
+    if: github.repository_id == '1238165856'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      npm_config_registry: https://registry.npmjs.org/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24.22.0'
+      - name: Pin npm archive and provenance toolchain
+        run: |
+          npm install --global npm@11.19.1 --ignore-scripts
+          test "$(node --version)" = v24.22.0
+          test "$(npm --version)" = 11.19.1
+      - name: Require a single immutable artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.prepare-compat.outputs.artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare-compat.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/escoffier-brigade-npm
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.12'
@@ -421,11 +474,13 @@ jobs:
           RELEASE_SNAPSHOT: ${{ needs.build.outputs.snapshot }}
         run: python npm/feasibility/stable_release.py --recheck
       - name: Publish the checked tarball with provenance and reconcile the registry
-        run: node npm/feasibility/publish-compat.cjs --tarball "$RUNNER_TEMP/escoffier-brigade-npm/escoffier-labs-brigade-$VERSION.tgz" --name @escoffier-labs/brigade --version "$VERSION"
+        env:
+          COMPAT_SHA256: ${{ needs.prepare-compat.outputs.sha256 }}
+        run: node npm/feasibility/publish-compat.cjs --tarball "$RUNNER_TEMP/escoffier-brigade-npm/escoffier-labs-brigade-$VERSION.tgz" --name @escoffier-labs/brigade --version "$VERSION" --sha256 "$COMPAT_SHA256"
 
   release-gate:
     if: always()
-    needs: [build, acceptance, publish, registry-acceptance, publish-compat]
+    needs: [build, acceptance, publish, registry-acceptance, prepare-compat, publish-compat]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -435,10 +490,12 @@ jobs:
           ACCEPTANCE_RESULT: ${{ needs.acceptance.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           REGISTRY_RESULT: ${{ needs.registry-acceptance.result }}
+          PREPARE_COMPAT_RESULT: ${{ needs.prepare-compat.result }}
           COMPAT_RESULT: ${{ needs.publish-compat.result }}
         run: |
           test "$BUILD_RESULT" = success
           test "$ACCEPTANCE_RESULT" = success
           test "$PUBLISH_RESULT" = success
           test "$REGISTRY_RESULT" = success
+          test "$PREPARE_COMPAT_RESULT" = success
           test "$COMPAT_RESULT" = success

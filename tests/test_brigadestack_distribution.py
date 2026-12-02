@@ -46,19 +46,21 @@ def test_retired_npm_bridge_workflow_is_gone_and_one_workflow_publishes_every_np
         assert jobs[name]["environment"] == "npm"
         assert jobs[name]["permissions"] == {"contents": "read", "id-token": "write"}
     # The compatibility package depends on exactly the brigadestack version this run published.
-    assert set(jobs["publish-compat"]["needs"]) == {"build", "registry-acceptance"}
+    assert set(jobs["prepare-compat"]["needs"]) == {"build", "registry-acceptance"}
+    assert set(jobs["publish-compat"]["needs"]) == {"build", "prepare-compat"}
     assert jobs["registry-acceptance"]["needs"] == ["build", "publish"]
     assert "publish-compat" in jobs["release-gate"]["needs"]
     steps = "\n".join(step.get("run", "") for step in jobs["publish-compat"]["steps"])
     assert "stable_release.py --recheck" in steps
-    assert 'npm view "brigadestack@$VERSION" version' in steps
-    assert jobs["publish-compat"]["env"]["COMPAT_DIR"] == "distribution/escoffier-labs-brigade/npm"
+    assert jobs["prepare-compat"]["env"]["COMPAT_DIR"] == "distribution/escoffier-labs-brigade/npm"
     # A rerun reconciles integrity and provenance in the publisher instead of a bare publish, and the
     # job no longer aborts when the version is already live.
     assert "node npm/feasibility/publish-compat.cjs" in steps
     assert "npm publish" not in steps
     assert "bump ${process.env.COMPAT_DIR}" not in steps
-    assert 'npm pkg set "version=$VERSION" "dependencies.brigadestack=$VERSION"' in steps
+    assert 'npm pkg set "version=$VERSION" "dependencies.brigadestack=$VERSION"' in "\n".join(
+        step.get("run", "") for step in jobs["prepare-compat"]["steps"]
+    )
     publisher = (ROOT / "npm/feasibility/publish-compat.cjs").read_text()
     assert "--provenance" in publisher and "Immutable registry integrity mismatch" in publisher
 
@@ -369,7 +371,7 @@ def test_npm_compat_workflow_packs_the_exact_stable_version_offline(tmp_path):
     workflow = _load_workflow_yaml(ROOT / ".github/workflows/npm-publish.yml")
     pack = next(
         step["run"]
-        for step in workflow["jobs"]["publish-compat"]["steps"]
+        for step in workflow["jobs"]["prepare-compat"]["steps"]
         if step.get("name") == "Pack and check the compatibility-only payload"
     )
     subprocess.run(
@@ -396,6 +398,53 @@ def test_npm_compat_workflow_packs_the_exact_stable_version_offline(tmp_path):
     assert manifest["version"] == "12.0.34"
     assert manifest["dependencies"] == {"brigadestack": "12.0.34"}
     assert manifest["repository"]["url"] == "git+https://github.com/escoffier-labs/brigadestack.git"
+
+
+@requires_process_groups
+@pytest.mark.parametrize("mutate", [False, True])
+def test_compat_smoke_rechecks_the_original_digest(tmp_path, mutate):
+    if not all(shutil.which(tool) for tool in ("bash", "sha256sum")):
+        pytest.skip("bash and sha256sum are required for the offline smoke fixture")
+    workflow = _load_workflow_yaml(ROOT / ".github/workflows/npm-publish.yml")
+    job = workflow["jobs"]["prepare-compat"]
+    assert job["permissions"] == {"contents": "read"}
+    assert "environment" not in job
+    smoke = next(step["run"] for step in job["steps"] if step.get("name", "").startswith("Install the tarball"))
+    archive = tmp_path / "escoffier-brigade-npm/escoffier-labs-brigade-12.0.34.tgz"
+    archive.parent.mkdir()
+    archive.write_bytes(b"original tarball")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    npm = fake_bin / "npm"
+    npm.write_text(
+        "#!/bin/bash\nset -eu\n"
+        'test "$1 $2 $3" = "install --global --prefix"\n'
+        'test -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}"\n'
+        'mkdir -p "$4/bin"\n'
+        'printf "#!/bin/bash\\necho brigade 12.0.34\\n" > "$4/bin/brigade"\n'
+        'chmod +x "$4/bin/brigade"\n'
+        'if [[ "$MUTATE" == 1 ]]; then printf tampered >> "$5"; fi\n'
+    )
+    npm.chmod(0o755)
+    env = {**os.environ}
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN", None)
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", smoke],
+        env={
+            **env,
+            "PATH": str(fake_bin) + os.pathsep + env["PATH"],
+            "RUNNER_TEMP": str(tmp_path),
+            "VERSION": "12.0.34",
+            "COMPAT_SHA256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "MUTATE": str(int(mutate)),
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == int(mutate), result.stdout + result.stderr
+    assert ("FAILED" if mutate else "OK") in result.stdout
 
 
 def test_npm_compat_launcher_resolves_brigadestack_not_itself():

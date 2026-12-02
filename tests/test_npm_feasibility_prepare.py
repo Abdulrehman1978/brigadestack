@@ -303,6 +303,8 @@ def test_stable_payload_audit_binds_tag_inventory_and_only_release_manifest(tmp_
         "deadline-after-read",
         "slow-pre-publish-read",
         "latest-mismatch",
+        "newer-latest",
+        "unknown-latest",
         "latest-after-deadline",
         "unavailable",
         "no-attestation",
@@ -376,7 +378,10 @@ args=sys.argv[1:]
 with (root/'calls.jsonl').open('a') as f: f.write(json.dumps(args)+'\\n')
 metadata=json.loads((root/'artifacts.json').read_text())
 if args[0]=='view':
-    name=args[1] if args[2]=='versions' else args[1].rsplit('@',1)[0]
+    name=args[1] if args[2] in ('versions','dist-tags') else args[1].rsplit('@',1)[0]
+    if args[2]=='dist-tags':
+        if mode=='unknown-latest': print('{'); sys.exit(0)
+        print(json.dumps({'latest':'12.0.35' if mode=='newer-latest' else '12.0.33'}));sys.exit(0)
     a=next(a for a in metadata['artifacts'] if a['name']==name)
     published=(root/(a['filename']+'.published')).exists()
     if args[2]=='versions':
@@ -406,7 +411,7 @@ if args[0]=='view':
         import time; time.sleep(10.5)
     if mode=='malformed-integrity': print('{');sys.exit(0)
     if mode=='unavailable': print(json.dumps({'error':{'code':'E503'}}));sys.exit(1)
-    if mode in ['absent','uncertain','no-attestation','deadline-after-read','slow-pre-publish-read'] and not published:
+    if mode in ['absent','uncertain','no-attestation','deadline-after-read','slow-pre-publish-read','newer-latest','unknown-latest'] and not published:
         print(json.dumps({'error':{'code':'E404'}}));sys.exit(1)
     if args[2]=='dist.integrity': print(json.dumps('sha512-wrong' if mode=='mismatch' else a['integrity']))
     elif args[2]=='dist.attestations': print(json.dumps(None if mode=='no-attestation' else {'url':'https://registry.npmjs.org/-/npm/v1/attestations/'+name+'@12.0.34'}))
@@ -497,12 +502,20 @@ else:
     if state == "slow-pre-publish-read":
         assert "Registry reconciliation incomplete" in result.stderr
         assert [Path(call[1]).name for call in publications] == [packages[0]["filename"]]
+    if state in {"newer-latest", "unknown-latest"}:
+        assert not publications
+        assert calls[-1] == ["view", packages[0]["name"], "dist-tags", "--json"]
+        assert (
+            "latest is already 12.0.35" if state == "newer-latest" else "Cannot establish current latest"
+        ) in result.stderr
     if state == "latest-mismatch":
         assert "Registry reconciliation incomplete" in result.stderr
     if state == "latest-after-deadline":
         assert result.returncode == 0, result.stderr
     if state in {"absent", "uncertain", "lagging", "blank-versions-string", "blank-versions-array"}:
         assert [Path(call[1]).name for call in publications] == [a["filename"] for a in packages]
+        for call, package in zip(publications, packages, strict=True):
+            assert calls[calls.index(call) - 1] == ["view", package["name"], "dist-tags", "--json"]
         assert len([call for call in calls if call[0] == "view" and call[2] == "dist.attestations"]) >= 6
     if state == "no-attestation":
         assert all(Path(call[1]).name != packages[-1]["filename"] for call in publications)
@@ -1153,6 +1166,7 @@ def test_stable_archives_stamp_the_publishing_repository(tmp_path, monkeypatch, 
     source_manifest = prepare.SOURCE / "package.json"
     original_manifest = source_manifest.read_bytes()
     payload = wheel(tmp_path, version=version, distribution="brigadestack")
+    pin["sha256"] = prepare.digest(payload.read_bytes())
     licenses = b"fixture uv license"
     binaries = {pin["asset"]: platform.encode() for platform, pin in runtime["platforms"].items()}
 
@@ -1172,6 +1186,7 @@ def test_stable_archives_stamp_the_publishing_repository(tmp_path, monkeypatch, 
                 "version": version,
                 "distribution": "brigadestack",
                 "wheel": payload.name,
+                "bytes": payload.stat().st_size,
                 "sourceCommit": pin["sourceCommit"],
                 "releaseTag": pin["releaseTag"],
                 "sha256": pin["sha256"],
@@ -1211,12 +1226,29 @@ def test_stable_archives_stamp_the_publishing_repository(tmp_path, monkeypatch, 
         assert manifest["homepage"] == "https://brigadestack.com"
     assert source_manifest.read_bytes() == original_manifest
     if tagged:
-        metadata = prepare.verify_artifacts(output, release_pin=pin)
+        receipt = output / "artifacts.json"
+        build_digest = prepare.digest(receipt.read_bytes())
+        metadata = prepare.verify_artifacts(output, release_pin=pin, metadata_sha256=build_digest)
+        with pytest.raises(ValueError, match="archive metadata differs from the build digest"):
+            prepare.verify_artifacts(output, release_pin=pin, metadata_sha256="0" * 64)
         assert metadata["sourceRef"] == "refs/tags/v12.0.34"
         with pytest.raises(ValueError, match="exact stable packaging commit"):
             prepare.verify_artifacts(output, release_pin={**pin, "sourceCommit": "f" * 40})
         with pytest.raises(ValueError, match="packaging source ref mismatch"):
             prepare.verify_artifacts(output, release_pin={**pin, "releaseTag": "v12.0.35"})
+
+        launcher = next(a for a in metadata["artifacts"] if a["name"] == "brigadestack")
+        with tarfile.open(output / launcher["filename"]) as archive:
+            files = {member.name: archive.extractfile(member).read() for member in archive}
+        for member, substitute, error in (
+            ("package/package.json", b'{"name":"brigadestack","version":"12.0.35"}', "stable package identity"),
+            ("package/runtime.json", b"{}", "stable packed runtime"),
+            (f"package/wheel/{payload.name}", b"unqualified wheel", "stable packed wheel identity"),
+        ):
+            write_candidate_archive(output, launcher, {**files, member: substitute})
+            prepare.write_json(receipt, metadata)
+            with pytest.raises(ValueError, match=error):
+                prepare.verify_artifacts(output, release_pin=pin)
 
 
 def candidate_wheel(directory, runtime, root, *, mutation=None):

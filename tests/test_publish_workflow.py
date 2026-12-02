@@ -713,23 +713,37 @@ def test_stable_candidate_dispatch_requires_the_expected_sha(expected_sha, exit_
 
 
 def test_npm_release_workflow_has_stable_tag_source_oidc_and_native_gates():
+    import os
+
+    from tests.test_download_metrics import _workflow_bash
+
     workflow = _load_workflow_yaml(ROOT / ".github/workflows/npm-publish.yml")
     trigger = workflow.get("on", workflow.get(True))
     assert trigger == {"push": {"tags": ["v[0-9]+.[0-9]+.[0-9]+"]}}
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["concurrency"] == {
-        "group": "stable-npm-publication-${{ github.ref }}",
+        "group": "stable-npm-publication",
+        "queue": "max",
         "cancel-in-progress": False,
     }
     jobs = workflow["jobs"]
-    assert set(jobs) == {"build", "acceptance", "publish", "registry-acceptance", "publish-compat", "release-gate"}
+    assert set(jobs) == {
+        "build",
+        "acceptance",
+        "publish",
+        "registry-acceptance",
+        "prepare-compat",
+        "publish-compat",
+        "release-gate",
+    }
     assert "github.ref_protected" in jobs["build"]["if"]
     assert set(jobs["publish"]["needs"]) == {"build", "acceptance"}
     assert jobs["publish"]["environment"] == "npm"
     assert jobs["publish"]["permissions"] == {"contents": "read", "id-token": "write"}
     assert jobs["registry-acceptance"]["needs"] == ["build", "publish"]
     assert set(jobs["release-gate"]["needs"]) == set(jobs) - {"release-gate"}
-    assert jobs["publish-compat"]["needs"] == ["build", "registry-acceptance"]
+    assert jobs["prepare-compat"]["needs"] == ["build", "registry-acceptance"]
+    assert jobs["publish-compat"]["needs"] == ["build", "prepare-compat"]
     assert jobs["publish-compat"]["environment"] == "npm"
     assert jobs["publish-compat"]["permissions"] == {"contents": "read", "id-token": "write"}
     for name, job in jobs.items():
@@ -762,7 +776,7 @@ def test_npm_release_workflow_has_stable_tag_source_oidc_and_native_gates():
     assert "python npm/feasibility/stable_release.py" in build
     prepare = next(line for line in build.splitlines() if '"npm/feasibility/prepare.py"' in line and '"--out"' in line)
     assert '"--stamp-publishing-repository"' in prepare
-    compat_pack = next(s["run"] for s in jobs["publish-compat"]["steps"] if "npm pack " in s.get("run", ""))
+    compat_pack = next(s["run"] for s in jobs["prepare-compat"]["steps"] if "npm pack " in s.get("run", ""))
     stamp, pack = compat_pack.split(" && npm pack ", 1)
     assert 'npm pkg set "version=$VERSION" "dependencies.brigadestack=$VERSION"' in stamp
     assert '"repository.url=$repository_url" "bugs.url=$issues_url"' in stamp
@@ -777,6 +791,31 @@ def test_npm_release_workflow_has_stable_tag_source_oidc_and_native_gates():
         assert recheck["run"] == "python npm/feasibility/stable_release.py --recheck"
         assert recheck["env"]["RELEASE_IDENTITY"] == "${{ needs.build.outputs.identity }}"
         assert recheck["env"]["RELEASE_SNAPSHOT"] == "${{ needs.build.outputs.snapshot }}"
+    for producer, consumers in (
+        ("build", ("acceptance", "publish", "registry-acceptance")),
+        ("prepare-compat", ("publish-compat",)),
+    ):
+        [upload] = [step for step in _uses(jobs[producer], "actions/upload-artifact@") if step.get("id") == "upload"]
+        assert "outputs.version" in upload["with"]["name"]
+        assert jobs[producer]["outputs"]["artifact-id"] == "${{ steps.upload.outputs.artifact-id }}"
+        for consumer in consumers:
+            [download] = _uses(jobs[consumer], "actions/download-artifact@")
+            binding = "${{ needs." + producer + ".outputs.artifact-id }}"
+            assert download["with"]["artifact-ids"] == binding
+            assert "name" not in download["with"]
+            guard = jobs[consumer]["steps"][jobs[consumer]["steps"].index(download) - 1]
+            assert guard["env"]["ARTIFACT_ID"] == binding
+            for artifact_id in ("123456", "", "123,456", "latest"):
+                result = subprocess.run(
+                    [_workflow_bash(), "-e", "-c", guard["run"]],
+                    env={**os.environ, "ARTIFACT_ID": artifact_id},
+                    check=False,
+                )
+                assert (result.returncode == 0) == (artifact_id == "123456")
+    assert '"--metadata-sha256",process.env.METADATA_SHA256' in publish
+    assert "npm install --global --prefix" not in _run_text(jobs["publish-compat"])
+    assert "npm install --global --prefix" in _run_text(jobs["prepare-compat"])
+    assert '--sha256 "$COMPAT_SHA256"' in _run_text(jobs["publish-compat"])
     registry = "\n".join(s.get("run", "") for s in jobs["registry-acceptance"]["steps"])
     assert "--registry-spec" in registry
     argv = next(

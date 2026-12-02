@@ -31,6 +31,7 @@ function assertPublishingArchiveRepository(file,expectedUrl) {
   }));
   assert.equal(manifest?.repository?.url,expectedUrl,
     `${path.basename(file)}: repository.url must match the publishing repository`);
+  return manifest;
 }
 function archiveRepository(url) {
   const repository=ACCEPTED_REPOSITORIES.map(githubRepository).find(repo=>packageRepositoryUrl(repo)===url);
