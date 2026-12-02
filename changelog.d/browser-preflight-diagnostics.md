@@ -1,1 +1,0 @@
-- Research doctor browser preflight JSON now shows configured lane and model labels and uses `session_ref_present` and `output_receipt_present` booleans for resumable evidence. Readiness decisions stay the same.

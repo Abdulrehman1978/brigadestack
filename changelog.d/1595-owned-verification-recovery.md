@@ -1,1 +1,0 @@
-- Recover a pending owned verification receipt after a Hub disconnect without rerunning the gate or duplicating checkpoint events.

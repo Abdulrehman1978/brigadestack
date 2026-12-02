@@ -1,1 +1,0 @@
-- Keep required-check evidence tied to the named PR candidate and recheck its GitHub identities at the point of use.

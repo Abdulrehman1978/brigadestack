@@ -1,1 +1,0 @@
-- Show an Open Center link on fleet machine cards when a node reports a valid configured Center URL.

@@ -1,1 +1,0 @@
-- Fleet placement and the Fleet Deck now give standalone agent reports zero session weight by default. Set `routing.agent_session_weight` to `1` to restore the full live-session floor.

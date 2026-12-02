@@ -1,1 +1,0 @@
-- Document how to share a Brigade user-store preference across repositories and control which clients can read it.
