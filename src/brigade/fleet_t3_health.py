@@ -32,7 +32,7 @@ T3_HEALTH_MISSING = "t3-health-missing"
 _FIELDS = frozenset({"node_id", "ok", "memory_used"})
 _PRESENCE_RECEIPT_STAMP = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-    r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+    r"(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
 
 _SCHEMA = """
@@ -151,7 +151,7 @@ def presence_diagnostic(observed_at: object, *, now: datetime) -> dict[str, str]
     if now.utcoffset() is None:
         raise ValueError("presence evaluation time must be timezone-aware")
     stamp = None
-    if type(observed_at) is str and _PRESENCE_RECEIPT_STAMP.fullmatch(observed_at):
+    if type(observed_at) is str and len(observed_at) <= 64 and _PRESENCE_RECEIPT_STAMP.fullmatch(observed_at):
         try:
             stamp = datetime.fromisoformat(observed_at)
         except ValueError:
