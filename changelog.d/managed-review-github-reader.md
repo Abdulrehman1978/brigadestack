@@ -1,0 +1,1 @@
+- Managed Claude review collection accepts a repository-bound GitHub reader with public identity fallback disabled and reports GitHub read denials, deferrals, and budget exhaustion in partial observations.
