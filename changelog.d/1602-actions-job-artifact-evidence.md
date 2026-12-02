@@ -1,0 +1,1 @@
+- Project bounded Claude Action job and artifact metadata from offline GitHub responses. Jobs retain attempt provenance, artifacts stay run-scoped, and incomplete listings and expiry remain explicit.
