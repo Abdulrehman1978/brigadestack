@@ -560,6 +560,9 @@ def read_schedules(path, thread_ids, report, state):
             schedule = {}
         due = timestamp(next_run)
         kind = schedule.get("type")
+        run_at = timestamp(schedule.get("runAt")) if kind == "once" else None
+        last_started = timestamp(last_run)
+        executed_once = run_at and last_started and run_at <= last_started <= report.now
         if enabled not in (0, 1) or kind not in ("once", "interval", "fixed_time", "webhook") or (next_run and not due):
             report.gap(
                 "schedule_snapshot_invalid",
@@ -572,7 +575,7 @@ def read_schedules(path, thread_ids, report, state):
         if enabled and kind != "webhook":
             if due and due > report.now:
                 futures.add(thread)
-            elif due is None:
+            elif due is None and not executed_once:
                 report.gap(
                     "schedule_due_unknown",
                     "Check the enabled schedule's next run time in T3.",
@@ -582,7 +585,7 @@ def read_schedules(path, thread_ids, report, state):
                 unknown.add(thread)
         if kind != "once":
             continue
-        run_at, updated_at = timestamp(schedule.get("runAt")), timestamp(updated)
+        updated_at = timestamp(updated)
         if not run_at or not updated_at or type(runs) is not int or runs < 0:
             report.gap(
                 "one_shot_snapshot_invalid",

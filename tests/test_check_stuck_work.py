@@ -303,6 +303,20 @@ def test_one_shot_lower_bound_and_future_wake(invoke):
     assert "conductor_without_wake" not in codes(result)
 
 
+@pytest.mark.parametrize("last_run", [BEFORE, None])
+def test_enabled_one_shot_without_due_time(invoke, last_run):
+    run, t3_db = invoke
+    scheduled = "2026-01-01T11:55:00Z"
+    db_insert(
+        t3_db,
+        [("once", "conductor", 1, json.dumps({"type": "once", "runAt": scheduled}), None, 1, BEFORE, last_run)],
+    )
+    _, result, _ = run([], threads={"conductor": thread(pendingRequestCount=1)})
+    assert result["coverage_complete"] is (last_run is not None)
+    assert result["threads"][0]["wakes"] == []
+    assert ("conductor_without_wake" in codes(result)) is (last_run is not None)
+
+
 def test_watch_staleness_uses_activity_not_synced_at(invoke):
     run, _ = invoke
     watch = {

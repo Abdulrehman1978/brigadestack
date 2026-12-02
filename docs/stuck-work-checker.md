@@ -24,6 +24,10 @@ covers incomplete data, a failed or unconfirmed repair, and invalid arguments.
 | `stale_pr_watch` | More than 30 minutes have elapsed since the newest of the watch start, visible PR and check activity, and the last observed change to the PR fingerprint. A T3 sync timestamp does not measure work. |
 | `conductor_without_wake` | A selected, ended conductor has an open linked PR, pending request, or pending task and no observed wake. T3 watches, future enabled schedules, live delegates, and explicit thread waits count as wakes. |
 
+A one-shot schedule can still be marked enabled after it runs. When T3 has
+no next run time and records an execution at or after the current scheduled
+time, the completed schedule provides no future wake.
+
 One fresh Octopool GraphQL read covers up to 30 open PRs against
 `escoffier-labs/brigadestack:main` and 100 contexts per current head. The checker
 uses `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`. It reads up to 500 schedule
