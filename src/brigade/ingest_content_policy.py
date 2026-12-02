@@ -194,6 +194,7 @@ def file_card(
                         changes=[journal.Change(relative, before, after)],
                         writer=write_card,
                         rollback=rollback,
+                        capture_before_state=receipt is not None,
                         metadata={
                             "decision": "content-policy",
                             **({"handoff_receipt": receipt} if receipt is not None else {}),

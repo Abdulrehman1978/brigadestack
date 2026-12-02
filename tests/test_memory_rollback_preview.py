@@ -15,6 +15,7 @@ from tests.test_runs_cmd import _write_checkpointed_parent_run
 RUN = "20260817-120000-parent-aaaaaa"
 OTHER = "20260817-120001-other-bbbbbb"
 CARD_REL = Path(CARD_PATH)
+BEFORE_STATE = Path(".brigade/memory/reflect/before-state")
 
 
 def _run(target, run_id, *, plan=False):
@@ -79,6 +80,150 @@ def _preview(target, capsys, subject=f"run:{RUN}"):
     assert str(target) not in output
     assert "A durable fact." not in output
     return json.loads(output)
+
+
+def test_before_state_binds_exact_bytes_to_pending_decision_and_deduplicates(workspace, monkeypatch):
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    before = CARD.replace("A durable fact.", "Un café.").replace("\n", "\r\n").encode()
+    digest = hashlib.sha256(before).hexdigest()
+    capture = workspace / BEFORE_STATE / f"{digest}.bin"
+    execute = journal.kernel.execute
+
+    def check_pending(plan, *, target):
+        record = target / journal.JOURNAL_REL / plan.operation_id / "decision.json"
+        data = json.loads(record.read_bytes())
+        assert data["status"] == "pending"
+        assert data["before_state"] == {"sha256": digest, "size_bytes": len(before)}
+        assert capture.read_bytes() == dest.read_bytes() == before
+        decision = journal.load(target, plan.operation_id)
+        assert journal.before_bytes(target, decision, CARD_PATH) == before
+        return execute(plan, target=target)
+
+    monkeypatch.setattr(journal.kernel, "execute", check_pending)
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    assert run_ingest(workspace).promoted == 1
+    first = capture.stat()
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{OTHER}", update=True, change="A separate observation.")
+    assert run_ingest(workspace).promoted == 1
+    assert list(capture.parent.iterdir()) == [capture]
+    assert os.path.samestat(first, capture.stat())
+    assert capture.stat().st_mtime_ns == first.st_mtime_ns
+    if os.name == "posix":
+        assert capture.stat().st_mode & 0o077 == capture.parent.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["create", "empty"])
+def test_before_state_distinguishes_absence_from_empty_bytes(workspace, existing):
+    dest = workspace / CARD_REL
+    if existing:
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"")
+    _draft(workspace, parent=f"run:{RUN}", update=existing)
+    assert run_ingest(workspace).promoted == 1
+    (record,) = (workspace / journal.JOURNAL_REL).glob("*/decision.json")
+    data = json.loads(record.read_bytes())
+    assert data["before_absent"] == [not existing]
+    if existing:
+        digest = hashlib.sha256(b"").hexdigest()
+        assert data["before_state"] == {"sha256": digest, "size_bytes": 0}
+        assert (workspace / BEFORE_STATE / f"{digest}.bin").read_bytes() == b""
+    else:
+        assert data["before_state"] == {"absent": True}
+        assert not (workspace / BEFORE_STATE).exists()
+
+
+@pytest.mark.parametrize("problem", ["corrupt", "unavailable"])
+def test_before_state_failure_refuses_card_write(workspace, problem):
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    before = CARD.encode()
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    digest = hashlib.sha256(before).hexdigest()
+    capture = workspace / BEFORE_STATE / f"{digest}.bin"
+    capture.parent.mkdir(parents=True, mode=0o700)
+    if problem == "corrupt":
+        capture.write_bytes(b"bad!" + before[4:])
+        capture.chmod(0o600)
+    else:
+        capture.mkdir()
+    stats = run_ingest(workspace)
+    assert stats.inboxed == stats.failed == 1
+    assert stats.promoted == 0
+    assert dest.read_bytes() == before
+    assert not list((workspace / journal.JOURNAL_REL).glob("*/decision.json"))
+    if problem == "corrupt":
+        assert capture.read_bytes() == b"bad!" + before[4:]
+
+
+def test_before_state_interruption_preserves_pending_decision_and_reuses_capture(workspace, monkeypatch):
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    before = CARD.encode()
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+
+    class Interrupted(BaseException):
+        pass
+
+    def interrupt(*args, **kwargs):
+        raise Interrupted
+
+    with monkeypatch.context() as patch:
+        patch.setattr(journal.kernel, "execute", interrupt)
+        with pytest.raises(Interrupted):
+            run_ingest(workspace)
+    assert dest.read_bytes() == before
+    (record,) = (workspace / journal.JOURNAL_REL).glob("*/decision.json")
+    pending = json.loads(record.read_bytes())
+    assert pending["status"] == "pending"
+    (capture,) = (workspace / BEFORE_STATE).iterdir()
+    assert pending["before_state"]["sha256"] == capture.stem
+    assert capture.read_bytes() == before
+    first = capture.stat()
+
+    assert run_ingest(workspace).promoted == 0
+    assert dest.read_bytes() == before
+    _draft(workspace, parent=f"run:{OTHER}", update=True, change="A separate observation.")
+    assert run_ingest(workspace).promoted == 1
+    assert os.path.samestat(first, capture.stat())
+    assert json.loads(record.read_bytes()) == pending
+
+
+def test_before_state_checks_newly_published_bytes(workspace, monkeypatch):
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    before = CARD.encode()
+    dest.write_bytes(before)
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    publish = journal._publish_capture
+
+    def corrupt(parent, name, content):
+        publish(parent, name, b"z" + content[1:])
+
+    monkeypatch.setattr(journal, "_publish_capture", corrupt)
+    stats = run_ingest(workspace)
+    assert stats.inboxed == stats.failed == 1
+    assert stats.promoted == 0
+    assert dest.read_bytes() == before
+    assert not list((workspace / journal.JOURNAL_REL).glob("*/decision.json"))
+
+
+def test_before_state_dry_run_writes_nothing(workspace):
+    from brigade import ingest
+
+    dest = workspace / CARD_REL
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(CARD.encode())
+    _draft(workspace, parent=f"run:{RUN}", update=True)
+    before = _snapshot(workspace)
+    stats = ingest.IngestStats()
+    assert ingest.ingest_into(source=workspace, owner=workspace, stats=stats, dry_run=True, promote_cards=True) == 0
+    assert stats.promoted == 1
+    assert _snapshot(workspace) == before
 
 
 def test_bound_publications_and_later_drift(workspace, capsys):
@@ -164,7 +309,10 @@ def test_uncertain_attribution_keeps_filing(workspace, capsys, rewrite):
     assert result["paths"] == []
     assert result["coverage"]["unknown_decisions"] == 1
     (record,) = (workspace / journal.JOURNAL_REL).glob("*/decision.json")
-    assert "handoff_receipt" not in json.loads(record.read_bytes())
+    data = json.loads(record.read_bytes())
+    assert "handoff_receipt" not in data
+    assert "before_state" not in data
+    assert not (workspace / BEFORE_STATE).exists()
 
 
 def test_missing_ancestor_after_archive_is_unknown(workspace, capsys):
