@@ -1,0 +1,1 @@
+- Keep stuck-work checker coverage when a merge-queue entry has a synthetic group commit or is waiting for one, using the queued pull request's head for membership checks.

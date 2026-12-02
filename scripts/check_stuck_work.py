@@ -53,7 +53,7 @@ query($owner: String!, $name: String!, $base: String!, $limit: Int!) {
       configuration { mergeMethod }
       entries(first: $limit) {
         pageInfo { hasNextPage }
-        nodes { state enqueuedAt headCommit { oid } pullRequest { id number baseRefName } }
+        nodes { state enqueuedAt pullRequest { id number baseRefName headRefOid } }
       }
     }
     pullRequests(first: $limit, states: OPEN, baseRefName: $base,
@@ -385,7 +385,7 @@ def branch_queue_entries(report, repo, pulls):
         for entry in nodes:
             linked_pr = obj(entry.get("pullRequest"))
             number, pr_id = linked_pr.get("number"), linked_pr.get("id")
-            head = obj(entry.get("headCommit")).get("oid")
+            head = linked_pr.get("headRefOid")
             if (
                 type(number) is not int
                 or number < 1
@@ -419,7 +419,8 @@ def pr_queue_entry(report, pr, entries):
         if direct is not None or any(entry["pullRequest"]["id"] == pr.get("id") for entry in entries.values()):
             raise SourceError("PR queue membership disagrees with the branch queue")
         return None
-    if listed["pullRequest"]["id"] != pr.get("id") or listed["headCommit"]["oid"] != pr["headRefOid"]:
+    linked_pr = listed["pullRequest"]
+    if linked_pr["id"] != pr.get("id") or linked_pr["headRefOid"] != pr["headRefOid"]:
         raise SourceError("branch queue entry does not match the exact PR head")
     if direct is not None and (
         direct["state"] != listed["state"] or timestamp(direct["enqueuedAt"]) != timestamp(listed["enqueuedAt"])
