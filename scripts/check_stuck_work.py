@@ -353,7 +353,7 @@ def valid_queue_entry(entry, now):
     return enqueued_at is not None and enqueued_at <= now and entry.get("state") in QUEUE_STATES
 
 
-def branch_queue_entries(report, repo):
+def branch_queue_entries(report, repo, pulls):
     if not repo:
         return None  # The GitHub read already marked coverage incomplete.
     if "mergeQueue" in repo and repo["mergeQueue"] is None:
@@ -362,6 +362,7 @@ def branch_queue_entries(report, repo):
         nodes, truncated = connection(obj(repo.get("mergeQueue")).get("entries"))
         if truncated or len(nodes) > PR_LIMIT:
             raise SourceError("queue entries exceed the single-page limit")
+        open_numbers = {pull["number"] for pull in pulls if type(pull.get("number")) is int}
         entries = {}
         ids = set()
         for entry in nodes:
@@ -371,6 +372,7 @@ def branch_queue_entries(report, repo):
             if (
                 type(number) is not int
                 or number < 1
+                or number not in open_numbers
                 or number in entries
                 or not isinstance(pr_id, str)
                 or not pr_id
@@ -402,11 +404,15 @@ def pr_queue_entry(report, pr, entries):
         return None
     if listed["pullRequest"]["id"] != pr.get("id") or listed["headCommit"]["oid"] != pr["headRefOid"]:
         raise SourceError("branch queue entry does not match the exact PR head")
+    if direct is not None and (
+        direct["state"] != listed["state"] or timestamp(direct["enqueuedAt"]) != timestamp(listed["enqueuedAt"])
+    ):
+        raise SourceError("PR queue entry state or time disagrees with the branch queue")
     # The branch can expose an exact entry while the two PR fields both report absence.
     return direct or {"state": listed["state"], "enqueuedAt": listed["enqueuedAt"]}
 
 
-def pr_snapshot(report, pr, held_prs, entries):
+def pr_snapshot(report, pr, held_prs, entries, queue_enabled):
     number, head = pr.get("number"), pr.get("headRefOid")
     if (
         type(number) is not int
@@ -415,6 +421,7 @@ def pr_snapshot(report, pr, held_prs, entries):
         or pr.get("baseRefName") != BASE
         or pr.get("state") != "OPEN"
         or type(pr.get("isDraft")) is not bool
+        or type(pr.get("isMergeQueueEnabled")) is not bool
         or "mergeQueueEntry" not in pr
         or pr.get("isInMergeQueue") is not (pr.get("mergeQueueEntry") is not None)
         or not isinstance(head, str)
@@ -424,6 +431,8 @@ def pr_snapshot(report, pr, held_prs, entries):
         return None
 
     try:
+        if entries is not None and pr["isMergeQueueEnabled"] is not queue_enabled:
+            raise SourceError("PR queue policy disagrees with the branch queue")
         queue = pr_queue_entry(report, pr, entries)
     except SourceError as exc:
         report.gap(
@@ -797,26 +806,30 @@ def watch_status(report, stored, linked_pr, snapshot, thread):
         )
 
 
-def external_watch_notice(report, state, thread, repository, number, watch_at):
+def external_watch_notice(report, state, thread, repository, number, watch_at, *, dedupe):
     started = stamp(watch_at)
-    key = json.dumps([thread, repository, number, started])
-    try:
-        _, _, first_seen = observe(state, "external_watch", key, "", report.now, report.now)
-    except sqlite3.Error:
-        report.gap("state_unavailable", "Could not persist the external watch notice.", thread=thread)
-        return
-    if first_seen:
-        report.add(
-            "watch_repository_out_of_scope",
-            "This watch can wake the conductor. Its PR activity is outside the checker repository.",
-            thread=thread,
-            pr=number,
-            repository=repository,
-            watch_started_at=started,
-        )
+    if dedupe and state is not None:
+        key = json.dumps([thread, repository, number, started])
+        try:
+            _, _, first_seen = observe(state, "external_watch", key, "", report.now, report.now)
+        except sqlite3.Error:
+            report.add(
+                "external_watch_notice_unavailable", "Could not persist the external watch notice.", thread=thread
+            )
+        else:
+            if not first_seen:
+                return
+    report.add(
+        "watch_repository_out_of_scope",
+        "This watch can wake the conductor. Its PR activity is outside the checker repository.",
+        thread=thread,
+        pr=number,
+        repository=repository,
+        watch_started_at=started,
+    )
 
 
-def inspect_thread(report, t3, thread, schedules, prs, state):
+def inspect_thread(report, t3, thread, schedules, prs, state, *, dedupe_external_watches):
     thread_id = thread["threadId"]
     scheduled_wakes, unknown_schedules = schedules
     wakes = set(scheduled_wakes.get(thread_id, ()))
@@ -862,7 +875,15 @@ def inspect_thread(report, t3, thread, schedules, prs, state):
                     and number > 0
                 )
                 if valid_github_watch and repository.casefold() != REPO and watch_at and watch_at <= report.now:
-                    external_watch_notice(report, state, thread_id, repository.casefold(), number, watch_at)
+                    external_watch_notice(
+                        report,
+                        state,
+                        thread_id,
+                        repository.casefold(),
+                        number,
+                        watch_at,
+                        dedupe=dedupe_external_watches,
+                    )
                 else:
                     snapshot = prs.get(number) if valid_github_watch else None
                     watch_status(report, state, link, snapshot, thread_id)
@@ -1149,6 +1170,9 @@ def main(argv=None, *, clock=utc_now):
     )
     parser.add_argument("--json", action="store_true", help="Emit a versioned JSON report.")
     parser.add_argument(
+        "--dedupe-external-watches", action="store_true", help="Remember external watch notices for a notification run."
+    )
+    parser.add_argument(
         "--apply", action="store_true", help="Attempt eligible repairs for explicitly allowed PR heads."
     )
     parser.add_argument(
@@ -1188,10 +1212,11 @@ def main(argv=None, *, clock=utc_now):
 
     report = Report(clock())
     repo, nodes = read_github(report)
-    entries = branch_queue_entries(report, repo)
+    entries = branch_queue_entries(report, repo, nodes)
+    queue_enabled = repo.get("mergeQueue") is not None
     prs = {}
     for item in nodes:
-        snapshot = pr_snapshot(report, item, held_prs, entries)
+        snapshot = pr_snapshot(report, item, held_prs, entries, queue_enabled)
         if snapshot:
             number = item["number"]
             if number in prs:
@@ -1208,7 +1233,9 @@ def main(argv=None, *, clock=utc_now):
         selected = [t3.get(thread_id) for thread_id in thread_ids]
         for thread in selected:
             if thread:
-                inspect_thread(report, t3, thread, schedules, prs, state)
+                inspect_thread(
+                    report, t3, thread, schedules, prs, state, dedupe_external_watches=args.dedupe_external_watches
+                )
         if args.apply:
             repairable = {number: head for number, head in allowed.items() if number not in held_prs}
             apply_repairs(report, state, repo, prs, repairable, clock)

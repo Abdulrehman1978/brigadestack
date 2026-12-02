@@ -42,9 +42,11 @@ One fresh Octopool GraphQL read covers up to 30 open PRs against
 merge queue. The checker uses `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`. It reads up to 500 schedule
 rows and at most 40 T3 thread snapshots, including delegates. Watch activity
 coverage follows the GitHub query scope. Other GitHub repositories are listed
-for information when the watch has a valid start time. The checker emits one
-notice per thread, repository, PR number, and UTC watch start while that
-observation remains in the local ledger, including across temporary gaps. A missing
+for information when the watch has a valid start time. Notification runners can
+set `--dedupe-external-watches` to emit one notice per thread, repository, PR
+number, and UTC watch start while that observation remains in the local ledger,
+including across temporary gaps. Ordinary diagnostic runs leave those notice
+records alone. A missing
 or invalid watch start, missing activity snapshot for a watch in this repository, ambiguous
 check history, missing source, truncated page, or fewer than 300 remaining GraphQL
 points makes coverage incomplete and disables repairs. The report describes

@@ -264,9 +264,11 @@ def test_branch_queue_membership_blocks_both_repairs(invoke, guard):
 @pytest.mark.parametrize(
     "queue",
     [
+        None,
         {},
         merge_queue(more=True),
         merge_queue(None),
+        merge_queue(queue_entry(2)),
         merge_queue(queue_entry(1), queue_entry(1)),
         merge_queue(queue_entry(1, head="b" * 40)),
         merge_queue(queue_entry(1, base="stable")),
@@ -288,6 +290,18 @@ def test_uncertain_branch_queue_membership_stops_repair(invoke, queue):
     assert not mutations(calls)
 
 
+def test_null_queue_with_enabled_pr_blocks_guard_rerun(invoke):
+    run, _ = invoke
+    code, result, calls = run(
+        [pr(guard=[check(conclusion="CANCELLED")])],
+        extra=("--apply", "--allow-pr", f"1:{HEAD}"),
+        repo_change={"mergeQueue": None},
+    )
+    assert code == 2
+    assert "apply_report_only" in codes(result)
+    assert not mutations(calls)
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -295,6 +309,11 @@ def test_uncertain_branch_queue_membership_stops_repair(invoke, queue):
         {"mergeQueueEntry": {"state": "AWAITING_CHECKS", "enqueuedAt": BEFORE}},
         {"isInMergeQueue": True, "mergeQueueEntry": {"state": "AWAITING_CHECKS"}},
         {"isInMergeQueue": True, "mergeQueueEntry": "AWAITING_CHECKS"},
+        {"isMergeQueueEnabled": None},
+        {"isMergeQueueEnabled": "true"},
+        {"isMergeQueueEnabled": False},
+        {"isInMergeQueue": True, "mergeQueueEntry": {"state": "LOCKED", "enqueuedAt": BEFORE}},
+        {"isInMergeQueue": True, "mergeQueueEntry": {"state": "AWAITING_CHECKS", "enqueuedAt": NOW}},
     ],
 )
 def test_uncertain_pr_queue_membership_stops_repair_even_with_branch_entry(invoke, fields):
@@ -538,9 +557,10 @@ def test_external_watch_notice_survives_temporary_disappearance(invoke):
         "watchStartedAt": BEFORE,
     }
 
-    def notices(*links, thread_id="conductor"):
+    def notices(*links, thread_id="conductor", digest=True):
         threads = {thread_id: thread(thread_id, pullRequests=list(links), openPullRequestCount=len(links))}
-        code, result, calls = run([], threads=threads, thread_id=thread_id)
+        extra = ("--dedupe-external-watches",) if digest else ()
+        code, result, calls = run([], threads=threads, thread_id=thread_id, extra=extra)
         assert code == 0
         assert not mutations(calls)
         assert result["threads"][0]["wakes"] == (["pr_watch"] if links else [])
@@ -551,6 +571,7 @@ def test_external_watch_notice_survives_temporary_disappearance(invoke):
         ]
 
     key = ("conductor", "example/other-repo", 32, BEFORE)
+    assert notices(watch, digest=False) == [key]
     assert notices(watch, watch) == [key]
     assert notices({**watch, "repository": "EXAMPLE/other-repo", "watchStartedAt": "2026-01-01T07:00:00-05:00"}) == []
     assert notices() == []
@@ -559,6 +580,33 @@ def test_external_watch_notice_survives_temporary_disappearance(invoke):
     assert notices(watch, thread_id="other") == [("other", *key[1:])]
     assert notices({**watch, "repository": "example/third-repo"}) == [("conductor", "example/third-repo", 32, BEFORE)]
     assert notices({**watch, "number": 33}) == [("conductor", "example/other-repo", 33, BEFORE)]
+
+
+def test_external_watch_notice_storage_failure_is_informational(invoke, tmp_path):
+    run, _ = invoke
+    run([])
+    with sqlite3.connect(tmp_path / "checker.sqlite") as db:
+        db.execute(
+            "CREATE TRIGGER reject_notice BEFORE INSERT ON observations WHEN NEW.kind = 'external_watch' "
+            "BEGIN SELECT RAISE(ABORT, 'fixture rejects notice'); END"
+        )
+    watch = {
+        "number": 32,
+        "host": "github.com",
+        "repository": "example/other-repo",
+        "state": "open",
+        "watching": True,
+        "watchStartedAt": BEFORE,
+    }
+    code, result, _ = run(
+        [],
+        threads={"conductor": thread(pullRequests=[watch], openPullRequestCount=1)},
+        extra=("--dedupe-external-watches",),
+    )
+    assert code == 0
+    assert result["coverage_complete"]
+    assert result["threads"][0]["wakes"] == ["pr_watch"]
+    assert codes(result) == {"external_watch_notice_unavailable", "watch_repository_out_of_scope"}
 
 
 @pytest.mark.parametrize(
