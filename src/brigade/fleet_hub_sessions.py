@@ -15,8 +15,10 @@ from .fleet_session_presence import (
     MAX_DIRTY_JSON_BYTES,
     MAX_DIRTY_PATH_CHARS,
     MAX_DIRTY_PATHS,
+    MAX_REX_PRESENCE_CHARS,
     MAX_TTL_SECONDS,
     MIN_TTL_SECONDS,
+    REX_PRESENCE_FIELDS,
     validate_repo_identity,
 )
 
@@ -63,13 +65,14 @@ _UPSERT_FIELDS = frozenset(
         "node_id",
         "cloud_context",
         "provider_link",
+        *REX_PRESENCE_FIELDS,
     }
 )
 _END_FIELDS = frozenset({"action", "harness", "session_id", "repo_identity", "node_id"})
 _SESSION_COLUMNS = (
     "node_id, harness, session_id, repo_identity, identity_scope, repo_label, "
     "checkout_path, branch, dirty_paths_json, dirty_truncated, state, started_at, "
-    "heartbeat_at, ended_at, ttl_seconds, expires_at, cloud_context_json, provider_link_json"
+    "heartbeat_at, ended_at, ttl_seconds, expires_at, cloud_context_json, provider_link_json, rex_metadata_json"
 )
 
 
@@ -81,6 +84,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE interactive_sessions ADD COLUMN cloud_context_json TEXT")
     if "provider_link_json" not in columns:
         conn.execute("ALTER TABLE interactive_sessions ADD COLUMN provider_link_json TEXT")
+    if "rex_metadata_json" not in columns:
+        conn.execute("ALTER TABLE interactive_sessions ADD COLUMN rex_metadata_json TEXT")
 
 
 def handle_session(
@@ -386,6 +391,18 @@ def _validate_session_request(raw: object, *, caller_node: str | None) -> dict[s
             f"session field 'ttl_seconds' must be an integer from {MIN_TTL_SECONDS} to {MAX_TTL_SECONDS}"
         )
     request["ttl_seconds"] = ttl
+    rex_metadata = {}
+    for field in REX_PRESENCE_FIELDS:
+        if field not in raw:
+            continue
+        value = raw[field]
+        if not isinstance(value, str) or not value.strip():
+            raise FleetHubError(f"session field {field!r} must be a non-empty string")
+        fleet_hub._reject_controls(value, field, kind="session")
+        if len(value) > MAX_REX_PRESENCE_CHARS:
+            raise FleetHubError(f"session field {field!r} must be at most {MAX_REX_PRESENCE_CHARS} characters")
+        rex_metadata[field] = value
+    request["rex_metadata"] = rex_metadata
     request["cloud_context"] = cloud
     if cloud is not None:
         from .fleet_dot import DotReportError, parse_report
@@ -561,12 +578,13 @@ def _upsert_session(
             (now_iso, request["node_id"], request["harness"], request["session_id"], request["repo_identity"]),
         )
     dirty_json = json.dumps(request["dirty_paths"], ensure_ascii=False)
+    rex_metadata = request["rex_metadata"]
     conn.execute(
         "INSERT INTO interactive_sessions ("
         "node_id, harness, session_id, repo_identity, identity_scope, repo_label, "
         "checkout_path, branch, dirty_paths_json, dirty_truncated, state, started_at, "
-        "heartbeat_at, ended_at, ttl_seconds, expires_at, cloud_context_json, provider_link_json"
-        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, NULL, ?, ?, ?, ?) "
+        "heartbeat_at, ended_at, ttl_seconds, expires_at, cloud_context_json, provider_link_json, rex_metadata_json"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, NULL, ?, ?, ?, ?, ?) "
         "ON CONFLICT(node_id, harness, session_id, repo_identity) DO UPDATE SET "
         "identity_scope = excluded.identity_scope, "
         "repo_label = excluded.repo_label, "
@@ -583,6 +601,7 @@ def _upsert_session(
         "ttl_seconds = excluded.ttl_seconds, "
         "expires_at = excluded.expires_at, "
         "cloud_context_json = excluded.cloud_context_json, "
+        "rex_metadata_json = excluded.rex_metadata_json, "
         "provider_link_json = CASE WHEN ? THEN excluded.provider_link_json "
         "ELSE interactive_sessions.provider_link_json END",
         (
@@ -602,6 +621,7 @@ def _upsert_session(
             expires_at,
             cloud_json,
             json.dumps(request["provider_link"]) if request.get("provider_link") is not None else None,
+            json.dumps(rex_metadata) if rex_metadata else None,
             now,
             "provider_link" in request,
         ),
@@ -723,6 +743,8 @@ def _session_payload(row: tuple[Any, ...], *, now: float | None = None) -> dict[
 
     if row[17] is not None:
         payload["provider_link"] = json.loads(row[17])
+    if row[18] is not None:
+        payload.update(json.loads(row[18]))
     if row[16] is not None:
         context = json.loads(row[16])
         payload["cloud_context"] = context
