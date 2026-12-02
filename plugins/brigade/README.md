@@ -10,8 +10,12 @@ The MCP server runs `npx -y brigadestack@<version> memory serve-mcp --stdio`. If
 
 With OpenClaw 2026.11.10, install the bundle from the repository root and opt in
 to its `agent:bootstrap` hook. The OpenClaw process needs `brigade` on its
-`PATH`, and the agent workspace needs `.brigade/config.json`. The hook adds up
-to 40 lines of the work brief to the agent's bootstrap context.
+`PATH`, and the agent workspace needs a regular `.brigade/config.json` under a
+non-symlinked `.brigade/` directory. The hook adds up to 40 lines of the work
+brief only for private, explicitly scoped direct sessions where OpenClaw
+retains the workspace's root `MEMORY.md` in the bootstrap context. Shared
+main, group, channel, cron, subagent, and unknown sessions receive no brief.
+Workspaces without a retained root `MEMORY.md` also receive no brief.
 
 ```sh
 openclaw plugins install ./plugins/brigade --force --accept-capabilities
