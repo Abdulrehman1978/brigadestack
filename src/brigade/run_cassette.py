@@ -451,6 +451,7 @@ def _record_result(
     if appserver:
         metadata["projection_status"] = projection_status
     blobs.append(("scrubbed", store.encode(metadata)))
+    requested_sandbox = sandbox if sandbox in SANDBOX_CHOICES else None
     manifest: dict[str, Any] = {
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
@@ -458,13 +459,25 @@ def _record_result(
         "key": key,
         "coordinator_prompt_fingerprint": fingerprint,
         "full_prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
-        "effective_read_only": read_only,
-        "effective_sandbox": sandbox if sandbox in SANDBOX_CHOICES else None,
+        "requested_read_only": read_only,
+        "requested_sandbox": requested_sandbox,
         **({"task_id_sha256": hashlib.sha256(task_id.encode("utf-8")).hexdigest()} if task_id is not None else {}),
         **({"coordinator_prompt_sha256": coordinator_prompt_sha256} if coordinator_prompt_sha256 is not None else {}),
         "status": metadata["status"],
         "artifacts": [_reference(data, cls) for cls, data in blobs],
     }
+    # The standard Codex CLI applies an explicit sandbox option. Other adapters,
+    # custom commands, and the CLI's own default leave the applied mode unknown.
+    if (
+        observed
+        and result.ok
+        and transport in {"cli", "direct"}
+        and agent.cli == "codex"
+        and agent.command is None
+        and requested_sandbox is not None
+    ):
+        manifest["effective_sandbox"] = requested_sandbox
+        manifest["effective_read_only"] = requested_sandbox == "read-only"
     data = store.encode(manifest)
     blobs.append(("public-metadata", data))
     if sum(len(raw) for _, raw in blobs) > store.MAX_ENTRY_BYTES:

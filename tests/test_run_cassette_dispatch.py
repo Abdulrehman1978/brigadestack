@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from threading import Event, Thread
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,7 +29,7 @@ def test_batch_cassettes_match_each_same_seat_invocation(site, capsys, monkeypat
         argv = agents._codex_argv(prompt, read_only, sandbox, kwargs["cwd"])
         effective_sandbox = argv[argv.index("--sandbox") + 1] if "--sandbox" in argv else None
         calls.append((hashlib.sha256(task_id.encode()).hexdigest(), (read_only, effective_sandbox)))
-        return agents.AgentResult(text="done", ok=True, transport="cli")
+        return agents.AgentResult(text="done", ok=True, exit_code=0)
 
     monkeypatch.setattr(agents, "run_agent", worker)
     tasks = [
@@ -47,15 +48,24 @@ def test_batch_cassettes_match_each_same_seat_invocation(site, capsys, monkeypat
     }
     manifests = [doc for doc in _documents(run_dir) if doc["privacy_class"] == "public-metadata"]
     assert len(manifests) == len({doc["key"] for doc in manifests}) == 2
-    assert {doc["task_id_sha256"]: (doc["effective_read_only"], doc["effective_sandbox"]) for doc in manifests} == dict(
+    assert {doc["task_id_sha256"]: (doc["requested_read_only"], doc["requested_sandbox"]) for doc in manifests} == dict(
         calls
     )
+    for doc in manifests:
+        if doc["requested_sandbox"] == "read-only":
+            assert (doc["effective_read_only"], doc["effective_sandbox"]) == (True, "read-only")
+        else:
+            assert "effective_read_only" not in doc and "effective_sandbox" not in doc
 
 
 @pytest.mark.parametrize(
     "sandbox_read_only,sandbox,expected",
-    [(None, None, (True, "read-only")), (False, "workspace-write", (False, "workspace-write"))],
-    ids=["default", "override"],
+    [
+        (None, None, (True, "read-only")),
+        (False, "workspace-write", (False, "workspace-write")),
+        (True, "workspace-write", (True, "workspace-write")),
+    ],
+    ids=["default", "override", "conflicting-request"],
 )
 def test_non_batch_cassette_matches_invocation(tmp_path, monkeypatch, sandbox_read_only, sandbox, expected):
     calls = []
@@ -83,11 +93,53 @@ def test_non_batch_cassette_matches_invocation(tmp_path, monkeypatch, sandbox_re
     assert result.ok
     assert calls == [expected]
     manifest = next(doc for doc in _documents(run_dir) if doc["privacy_class"] == "public-metadata")
-    assert (manifest["effective_read_only"], manifest["effective_sandbox"]) == expected
+    assert (manifest["requested_read_only"], manifest["requested_sandbox"]) == expected
+    assert (manifest["effective_read_only"], manifest["effective_sandbox"]) == (expected[1] == "read-only", expected[1])
     assert "task_id_sha256" not in manifest
     assert manifest["coordinator_prompt_fingerprint"] == run_audit.composed_prompt_fingerprint(
         worker="worker", role="write", task="task", read_only=True, skill_policy=None
     )
+
+
+@pytest.mark.parametrize("route", ["remote", "refused", "claude"])
+def test_cassette_does_not_claim_unestablished_isolation(tmp_path, monkeypatch, route):
+    def worker(cli, prompt, *, read_only, sandbox, **kwargs):
+        assert route == "claude"
+        argv = agents.build_argv(cli, prompt, read_only=read_only, sandbox=sandbox)
+        assert argv[argv.index("--permission-mode") + 1] == "plan"
+        return agents.AgentResult(text="done", ok=True, transport="cli")
+
+    def refuse(_agent):
+        raise run_transport.LaunchRefused("refused before launch")
+
+    def remote(seat, _task, _prompt):
+        return SimpleNamespace(
+            resolution=SimpleNamespace(seat=seat, reason="remote test routing"),
+            outcome=None,
+            receipt=lambda: {"disposition": "blocked"},
+        )
+
+    monkeypatch.setattr(agents, "run_agent", worker)
+    cli = "claude" if route == "claude" else "codex"
+    roster = Roster(orchestrator="chef", agents={"worker": Agent(name="worker", cli=cli, role="write")})
+    run_dir = tmp_path / ".brigade" / "runs" / "20261020-120000-cassette"
+    [result] = run_transport.dispatch(
+        [run_transport.Assignment(worker="worker", task="task")],
+        roster,
+        build_prompt=lambda *args, **kw: "task",
+        run_appserver_worker=lambda *args, **kw: None,
+        event_writer=lambda *args, **kw: None,
+        cwd=tmp_path,
+        output_dir=run_dir,
+        read_only=True,
+        sandbox="workspace-write",
+        on_dispatch_requested=refuse if route == "refused" else None,
+        remote_transport=remote if route == "remote" else None,
+    )
+    assert result.ok is (route == "claude")
+    manifest = next(doc for doc in _documents(run_dir) if doc["privacy_class"] == "public-metadata")
+    assert "effective_read_only" not in manifest and "effective_sandbox" not in manifest
+    assert (manifest["requested_read_only"], manifest["requested_sandbox"]) == (True, "workspace-write")
 
 
 @pytest.mark.parametrize("retry_ok,reprobe", [(True, True), (False, True), (False, False)])
