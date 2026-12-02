@@ -1,0 +1,1 @@
+- Limit research doctor browser preflight output to bounded diagnostics and omit unsafe values while preserving readiness decisions.
