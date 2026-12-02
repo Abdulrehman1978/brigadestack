@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from dataclasses import asdict
 from typing import Any
 
@@ -287,3 +289,171 @@ def test_offline_normalization_never_reads_files_credentials_or_executes_work(mo
     monkeypatch.setattr(socket, "socket", forbidden)
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     assert normalize().identity == (REPO, 101, 2)
+
+
+@pytest.fixture
+def history_db(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "actions.sqlite3")) as conn:
+        actions.ensure_run_history_schema(conn)
+        yield conn
+
+
+def store(conn, *, observed_at=OBSERVED, **overrides):
+    actions.store_run_observation(conn, run(**overrides), workflow=workflow(), observed_at=observed_at)
+
+
+def history(conn, *, head=HEAD, pr=7, limit=50):
+    return actions.load_run_history(conn, repository=REPO.upper(), current_head_sha=head, pull_request=pr, limit=limit)
+
+
+def test_run_history_reopens_and_replays_idempotently(tmp_path):
+    path = tmp_path / "actions.sqlite3"
+    with closing(sqlite3.connect(path)) as conn:
+        actions.ensure_run_history_schema(conn)
+        store(conn)
+        conn.commit()
+
+    with closing(sqlite3.connect(path)) as conn:
+        conn.row_factory = sqlite3.Row
+        actions.ensure_run_history_schema(conn)
+        changed = conn.total_changes
+        store(conn)
+        assert conn.total_changes == changed
+        result = history(conn)
+        assert result.recent == result.current == (normalize(),)
+        assert result.current[0].conclusion == "success"
+        assert result.current[0].review_state == result.current[0].findings_state == "unknown"
+        assert result.current[0].merge_readiness == "unknown"
+
+
+def test_run_history_keeps_rerun_attempts_and_updates_in_observation_order(history_db):
+    store(history_db, run_attempt=1, conclusion="failure")
+    store(history_db, status="in_progress")
+    store(history_db, observed_at="2026-10-06T10:00:00.000001Z")
+    store(history_db, observed_at=OBSERVED, status="queued")
+    assert [(row.run_attempt, row.status, row.conclusion) for row in history(history_db).current] == [
+        (2, "completed", "success"),
+        (1, "completed", "failure"),
+    ]
+
+
+def test_run_history_late_old_head_cannot_replace_or_qualify_as_current(history_db):
+    old_head = "c" * 40
+    store(history_db)
+    store(history_db, id=100, head_sha=old_head, observed_at="2026-10-06T11:00:00Z")
+    store(history_db, head_sha=old_head, observed_at="2026-10-06T12:00:00Z")
+    result = history(history_db)
+    assert [(row.run_id, row.head_sha, row.head_relation) for row in result.recent] == [
+        (100, old_head, "stale-head"),
+        (101, HEAD, "current-head"),
+    ]
+    assert [row.run_id for row in result.current] == [101]
+    assert [row.run_id for row in history(history_db, limit=1).current] == [101]
+    assert history(history_db, head=old_head).current == ()
+
+
+def test_run_history_keeps_known_attempt_provenance(history_db):
+    store(history_db, head_sha=None, status="in_progress")
+    store(history_db, observed_at="2026-10-06T11:00:00Z")
+    store(history_db, head_sha=None, observed_at="2026-10-06T12:00:00Z")
+    actions.store_run_observation(
+        history_db,
+        run(status="queued"),
+        workflow=workflow(revision="c" * 40),
+        observed_at="2026-10-06T13:00:00Z",
+    )
+    (row,) = history(history_db).current
+    assert (row.observed_at, row.head_sha, row.status, row.workflow.revision) == (
+        "2026-10-06T11:00:00Z",
+        HEAD,
+        "completed",
+        REVISION,
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"head_sha": None},
+        {"pull_requests": None},
+        {"pull_requests": []},
+        {"pull_requests": [{"number": 7}]},
+        {"pull_requests": [{"number": 8, "head": {"sha": HEAD}}]},
+        {"pull_requests": [{"number": 7, "head": {"sha": REVISION}}]},
+        {"pull_requests": [{"number": 7, "head": {"sha": HEAD}}, {"number": 7, "head": {"sha": REVISION}}]},
+    ],
+)
+def test_run_history_missing_or_contradictory_facts_stay_out_of_current(history_db, overrides):
+    store(history_db, **overrides)
+    result = history(history_db)
+    assert len(result.recent) == 1
+    assert result.current == ()
+
+
+@pytest.mark.parametrize(
+    ("base_repo", "matches"),
+    [
+        ({"id": 42, "url": f"https://api.github.com/repos/{REPO.upper()}"}, True),
+        ({"full_name": REPO}, True),
+        ({"id": 42, "url": "https://api.github.com/repos/other/example-repo"}, False),
+        ({"full_name": "other/example-repo"}, False),
+        ({"id": 43, "full_name": REPO}, False),
+        ({"name": REPO.split("/")[1]}, False),
+        (None, False),
+    ],
+)
+def test_run_history_checks_supplied_base_repository_identity(history_db, base_repo, matches):
+    store(
+        history_db,
+        repository={"id": 42, "full_name": REPO},
+        pull_requests=[{"number": 7, "head": {"sha": HEAD}, "base": {"sha": REVISION, "repo": base_repo}}],
+    )
+    result = history(history_db)
+    (row,) = result.recent
+    if matches:
+        assert result.current == (row,)
+        assert row.pull_requests[0].url == f"https://github.com/{REPO}/pull/7"
+    else:
+        assert result.current == row.pull_requests == ()
+        assert row.pull_requests_state == "partial"
+
+
+def test_run_history_uses_explicit_pr_and_head_at_read_time(history_db):
+    store(history_db)
+    assert history(history_db, pr=8).current == ()
+    assert history(history_db, pr=None).current == ()
+    without_head = history(history_db, head=None)
+    assert without_head.current == ()
+    assert without_head.recent[0].head_relation == "unknown"
+    changed_head = history(history_db, head=REVISION)
+    assert changed_head.current == ()
+    assert changed_head.recent[0].head_relation == "stale-head"
+
+
+def test_run_history_respects_caller_transaction_and_connection(history_db):
+    history_db.execute("BEGIN")
+    history_db.execute("CREATE TABLE other_work (value TEXT)")
+    actions.ensure_run_history_schema(history_db)
+    store(history_db)
+    assert len(history(history_db).recent) == 1
+    history_db.rollback()
+    assert history(history_db).recent == ()
+    assert history_db.execute("SELECT name FROM sqlite_master WHERE name='other_work'").fetchone() is None
+
+
+def test_run_history_bounds_normalized_records_and_reads(history_db):
+    prs = [{"number": n, "head": {"sha": HEAD}} for n in range(1, 40)]
+    for run_id in range(101, 104):
+        store(history_db, id=run_id, pull_requests=prs, head_branch="x" * 300, logs_url="discarded")
+    result = history(history_db, limit=2)
+    assert [row.run_id for row in result.recent] == [103, 102]
+    assert result.current == ()
+    assert all(row.pull_requests_truncated and len(row.pull_requests) == 20 for row in result.recent)
+    assert all(row.branch is None and row.html_url is None for row in result.recent)
+    assert "discarded" not in "\n".join(history_db.iterdump())
+    for run_id in range(104, 107):
+        store(history_db, id=run_id)
+    assert [row.run_id for row in history(history_db, limit=2).current] == [106, 105]
+    for bad in (-1, 0, True, 101):
+        with pytest.raises(actions.ActionEvidenceError):
+            history(history_db, limit=bad)
