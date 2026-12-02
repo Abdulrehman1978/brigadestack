@@ -1,0 +1,2 @@
+- Make instruction section moves available through explicit `brigade memory care tend --stage instructions` runs. The stage previews changes with `--dry-run`, keeps pinned sections, and stops at the live moved-card cap.
+- Restore a retained move with `brigade memory care undo <decision-id>`, preserving later unrelated edits and freeing the moved-card slots.
