@@ -1,0 +1,1 @@
+- Recover apply plans and intent summaries in `work dispatch-show` from complete local event receipts when dispatch snapshot files are unavailable.
