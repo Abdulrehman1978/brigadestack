@@ -1,0 +1,1 @@
+- Record per-task isolation requests in worker cassettes, including mixed batches, and report the configured sandbox when a standard Codex CLI invocation succeeds with an explicit mode.
