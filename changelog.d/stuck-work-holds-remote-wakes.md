@@ -1,0 +1,1 @@
+- Add local PR holds to the stuck-work checker and recognize completion wakes for verified T3 remote delegates.
