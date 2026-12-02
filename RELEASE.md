@@ -182,6 +182,8 @@ The npm build stamps the version into the staged launcher, runtime, five platfor
 
 All seven packages trust `npm-publish.yml` with the `npm` environment. The set includes `brigadestack`, `@escoffier-labs/brigade`, and the five `platforms.*.package` names in `npm/feasibility/runtime.json`.
 
+For a brand-new package with no dist-tags, use the existing manual route for its first publish, then use the tag-driven workflow for later releases.
+
 Before configuring trust for a first release of a name, bootstrap that name: `@escoffier-labs/brigade` and the five `platforms.*.package` entries in `npm/feasibility/runtime.json` were the six original names. These names are absent at initial setup, and [npm trust requires an existing package](https://docs.npmjs.com/cli/v11/commands/npm-trust/). Use a signed-in `@escoffier-labs` organization-owner account with 2FA enabled, npm 11.15.0 or later and Node 22.14.0 or later.
 
 For each exact name, create a separate temporary folder containing only a minimal `package.json`. Use that name and version `0.0.0-bootstrap`, for example:

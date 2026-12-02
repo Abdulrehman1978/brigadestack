@@ -108,7 +108,8 @@ def run(tmp_path, state, *, repository="escoffier-labs/brigadestack", repository
             f'--require="{FEASIBILITY / "fixtures/dist-tags-preload.cjs"}"',
             "FIXTURE_DIST_TAG_PACKAGES": json.dumps([NAME]),
             "FIXTURE_DIST_TAG_BODY": {
-                "no-latest": "{}",
+                "no-latest": '{"bootstrap":"0.0.0-bootstrap"}',
+                "empty-tag-map": "{}",
                 "newer-latest": '{"latest":"0.32.0"}',
                 "empty-latest-response": "",
                 "malformed-latest-response": "{",
@@ -150,6 +151,7 @@ DIST_TAG_REJECTION_READS = [["view", f"{NAME}@{VERSION}", "dist.integrity", "--j
             "latest is already 0.32.0",
             DIST_TAG_REJECTION_READS,
         ),
+        ("empty-tag-map", "Cannot establish current latest", DIST_TAG_REJECTION_READS),
         ("empty-latest-response", "Cannot establish current latest", DIST_TAG_REJECTION_READS),
         ("malformed-latest-response", "Cannot establish current latest", DIST_TAG_REJECTION_READS),
         ("wrong-digest", "compatibility tarball digest mismatch", []),

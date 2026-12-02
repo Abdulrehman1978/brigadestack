@@ -307,6 +307,7 @@ def test_stable_payload_audit_binds_tag_inventory_and_only_release_manifest(tmp_
         "unknown-latest",
         "no-latest",
         "empty-latest-response",
+        "empty-tag-map",
         "latest-after-deadline",
         "unavailable",
         "no-attestation",
@@ -414,7 +415,7 @@ if args[0]=='view':
         import time; time.sleep(10.5)
     if mode=='malformed-integrity': print('{');sys.exit(0)
     if mode=='unavailable': print(json.dumps({'error':{'code':'E503'}}));sys.exit(1)
-    if mode in ['absent','uncertain','no-attestation','deadline-after-read','slow-pre-publish-read','newer-latest','unknown-latest','no-latest','empty-latest-response'] and not published:
+    if mode in ['absent','uncertain','no-attestation','deadline-after-read','slow-pre-publish-read','newer-latest','unknown-latest','no-latest','empty-latest-response','empty-tag-map'] and not published:
         print(json.dumps({'error':{'code':'E404'}}));sys.exit(1)
     if args[2]=='dist.integrity': print(json.dumps('sha512-wrong' if mode=='mismatch' else a['integrity']))
     elif args[2]=='dist.attestations': print(json.dumps(None if mode=='no-attestation' else {'url':'https://registry.npmjs.org/-/npm/v1/attestations/'+name+'@12.0.34'}))
@@ -465,6 +466,7 @@ else:
                 "no-latest": '{"bootstrap":"0.0.0-bootstrap"}',
                 "newer-latest": '{"latest":"12.0.35"}',
                 "empty-latest-response": "",
+                "empty-tag-map": "{}",
                 "unknown-latest": "{",
             }.get(state, '{"latest":"12.0.33"}'),
             "GITHUB_REF": "refs/tags/v12.0.34",
@@ -514,7 +516,7 @@ else:
     if state == "slow-pre-publish-read":
         assert "Registry reconciliation incomplete" in result.stderr
         assert [Path(call[1]).name for call in publications] == [packages[0]["filename"]]
-    if state in {"newer-latest", "unknown-latest", "empty-latest-response"}:
+    if state in {"newer-latest", "unknown-latest", "empty-latest-response", "empty-tag-map"}:
         assert not publications
         assert calls[-1] == ["dist-tags", packages[0]["name"]]
         assert (

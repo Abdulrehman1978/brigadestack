@@ -11,7 +11,7 @@ function readbackDelays(totalMs=600000,firstMs=15000,capMs=60000) {
 }
 const registrySemver=/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][\da-zA-Z-]*))*)?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
 // Check the package's tags independently of the missing exact version. An
-// explicit tags object with no latest is valid for a bootstrapped package.
+// nonempty tags object with no latest is valid for a bootstrapped package.
 async function requireLatestAdvance(name,version) {
   // npm view resolves a version through latest before returning fields.
   const packagePath=encodeURIComponent(name).replace(/^%40/,'@');
@@ -25,7 +25,7 @@ async function requireLatestAdvance(name,version) {
   } catch(cause) {
     throw new Error(failure,{cause});
   }
-  if(!tags || typeof tags!=='object' || Array.isArray(tags) ||
+  if(!tags || typeof tags!=='object' || Array.isArray(tags) || Object.keys(tags).length===0 ||
       !Object.values(tags).every(value=>typeof value==='string' && registrySemver.test(value))) {
     throw new Error(failure);
   }
