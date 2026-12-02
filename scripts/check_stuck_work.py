@@ -341,7 +341,7 @@ def guard_target(check, number):
     return run_path["run"], attempt, job_path["job"]
 
 
-def pr_snapshot(report, pr):
+def pr_snapshot(report, pr, held_prs):
     number, head = pr.get("number"), pr.get("headRefOid")
     if (
         type(number) is not int
@@ -357,6 +357,11 @@ def pr_snapshot(report, pr):
     ):
         report.gap("pr_snapshot_unverified", "Check open PR identity and state on GitHub.", pr=number)
         return None
+
+    evidence = {"pr": number, "head": head, "url": pr["url"]}
+    held = number in held_prs
+    if held:
+        report.add("pr_held", "A local --hold-pr excludes this PR from repair.", **evidence)
 
     nodes = obj(pr.get("commits")).get("nodes")
     commit = obj(nodes[0].get("commit")) if objects(nodes) and len(nodes) == 1 else {}
@@ -414,8 +419,7 @@ def pr_snapshot(report, pr):
 
     auto = obj(pr.get("autoMergeRequest"))
     queue = obj(pr.get("mergeQueueEntry"))
-    evidence = {"pr": number, "head": head, "url": pr["url"]}
-    if green_since and pr["mergeQueueEntry"] is None:
+    if not held and green_since and pr["mergeQueueEntry"] is None:
         report.add(
             "green_without_queue",
             "Review why this green head has no queue entry and confirm merge intent.",
@@ -428,9 +432,9 @@ def pr_snapshot(report, pr):
         )
 
     guard = gates[GUARD]
-    target = None
-    if completed(guard, "CANCELLED"):
-        target = guard_target(guard, number)
+    guard_cancelled = completed(guard, "CANCELLED")
+    target = guard_target(guard, number) if guard_cancelled else None
+    if not held and guard_cancelled:
         report.add(
             "workflow_guard_cancelled",
             "Inspect the latest Workflow guard check for this head.",
@@ -468,7 +472,7 @@ def pr_snapshot(report, pr):
         "pr": pr,
         "evidence": evidence,
         "green_since": green_since,
-        "guard_cancelled": completed(guard, "CANCELLED"),
+        "guard_cancelled": guard_cancelled,
         "guard_target": target,
         "last_activity": last_activity,
         "fingerprint": fingerprint,
@@ -623,8 +627,9 @@ def read_schedules(path, thread_ids, report, state):
 
 
 class T3Threads:
-    def __init__(self, report):
+    def __init__(self, report, path):
         self.report = report
+        self.path = path
         self.threads = {}
 
     def get(self, thread_id):
@@ -649,6 +654,31 @@ class T3Threads:
                     error=str(exc),
                 )
         return self.threads[thread_id]
+
+    def has_remote_delegate(self, thread_id, task_id):
+        if not isinstance(task_id, str) or not task_id.strip():
+            return False
+        try:
+            with closing(sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+                rows = db.execute(
+                    """SELECT CASE WHEN typeof(payload_json) = 'text' AND json_valid(payload_json) THEN
+                            json_type(payload_json, '$.origin') = 'text'
+                            AND json_extract(payload_json, '$.origin') = 'app_owned'
+                            AND json_type(payload_json, '$.childThreadId') = 'null'
+                            AND json_type(payload_json, '$.remoteChild') = 'object'
+                            AND json_type(payload_json, '$.remoteChild.environmentId') = 'text'
+                            AND length(trim(json_extract(payload_json, '$.remoteChild.environmentId'))) > 0
+                            AND json_type(payload_json, '$.remoteChild.threadId') = 'text'
+                            AND length(trim(json_extract(payload_json, '$.remoteChild.threadId'))) > 0
+                        END
+                    FROM orchestration_v2_projection_turn_items
+                    WHERE thread_id = ? AND turn_item_id = ? AND type = 'subagent' AND status = 'running'
+                    LIMIT 2""",
+                    (thread_id, task_id),
+                ).fetchall()
+        except (OSError, ValueError, sqlite3.Error):
+            return False
+        return rows == [(1,)]
 
 
 def watch_status(report, stored, linked_pr, snapshot, thread):
@@ -748,6 +778,9 @@ def inspect_thread(report, t3, thread, schedules, prs, state):
         if task.get("kind") != "subagent":
             continue
         child_id = task.get("childThreadId")
+        if child_id is None and t3.has_remote_delegate(thread_id, task.get("taskId")):
+            wakes.add("remote_delegate_completion")
+            continue
         child = (
             t3.get(child_id)
             if isinstance(child_id, str) and child_id and not child_id.startswith("-") and child_id != thread_id
@@ -1018,6 +1051,13 @@ def main(argv=None, *, clock=utc_now):
         metavar="NUMBER:FULL_HEAD",
         help="Exact Brigade PR and head, repeatable with --apply.",
     )
+    parser.add_argument(
+        "--hold-pr",
+        action="append",
+        default=[],
+        metavar="NUMBER",
+        help="Report a Brigade PR as held and exclude it from repair, repeatable.",
+    )
     args = parser.parse_args(argv)
     thread_ids = list(dict.fromkeys(args.thread))
     if len(thread_ids) > THREAD_LIMIT or any(
@@ -1035,11 +1075,15 @@ def main(argv=None, *, clock=utc_now):
     if len(allowed) > PR_LIMIT:
         parser.error(f"supply up to {PR_LIMIT} authorized PRs")
 
+    if any(not re.fullmatch(r"[1-9][0-9]{0,9}", item) for item in args.hold_pr):
+        parser.error("--hold-pr requires a positive PR number")
+    held_prs = {int(item) for item in args.hold_pr}
+
     report = Report(clock())
     repo, nodes = read_github(report)
     prs = {}
     for item in nodes:
-        snapshot = pr_snapshot(report, item)
+        snapshot = pr_snapshot(report, item, held_prs)
         if snapshot:
             number = item["number"]
             if number in prs:
@@ -1052,13 +1096,14 @@ def main(argv=None, *, clock=utc_now):
                 "conductor_threads_unselected", "Select conductor threads with --thread to check T3 watches and wakes."
             )
         schedules = read_schedules(args.t3_db, thread_ids, report, state)
-        t3 = T3Threads(report)
+        t3 = T3Threads(report, args.t3_db)
         selected = [t3.get(thread_id) for thread_id in thread_ids]
         for thread in selected:
             if thread:
                 inspect_thread(report, t3, thread, schedules, prs, state)
         if args.apply:
-            apply_repairs(report, state, repo, prs, allowed, clock)
+            repairable = {number: head for number, head in allowed.items() if number not in held_prs}
+            apply_repairs(report, state, repo, prs, repairable, clock)
 
     report.output(args.json, args.apply)
     return 0 if report.complete and not report.action_failed else 2

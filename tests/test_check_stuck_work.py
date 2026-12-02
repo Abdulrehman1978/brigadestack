@@ -209,6 +209,31 @@ def test_green_and_held_reports_time_with_one_read_and_no_write(invoke):
     assert not mutations(calls)
 
 
+def test_explicit_holds_report_green_and_cancelled_prs_without_repair(invoke):
+    run, _ = invoke
+    cancelled = check(conclusion="CANCELLED")
+    cancelled["detailsUrl"] = cancelled["detailsUrl"].replace("?pr=1", "?pr=2")
+    other_head = "b" * 40
+    code, result, calls = run(
+        [pr(), pr(2, head=other_head, guard=[cancelled])],
+        extra=(
+            "--apply",
+            "--allow-pr",
+            f"1:{HEAD}",
+            "--allow-pr",
+            f"2:{other_head}",
+            "--hold-pr",
+            "1",
+            "--hold-pr",
+            "2",
+        ),
+    )
+    assert code == 0
+    assert {(item["code"], item["pr"]) for item in result["findings"]} == {("pr_held", 1), ("pr_held", 2)}
+    assert not mutations(calls)
+    assert sum(argv[0] == "octopool" for argv in calls) == 1
+
+
 @pytest.mark.parametrize(
     ("guard", "change", "expected"),
     [
@@ -397,6 +422,77 @@ def test_conductor_wake_classification(invoke, fields, child, disposition, wake)
     assert result["threads"][0]["disposition"] == disposition
     assert result["threads"][0]["wakes"] == ([wake] if wake else [])
     assert ("conductor_without_wake" in codes(result)) == (disposition == "ended_without_wake")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "verified",
+        "missing",
+        "foreign_parent",
+        "different_task",
+        "terminal",
+        "different_type",
+        "imported",
+        "malformed_json",
+        "wrong_field_type",
+        "empty_remote_id",
+        "local_child_in_projection",
+        "unsupported_schema",
+    ],
+)
+def test_remote_delegate_wake_requires_matching_pending_app_owned_projection(invoke, case):
+    run, t3_db = invoke
+    if case != "unsupported_schema":
+        payload = {
+            "origin": "app_owned",
+            "childThreadId": None,
+            "remoteChild": {"environmentId": "remote-environment", "threadId": "remote-thread"},
+        }
+        if case == "imported":
+            payload["origin"] = "imported"
+        if case == "wrong_field_type":
+            payload["remoteChild"]["environmentId"] = 7
+        if case == "empty_remote_id":
+            payload["remoteChild"]["threadId"] = ""
+        if case == "local_child_in_projection":
+            payload["childThreadId"] = "local-child"
+        with sqlite3.connect(t3_db) as conn:
+            conn.execute(
+                "CREATE TABLE orchestration_v2_projection_turn_items ("
+                "turn_item_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, type TEXT, payload_json TEXT)"
+            )
+            if case != "missing":
+                conn.execute(
+                    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?)",
+                    (
+                        "other-task" if case == "different_task" else "delegate-task",
+                        "other-parent" if case == "foreign_parent" else "conductor",
+                        "completed" if case == "terminal" else "running",
+                        "command" if case == "different_type" else "subagent",
+                        "{" if case == "malformed_json" else json.dumps(payload),
+                    ),
+                )
+
+    before = t3_db.read_bytes()
+    code, result, calls = run(
+        [],
+        threads={"conductor": thread(pendingBackgroundTasks=[{"kind": "subagent", "taskId": "delegate-task"}])},
+    )
+    observed = result["threads"][0]
+    if case == "verified":
+        assert code == 0
+        assert result["coverage_complete"]
+        assert observed["disposition"] == "waiting_for_wake"
+        assert observed["wakes"] == ["remote_delegate_completion"]
+    else:
+        assert code == 2
+        assert not result["coverage_complete"]
+        assert "delegate_wake_unknown" in codes(result)
+        assert observed["disposition"] == "wake_unknown"
+        assert observed["wakes"] == []
+    assert [argv[0] for argv in calls] == ["octopool", "t3"]
+    assert t3_db.read_bytes() == before
 
 
 def test_missing_schedule_snapshot_is_unknown_wake_and_report_only(invoke):

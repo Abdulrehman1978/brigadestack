@@ -18,15 +18,23 @@ covers incomplete data, a failed or unconfirmed repair, and invalid arguments.
 
 | Finding code | Evidence |
 | --- | --- |
+| `pr_held` | The operator listed this open PR with `--hold-pr`. The checker excludes it from both repairs. |
 | `green_without_queue` | Both required jobs passed on the current head, the rollup is green, and the queue entry is absent. The reported age starts at the later gate completion. GitHub does not give the time the PR first lacked a queue entry. |
 | `workflow_guard_cancelled` | The latest identifiable Workflow guard job on the exact head is cancelled. A later pending job supersedes an earlier cancellation. |
 | `one_shot_rearmed` | More than three changes to a one-shot task's `runAt` were observed. The count is a lower bound and misses edits between passes and before the first pass. Execution count is reported separately. |
 | `stale_pr_watch` | More than 30 minutes have elapsed since the newest of the watch start, visible PR and check activity, and the last observed change to the PR fingerprint. A T3 sync timestamp does not measure work. |
-| `conductor_without_wake` | A selected, ended conductor has an open linked PR, pending request, or pending task and no observed wake. T3 watches, enabled schedules pending dispatch, live delegates, and explicit thread waits count as wakes. |
+| `conductor_without_wake` | A selected, ended conductor has an open linked PR, pending request, or pending task and no observed wake. T3 watches, enabled schedules pending dispatch, local and verified remote delegates, and explicit thread waits count as wakes. |
 
 A one-shot schedule can still be marked enabled after it runs. When T3 has
 no next run time and records an execution at or after the current scheduled
 time, the completed schedule provides no future wake.
+
+A pending subagent with no local child can provide a `remote_delegate_completion`
+wake. The checker uses the pending task ID from the T3 CLI to look up a running,
+app-owned subagent projection for that same parent in the selected read-only
+T3 database. The projection must contain both remote IDs and a null local child
+ID. If the projection cannot be verified, coverage is incomplete. The checker
+only reads local state for this lookup.
 
 One fresh Octopool GraphQL read covers up to 30 open PRs against
 `escoffier-labs/brigadestack:main` and 100 contexts per current head. The checker
@@ -39,12 +47,15 @@ what these sources can establish at their respective observation times.
 
 ## Opt-in repair
 
-Supply the full current SHA for each PR authorized for a repair. Use a
-report-only pass for held PRs and omit them from the allowlist.
+Supply the full current SHA for each PR authorized for a repair. Repeat
+`--hold-pr NUMBER` to maintain local holds across both report-only and repair
+passes. A hold overrides `--allow-pr` for that PR at any head. For open PRs in
+the GitHub snapshot, the checker emits `pr_held` in place of the green-without-queue
+and cancelled-guard findings.
 
 ```sh
 python3 scripts/check_stuck_work.py --thread "$CONDUCTOR_THREAD_ID" \
-  --apply --allow-pr "123:$AUTHORIZED_PR_HEAD"
+  --apply --allow-pr "123:$AUTHORIZED_PR_HEAD" --hold-pr 456
 ```
 
 Repairs require an open, non-draft, unqueued PR from the same repository and an
