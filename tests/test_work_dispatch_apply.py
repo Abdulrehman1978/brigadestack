@@ -748,6 +748,33 @@ def test_dispatch_show_replays_legacy_digest_only_plan_reference(tmp_path):
     assert shown["intents"] == []
 
 
+@pytest.mark.parametrize(
+    ("boolean_cap", "revision"),
+    [(True, 2), (False, None), (False, "legacy")],
+    ids=["roster-boolean-cap", "null-task-revision", "text-task-revision"],
+)
+@requires_dispatch_apply
+def test_dispatch_show_preserves_planner_values(apply_target, capsys, boolean_cap, revision):
+    if boolean_cap:
+        roster = apply_target / ".brigade" / "roster.toml"
+        roster.write_text(roster.read_text().replace("max_workers = 3", "max_workers = true"))
+    tasks = _tasks(apply_target, [["base.txt"]])
+    tasks[0]["item_revision"] = revision
+    work_cmd._write_task_ledger(apply_target, {"version": 2, "tasks": tasks, "edges": []})
+    result = _apply(apply_target, capsys, "--batch-size", "0")
+    if boolean_cap:
+        assert result["plan"]["cap"] is True
+    assert result["plan"]["candidates"][0]["task_item_revision"] == revision
+    directory = apply_target / ".brigade" / "dispatch" / result["dispatch_id"]
+    (directory / "plan.json").unlink()
+    (directory / "session.json").unlink()
+
+    assert cli.main(["work", "dispatch-show", directory.name, "--target", str(apply_target), "--json"]) == 0
+    (shown,) = json.loads(capsys.readouterr().out)["sessions"]
+    assert shown["plan"] == result["plan"]
+    assert shown["intents"] == []
+
+
 @requires_dispatch_apply
 def test_apply_replays_plan_larger_than_an_event_with_checked_planner_values(apply_target, capsys, monkeypatch):
     from brigade.work_cmd import dispatch_state as store

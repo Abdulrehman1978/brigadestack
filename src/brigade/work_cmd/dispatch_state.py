@@ -354,6 +354,8 @@ _PLAN_COUNTS = ("cap", "live_children", "capacity", "batch_size", "ready_in_wave
 _PLAN_SUMMARY = ("cap", "batch_size", "worker", "seat_map", "ledger_digest", "exact_task_id")
 _PLAN_FIELDS: dict[str, tuple[type, ...]] = {
     **dict.fromkeys(_PLAN_COUNTS, (int,)),
+    # The roster accepts a boolean capacity, which can also supply the batch size and count.
+    **dict.fromkeys(("cap", "batch_size", "dispatch_count"), (int, bool)),
     "schema": (str,),
     "ledger_digest": (str,),
     "wave": (int, type(None)),
@@ -365,7 +367,13 @@ _PLAN_FIELDS: dict[str, tuple[type, ...]] = {
     "selected": (list,),
     "skipped": (list,),
 }
-_CANDIDATE_FIELDS = {"rank": (int,), "task_id": (str,), "task_item_revision": (int,), "seat": (str,)}
+_CANDIDATE_FIELDS = {
+    "rank": (int,),
+    "task_id": (str,),
+    # The planner copies the ledger value unchanged. Replay only displays it.
+    "task_item_revision": (int, bool, str, float, list, dict, type(None)),
+    "seat": (str,),
+}
 _SKIPPED_FIELDS = {"task_id": (str,), "reason": (str,)}
 _PLAN_RECEIPT = "plan.receipt.json"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
