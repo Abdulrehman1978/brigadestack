@@ -2251,9 +2251,8 @@ def test_a_drainer_that_outlives_the_join_keeps_the_work_dir(tmp_path, monkeypat
     monkeypatch.setattr(model_trial_claude, "_StderrCapture", BlockedCapture)
     monkeypatch.setattr(model_trial_claude, "EXIT_GRACE", 0.05)
     try:
-        result = execute_live(
-            LIVE, tmp_path / "output", claude_bin=str(exe), environ=ENVIRON, timeout=LIVE_TEST_TIMEOUT
-        )
+        # The injected reader must remain blocked beyond the cell cutoff and join.
+        result = execute_live(LIVE, tmp_path / "output", claude_bin=str(exe), environ=ENVIRON, timeout=3)
         assert _failures(result) == ["process_group_drain_failed"]
         assert len(work_dirs) == 2 and all(path.is_dir() for path in work_dirs)
     finally:
