@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests._posix import requires_process_groups
+from tests.test_download_metrics import _workflow_bash
 from tests.test_publish_workflow import _load_workflow_yaml
 
 import tomllib
@@ -366,26 +367,30 @@ def test_npm_compat_package_declares_its_own_bin_and_payload():
 
 
 def test_npm_compat_workflow_packs_the_exact_stable_version_offline(tmp_path):
-    if not all(shutil.which(tool) for tool in ("bash", "node", "npm", "tar")):
-        pytest.skip("bash, Node, npm and tar are required for the offline packaging fixture")
+    if not all(shutil.which(tool) for tool in ("node", "npm", "tar")):
+        pytest.skip("Node, npm and tar are required for the offline packaging fixture")
+    bash = _workflow_bash()
     workflow = _load_workflow_yaml(ROOT / ".github/workflows/npm-publish.yml")
     pack = next(
         step["run"]
         for step in workflow["jobs"]["prepare-compat"]["steps"]
         if step.get("name") == "Pack and check the compatibility-only payload"
     )
+    if os.name == "nt":
+        # Give Git Bash POSIX paths so tar never sees a drive colon in the archive path.
+        pack = 'RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP")\nCOMPAT_DIR=$(cygpath -u "$COMPAT_DIR")\n' + pack
     subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", pack],
+        [bash, "-euo", "pipefail", "-c", pack],
         cwd=ROOT,
         env={
             **os.environ,
-            "RUNNER_TEMP": str(tmp_path),
-            "COMPAT_DIR": str(NPM_COMPAT),
+            "RUNNER_TEMP": tmp_path.as_posix(),
+            "COMPAT_DIR": NPM_COMPAT.as_posix(),
             "VERSION": "12.0.34",
             "GITHUB_REPOSITORY": "escoffier-labs/brigadestack",
             "GITHUB_REPOSITORY_ID": "1238165856",
             "npm_config_offline": "true",
-            "npm_config_cache": str(tmp_path / "npm-cache"),
+            "npm_config_cache": (tmp_path / "npm-cache").as_posix(),
         },
         check=True,
         timeout=30,

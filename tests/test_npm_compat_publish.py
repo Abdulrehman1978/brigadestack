@@ -87,6 +87,10 @@ def run(tmp_path, state, *, repository="escoffier-labs/brigadestack", repository
     result = subprocess.run(
         [
             "node",
+            "--require",
+            str(FEASIBILITY / "fixtures/compat-provenance-preload.cjs"),
+            "--require",
+            str(FEASIBILITY / "fixtures/dist-tags-preload.cjs"),
             str(FEASIBILITY / "publish-compat.cjs"),
             "--tarball",
             str(tmp_path / "compat.tgz"),
@@ -104,8 +108,7 @@ def run(tmp_path, state, *, repository="escoffier-labs/brigadestack", repository
             "PUBLISH_FIXTURE": str(tmp_path),
             "PUBLISH_STATE": state,
             "npm_execpath": str(cli),
-            "NODE_OPTIONS": f'--require="{FEASIBILITY / "fixtures/compat-provenance-preload.cjs"}" '
-            f'--require="{FEASIBILITY / "fixtures/dist-tags-preload.cjs"}"',
+            "NODE_OPTIONS": "",
             "FIXTURE_DIST_TAG_PACKAGES": json.dumps([NAME]),
             "FIXTURE_DIST_TAG_BODY": {
                 "no-latest": '{"bootstrap":"0.0.0-bootstrap"}',

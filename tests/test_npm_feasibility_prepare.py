@@ -441,7 +441,18 @@ else:
 
     started = time.monotonic() if state == "lagging-deadline" else None
     result = subprocess.run(
-        ["node", str(SOURCE.parent / "publish.cjs"), "--version", "12.0.34", "--artifacts", str(tmp_path)]
+        [
+            "node",
+            "--require",
+            str(SOURCE.parent / "fixtures/publisher-provenance-preload.cjs"),
+            "--require",
+            str(SOURCE.parent / "fixtures/dist-tags-preload.cjs"),
+            str(SOURCE.parent / "publish.cjs"),
+            "--version",
+            "12.0.34",
+            "--artifacts",
+            str(tmp_path),
+        ]
         + (
             ["--readback-delays-ms", "[0,10000]", "--readback-budget-ms", "3000"]
             if state == "lagging-deadline"
@@ -459,8 +470,7 @@ else:
             "PUBLISH_FIXTURE": str(tmp_path),
             "PUBLISH_STATE": state,
             "npm_execpath": str(cli),
-            "NODE_OPTIONS": f'--require="{SOURCE.parent / "fixtures/publisher-provenance-preload.cjs"}" '
-            f'--require="{SOURCE.parent / "fixtures/dist-tags-preload.cjs"}"',
+            "NODE_OPTIONS": "",
             "FIXTURE_DIST_TAG_PACKAGES": json.dumps([a["name"] for a in packages]),
             "FIXTURE_DIST_TAG_BODY": {
                 "no-latest": '{"bootstrap":"0.0.0-bootstrap"}',
