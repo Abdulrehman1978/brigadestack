@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 import pytest
 
 from brigade import fleet_hub, worklore_store as store
+from brigade import worklore_campaigns as campaigns
 
 TOKEN = "test-admin-token-work-page"  # content-guard: allow api-key-assignment
 LOOPBACK = "127.0.0.1"  # content-guard: allow loopback-ipv4
@@ -51,6 +52,30 @@ def _request(hub, path, *, headers=None, method="GET", body=None):
 
 def _bearer():
     return {"Authorization": f"Bearer {TOKEN}"}
+
+
+def _campaign(conn, key, *, title=None, states=("ready",)):
+    campaigns.create_campaign(
+        conn,
+        {
+            "campaign_key": key,
+            "title": title or f"Campaign {key}",
+            "description": "Update sample repositories.",
+            "acceptance": ["Record the results"],
+            "members": [{"repo": f"sample/repo-{index}"} for index in range(len(states))],
+        },
+        actor_id="operator",
+    )
+    members = campaigns.show_campaign(conn, key)["members"]
+    for state, member in zip(states, members, strict=True):
+        status = "ready" if state == "attempt-limited" else state
+        attempts = store.ATTEMPT_LIMIT if state == "attempt-limited" else 0
+        conn.execute(
+            "UPDATE work_items SET status = ?, attempt_count = ? WHERE work_id = ?",
+            (status, attempts, member["work_id"]),
+        )
+    conn.commit()
+    return [member["work_id"] for member in members]
 
 
 def _cookie(hub):
@@ -98,6 +123,153 @@ def _render(page):
     from brigade import fleet_work_page
 
     return fleet_work_page.render(page, nonce="test-nonce", now=datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+
+def _campaign_section(body):
+    return re.search(r'<section [^>]*aria-labelledby="work-campaigns">.*?</section>', body, re.S)[0]
+
+
+def test_work_page_renders_canonical_campaign_counts_and_escapes_title(tmp_path):
+    from brigade import fleet_work_page
+
+    payload = '<img src=x onerror="alert(1)">'
+    with _hub(tmp_path) as (hub, db):
+        conn = fleet_hub.open_db(db)
+        try:
+            _campaign(
+                conn,
+                "sample",
+                title=payload,
+                states=(
+                    "ready",
+                    "running",
+                    "verifying",
+                    "attempt-limited",
+                    "blocked",
+                    "completed",
+                    "completed",
+                    "canceled",
+                    "archived",
+                ),
+            )
+            canonical = campaigns.show_campaign(conn, "sample")["campaign"]["summary"]
+            assert fleet_work_page.load_page(conn)["campaigns"][0]["summary"] == canonical
+        finally:
+            conn.close()
+        status, _, body = _request(hub, "/deck/work", headers=_bearer())
+        assert status == 200
+        section = _campaign_section(body)
+        assert html.escape(payload) in section and payload not in section
+        assert not any(tag == "img" or "onerror" in attrs for tag, attrs in _Markup(section).tags)
+        for label in (
+            "9 members",
+            "1 unowned",
+            "1 in flight",
+            "1 awaiting gate",
+            "1 attempt limited",
+            "1 blocked",
+            "2 completed",
+            "1 canceled",
+            "1 archived",
+            "0 drifted",
+        ):
+            assert label in section
+        assert not any(tag in {"a", "button", "form"} for tag, _ in _Markup(section).tags)
+
+
+def test_work_page_campaign_cap_and_order(tmp_path):
+    from brigade import fleet_work_page
+
+    conn = fleet_hub.init_db(tmp_path / "fleet.db")
+    try:
+        for key in ("c", "a", "e", "b", "g", "d", "f"):
+            _campaign(conn, key)
+        conn.execute("UPDATE work_campaigns SET created_at = '2026-01-01T00:00:00Z'")
+        conn.execute("UPDATE work_campaigns SET created_at = '2026-01-02T00:00:00Z' WHERE campaign_key = 'a'")
+        conn.commit()
+        page = fleet_work_page.load_page(conn)
+        assert [entry["campaign_key"] for entry in page["campaigns"]] == ["a", "g", "f", "e", "d"]
+        section = _campaign_section(_render(page))
+        assert re.findall(r"<strong>Campaign (\w)</strong>", section) == ["a", "g", "f", "e", "d"]
+    finally:
+        conn.close()
+
+
+def test_work_page_reads_tasks_and_campaign_counts_from_one_snapshot(tmp_path, monkeypatch):
+    from brigade import fleet_work_page
+
+    db = tmp_path / "fleet.db"
+    reader = fleet_hub.init_db(db)
+    reader.execute("PRAGMA journal_mode=WAL")
+    writer = fleet_hub.open_db(db)
+    try:
+        [member_id] = _campaign(writer, "sample", states=("verifying",))
+        list_items = store.list_items
+
+        def list_then_update(conn, **kwargs):
+            page = list_items(conn, **kwargs)
+            with writer:
+                writer.execute("UPDATE work_items SET status = 'completed' WHERE work_id = ?", (member_id,))
+            return page
+
+        monkeypatch.setattr(store, "list_items", list_then_update)
+        page = fleet_work_page.load_page(reader)
+        assert next(item for item in page["items"] if item["work_id"] == member_id)["status"] == "verifying"
+        assert page["campaigns"][0]["summary"]["awaiting_gate"] == 1
+        assert campaigns.show_campaign(reader, "sample")["campaign"]["summary"]["completed"] == 1
+        assert not reader.in_transaction
+    finally:
+        writer.close()
+        reader.close()
+
+
+def test_work_page_keeps_tasks_when_campaign_rollup_is_unavailable(tmp_path):
+    with _hub(tmp_path) as (hub, db):
+        conn = fleet_hub.open_db(db)
+        try:
+            store.create_item(conn, {"title": "Stored task remains visible", "kind": "fleet"}, actor_id="operator")
+            with conn:
+                conn.execute("DROP TABLE work_campaign_members")
+                conn.execute("DROP TABLE work_campaigns")
+        finally:
+            conn.close()
+        status, _, body = _request(hub, "/deck/work", headers=_bearer())
+        assert status == 200 and "Stored task remains visible" in body
+        assert "Campaign summaries unavailable" in _campaign_section(body)
+
+
+def test_work_page_keeps_tasks_when_stored_campaign_offer_is_invalid(tmp_path):
+    with _hub(tmp_path) as (hub, db):
+        conn = fleet_hub.open_db(db)
+        try:
+            store.create_item(conn, {"title": "Stored task remains visible", "kind": "fleet"}, actor_id="operator")
+            campaigns.create_campaign(
+                conn,
+                {
+                    "campaign_key": "invalid-offer",
+                    "title": "Campaign with bad stored offer",
+                    "acceptance": ["Record the results"],
+                    "members": [{"repo": "sample/repo"}],
+                    "offer": {
+                        "allowed_nodes": ["node-a"],
+                        "per_node_concurrency": 1,
+                        "attempt_budget": {"cap": 2, "source_ref": "budget-1"},
+                        "authorization_ref": "grant-1",
+                        "exclusions": [],
+                    },
+                },
+                actor_id="operator",
+            )
+            with conn:
+                changed = conn.execute("UPDATE work_events SET detail_json='[]' WHERE event_type='campaign-offered'")
+                assert changed.rowcount == 1
+        finally:
+            conn.close()
+        status, _, body = _request(hub, "/deck/work", headers=_bearer())
+        assert status == 200
+        assert "Stored task remains visible" in body
+        assert "Campaign summaries unavailable" in _campaign_section(body)
+        assert _request(hub, "/deck/work?cursor=bad", headers=_bearer())[0] == 400
 
 
 class _Markup(HTMLParser):
@@ -248,7 +420,8 @@ def test_http_cursor_pagination_and_no_database_mutation(tmp_path, monkeypatch):
     with _hub(tmp_path) as (hub, db):
         conn = fleet_hub.open_db(db)
         try:
-            for index in range(26):
+            _campaign(conn, "pagination")
+            for index in range(24):
                 store.create_item(conn, {"title": f"Task {index:02}", "kind": "fleet"}, actor_id="operator")
             before = list(conn.iterdump())
         finally:
@@ -263,6 +436,7 @@ def test_http_cursor_pagination_and_no_database_mutation(tmp_path, monkeypatch):
         next_link = html.unescape(re.search(r'<a href="([^"]+)">Next page</a>', first)[1])
         status, _, second = _request(hub, next_link, headers=_bearer())
         assert status == 200 and second.count('class="work-item panel"') == 1
+        assert _campaign_section(first) == _campaign_section(second)
         assert 'href="/deck/work">First page</a>' in second
         assert "Next page</a>" not in second
         first_ids = set(re.findall(r"wl-[a-f0-9]{24}", first))
@@ -330,6 +504,7 @@ def test_empty_store_and_trusted_identity_read_access(tmp_path):
     with _hub(tmp_path, trust_tailscale_identity=True) as (hub, _):
         status, _, body = _request(hub, "/deck/work", headers={"Tailscale-User-Login": "viewer@example.test"})
         assert status == 200 and "No Worklore tasks on this page" in body
+        assert "No stored Worklore campaigns" in _campaign_section(body)
         assert 'href="/deck/work">First page</a>' in body
         assert "viewer@example.test" not in body
 
