@@ -5,16 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import stat
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 from uuid import uuid4
 
 from .. import localio, runguard
 from ..inbox_lock import InboxLockTimeout, held_file_lock_descriptor
+from .constants import TASK_SEAT_CLASSES
 
 TERMINAL = frozenset({"completed", "failed", "canceled", "orphaned", "lost_race", "unknown"})
 ACTIVE = frozenset({"planned", "claimed", "workspace_ready", "launching", "running"})
@@ -330,51 +333,43 @@ def _fields(source: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     return {key: source[key] for key in keys if key in source}
 
 
-_SESSION_FIELDS = (
-    "schema",
-    "created_at",
-    "base_sha",
-    "tool_version",
-    "requested_wave",
-    "dry_run",
-    "max_total",
-    "deadline",
-    "spawn_delay",
-    "no_wait",
-    "commit",
-    "watch",
-    "interval",
-    "drain_wait",
-    "parent_watch",
-    "exact_task_id",
-)
-_PLAN_FIELDS = (
-    "schema",
-    "ledger_digest",
-    "wave",
-    "cap",
-    "live_children",
-    "capacity",
-    "batch_size",
-    "ready_in_wave",
-    "dispatch_count",
-    "worker",
-    "seat_map",
-    "partition_mode",
-    "partition_degraded",
-    "exact_task_id",
-)
-_PLAN_LISTS = {
-    "candidates": ("rank", "task_id", "task_item_revision", "seat"),
-    "skipped": ("task_id", "reason"),
+_SESSION_FIELDS: dict[str, tuple[type, ...]] = {
+    "schema": (str,),
+    "dispatch_id": (str,),
+    "created_at": (str,),
+    "base_sha": (str,),
+    "tool_version": (str,),
+    "requested_wave": (int, type(None)),
+    "dry_run": (bool,),
+    "max_total": (int, type(None)),
+    "deadline": (float, int, type(None)),
+    "spawn_delay": (float, int),
+    "no_wait": (bool,),
+    "commit": (bool,),
+    "watch": (bool,),
+    "interval": (float, int),
+    "drain_wait": (bool,),
 }
-# Version 2 keeps the complete reconstruction fields while avoiding repeated
-# field names in the line-bounded journal record. These aliases are receipt
-# schema, not the public dispatch-show shape.
-_SESSION_WIRE = {key: f"s{index:x}" for index, key in enumerate(_SESSION_FIELDS)}
-_PLAN_WIRE = {key: f"p{index:x}" for index, key in enumerate(_PLAN_FIELDS)}
+_PLAN_COUNTS = ("cap", "live_children", "capacity", "batch_size", "ready_in_wave", "dispatch_count")
+_PLAN_SUMMARY = ("cap", "batch_size", "worker", "seat_map", "ledger_digest", "exact_task_id")
+_PLAN_FIELDS: dict[str, tuple[type, ...]] = {
+    **dict.fromkeys(_PLAN_COUNTS, (int,)),
+    "schema": (str,),
+    "ledger_digest": (str,),
+    "wave": (int, type(None)),
+    "worker": (str, type(None)),
+    "seat_map": (dict,),
+    "partition_mode": (str,),
+    "partition_degraded": (bool,),
+    "candidates": (list,),
+    "selected": (list,),
+    "skipped": (list,),
+}
+_CANDIDATE_FIELDS = {"rank": (int,), "task_id": (str,), "task_item_revision": (int,), "seat": (str,)}
+_SKIPPED_FIELDS = {"task_id": (str,), "reason": (str,)}
+_PLAN_RECEIPT = "plan.receipt.json"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _PLANNED = "work.dispatch.planned"
-_PLAN_ROWS = "work.dispatch.plan_rows"
 _INTENT = "work.dispatch.intent"
 _FINISHED = "work.dispatch.finished"
 _INTENT_FIELDS = (
@@ -396,43 +391,122 @@ _INTENT_FIELDS = (
 )
 
 
+def _plan_bytes(value: dict[str, Any]) -> bytes:
+    # Match localio.canonical_json_digest, including ASCII escaping.
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
 def record_plan(directory: Path, session: dict[str, Any], plan: dict[str, Any]) -> None:
-    """Record the plan once, splitting only its lists if a line would overflow."""
-    header = {
-        "dispatch_id": session["dispatch_id"],
-        "plan_digest": plan["plan_digest"],
-        "receipt_version": 2,
-        "session": {_SESSION_WIRE[key]: value for key, value in _fields(session, _SESSION_FIELDS).items()},
-        "plan": {_PLAN_WIRE[key]: value for key, value in _fields(plan, _PLAN_FIELDS).items()},
-        "skipped_count": len(plan["skipped"]),
-    }
-    lists = {key: [_fields(row, fields) for row in plan[key]] for key, fields in _PLAN_LISTS.items()}
+    """Publish display evidence before the reference or resumable snapshot."""
+    unsigned = {key: value for key, value in plan.items() if key != "plan_digest"}
+    reference = {"dispatch_id": session["dispatch_id"], "plan_digest": plan["plan_digest"]}
+    if session["watch"]:
+        # The parent's digest alone authenticates these exact canonical bytes.
+        # Keep its planned envelope the same size for the watch reservation.
+        content = _plan_bytes(unsigned)
+    else:
+        metadata = _fields(session, (*_SESSION_FIELDS, "parent_watch"))
+        content = _plan_bytes({"session": metadata, "plan": unsigned})
+        reference["receipt_digest"] = hashlib.sha256(content).hexdigest()
+    localio.write_bytes_exclusive(directory / _PLAN_RECEIPT, content)
+    localio._fsync_parent_directory(directory)
+    event(directory, _PLANNED, reference)
 
-    # Estimate conservatively using the widest bounded sequence and digest.
-    def size(name: str, payload: dict[str, Any]) -> int:
-        line, _ = _event_line(MAX_EVENTS, "0" * 64, "2000-01-01T00:00:00.000000+00:00", name, payload)
-        return len(line)
 
-    if size(_PLANNED, {**header, **lists}) <= MAX_EVENT_LINE_BYTES:
-        event(directory, _PLANNED, {**header, **lists})
-        return
-    event(directory, _PLANNED, header)
-    for key, rows in lists.items():
-        chunk: list[dict[str, Any]] = []
-        payload = {"field": key, "rows": chunk}
-        empty_size = size(_PLAN_ROWS, payload)
-        chunk_size = empty_size
-        for row in rows:
-            row_size = len(_canonical(row))
-            if chunk and chunk_size + row_size + 1 > MAX_EVENT_LINE_BYTES:
-                event(directory, _PLAN_ROWS, payload)
-                chunk = []
-                payload = {"field": key, "rows": chunk}
-                chunk_size = empty_size
-            chunk_size += row_size + bool(chunk)
-            chunk.append(row)
-        if chunk:
-            event(directory, _PLAN_ROWS, payload)
+def _read_plan_receipt(path: Path, digest: str) -> dict[str, Any] | None:
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(entry.st_mode):
+        raise ValueError("dispatch plan receipt must be a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not os.path.samestat(entry, info):
+            raise ValueError("dispatch plan receipt changed before reading")
+        # No journal ceiling applies to plans. Check the initial file extent
+        # in chunks before allocating bytes for JSON, even for corrupt files.
+        remaining = info.st_size
+        checksum = hashlib.sha256()
+        while remaining:
+            chunk = stream.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            checksum.update(chunk)
+            remaining -= len(chunk)
+        if remaining or checksum.hexdigest() != digest:
+            raise ValueError("dispatch plan receipt digest mismatch")
+        if _identity(os.fstat(stream.fileno())) != _identity(info):
+            raise ValueError("dispatch plan receipt changed during reading")
+        stream.seek(0)
+        content = stream.read(info.st_size)
+    # Verify the actual bytes about to be parsed, including after a concurrent
+    # in-place write between the incremental check and the second read.
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError("dispatch plan receipt digest mismatch")
+    try:
+        receipt = json.loads(content)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("invalid dispatch plan receipt JSON") from exc
+    if not isinstance(receipt, dict):
+        raise ValueError("invalid dispatch plan receipt object")
+    return receipt
+
+
+def _matches_shape(value: Any, fields: Mapping[str, tuple[type, ...]], **optional: tuple[type, ...]) -> bool:
+    if not isinstance(value, dict) or not fields.keys() <= value.keys():
+        return False
+    allowed = {**fields, **optional} if optional else fields
+    return all(key in allowed and type(item) in allowed[key] for key, item in value.items())
+
+
+def _validate_plan(plan: dict[str, Any], digest: str) -> None:
+    if (
+        not _matches_shape(plan, _PLAN_FIELDS, exact_task_id=(str,))
+        or plan["schema"] != "brigade.work_dispatch_plan.v1"
+        or not _SHA256.fullmatch(plan["ledger_digest"])
+        or any(plan[key] < 0 for key in _PLAN_COUNTS)
+        or not all(key in TASK_SEAT_CLASSES and isinstance(seat, str) for key, seat in plan["seat_map"].items())
+        or any(
+            not _matches_shape(row, _CANDIDATE_FIELDS) or row["rank"] != rank
+            for rank, row in enumerate(plan["candidates"])
+        )
+        or any(not _matches_shape(row, _CANDIDATE_FIELDS) for row in plan["selected"])
+        or any(not _matches_shape(row, _SKIPPED_FIELDS) for row in plan["skipped"])
+        or plan["capacity"] != max(0, plan["cap"] - plan["live_children"])
+        or plan["ready_in_wave"] != len(plan["candidates"])
+        or plan["dispatch_count"] != min(plan["capacity"], plan["batch_size"], plan["ready_in_wave"])
+        or plan["selected"] != plan["candidates"][: plan["dispatch_count"]]
+    ):
+        raise ValueError("invalid dispatch plan receipt shape")
+    if localio.canonical_json_digest(plan) != digest:
+        raise ValueError("dispatch plan digest mismatch")
+
+
+def _replay_plan(directory: Path, reference: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    digest = reference["plan_digest"]
+    has_metadata = "receipt_digest" in reference
+    receipt = _read_plan_receipt(directory / _PLAN_RECEIPT, reference["receipt_digest"] if has_metadata else digest)
+    if receipt is None:
+        # Legacy digest-only events have the same shape as new watch parents.
+        return {"plan_digest": digest}, {}
+    if has_metadata:
+        if receipt.keys() != {"session", "plan"} or not isinstance(receipt["plan"], dict):
+            raise ValueError("invalid dispatch plan receipt envelope")
+        plan, metadata = receipt["plan"], receipt["session"]
+        if (
+            not _matches_shape(metadata, _SESSION_FIELDS, parent_watch=(str,))
+            or metadata["schema"] != "brigade.work_dispatch_session.v1"
+            or metadata["dispatch_id"] != directory.name
+            or metadata["dry_run"]
+            or metadata["watch"]
+        ):
+            raise ValueError("invalid dispatch plan receipt session")
+    else:
+        plan, metadata = receipt, {"watch": True}
+    _validate_plan(plan, digest)
+    return {**plan, "plan_digest": digest}, {**metadata, **_fields(plan, _PLAN_SUMMARY)}
 
 
 def finish_session(directory: Path, session: dict[str, Any]) -> None:
@@ -497,13 +571,11 @@ def exclusions(target: Path) -> dict[str, str]:
 
 
 def _replay(
-    directory: Path, rows: list[dict[str, Any]]
+    directory: Path, rows: list[dict[str, Any]], *, reconstruct_plan: bool
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, dict[str, Any]]]:
     """Fold evidence for display. In particular, write-ahead events never drive recovery."""
     session: dict[str, Any] = {"dispatch_id": directory.name}
     plan: dict[str, Any] | None = None
-    plan_header: dict[str, Any] | None = None
-    plan_rows: dict[str, list[dict[str, Any]]] = {key: [] for key in _PLAN_LISTS}
     attempts: dict[str, dict[str, Any]] = {}
     ticks: dict[str, None] = {}
     for row in rows:
@@ -512,25 +584,27 @@ def _replay(
         if kind == _PLANNED:
             dispatch_id = payload.get("dispatch_id")
             digest = payload.get("plan_digest")
-            if dispatch_id == directory.name and isinstance(digest, str):
+            if dispatch_id == directory.name:
+                reference_fields = {"dispatch_id", "plan_digest"}
+                if "receipt_digest" in payload:
+                    reference_fields.add("receipt_digest")
+                if (
+                    plan is not None
+                    or payload.keys() != reference_fields
+                    or any(
+                        not isinstance(payload[key], str) or not _SHA256.fullmatch(payload[key])
+                        for key in reference_fields - {"dispatch_id"}
+                    )
+                ):
+                    raise ValueError("invalid dispatch planned reference")
                 session["plan_digest"] = digest
+                session["created_at"] = row["recorded_at"]
                 plan = {"plan_digest": digest}
-                version = payload.get("receipt_version")
-                if version in {1, 2}:
-                    if plan_header is not None or not isinstance(payload.get("session"), dict):
-                        raise ValueError("invalid dispatch planned receipt")
-                    plan_header = dict(payload)
-                    if version == 2:
-                        plan_header["session"] = _wire_fields(payload["session"], _SESSION_WIRE)
-                        plan_header["plan"] = _wire_fields(payload.get("plan"), _PLAN_WIRE)
-                    session.update(_fields(plan_header["session"], _SESSION_FIELDS))
-                    for key in _PLAN_LISTS:
-                        if key in payload:
-                            _extend_plan_rows(plan_rows, key, payload[key])
+                if reconstruct_plan:
+                    plan, metadata = _replay_plan(directory, payload)
+                    session.update(metadata)
             elif isinstance(dispatch_id, str) and dispatch_id.startswith("dispatch-"):
                 ticks[dispatch_id] = None
-        elif kind == _PLAN_ROWS and plan_header is not None:
-            _extend_plan_rows(plan_rows, payload.get("field"), payload.get("rows"))
         elif kind == _INTENT:
             intent_id = payload.get("intent_id")
             if isinstance(intent_id, str):
@@ -545,52 +619,7 @@ def _replay(
             session.update(_fields(payload, ("finished_at", "drain_wait", "launched")))
     if session.get("watch"):
         session["tick_sessions"] = list(ticks)
-    if plan_header is not None:
-        plan = _replay_plan(plan_header, plan_rows)
-        session.update(_fields(plan, ("cap", "batch_size", "worker", "seat_map", "ledger_digest")))
     return session, plan, attempts
-
-
-def _wire_fields(value: Any, aliases: dict[str, str]) -> dict[str, Any]:
-    if not isinstance(value, dict) or any(key not in aliases.values() for key in value):
-        raise ValueError("invalid compact dispatch receipt")
-    reverse = {alias: key for key, alias in aliases.items()}
-    return {reverse[key]: item for key, item in value.items()}
-
-
-def _extend_plan_rows(plan_rows: dict[str, list[dict[str, Any]]], key: Any, rows: Any) -> None:
-    if not isinstance(key, str) or key not in _PLAN_LISTS or not isinstance(rows, list):
-        raise ValueError("invalid dispatch plan rows")
-    fields = set(_PLAN_LISTS[key])
-    if any(not isinstance(row, dict) or row.keys() != fields for row in rows):
-        raise ValueError("invalid dispatch plan row")
-    plan_rows[key].extend(rows)
-
-
-def _replay_plan(header: dict[str, Any], rows: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    plan = header.get("plan")
-    if not isinstance(plan, dict):
-        raise ValueError("invalid dispatch plan header")
-    count, candidates, skipped = plan.get("dispatch_count"), plan.get("ready_in_wave"), header.get("skipped_count")
-    if (
-        type(count) is not int
-        or type(candidates) is not int
-        or type(skipped) is not int
-        or not 0 <= count <= candidates
-        or skipped < 0
-    ):
-        raise ValueError("invalid dispatch plan counts")
-    actual = len(rows["candidates"]), len(rows["skipped"])
-    if actual[0] > candidates or actual[1] > skipped:
-        raise ValueError("dispatch plan row count exceeded")
-    digest = header["plan_digest"]
-    if actual != (candidates, skipped):
-        # A truncated final record may leave a verified header without all rows.
-        return {"plan_digest": digest}
-    plan = {**_fields(plan, _PLAN_FIELDS), **rows, "selected": rows["candidates"][:count]}
-    if localio.canonical_json_digest(plan) != digest:
-        raise ValueError("dispatch plan digest mismatch")
-    return {**plan, "plan_digest": digest}
 
 
 def _show_directory(target: Path, dispatch_id: str) -> Path:
@@ -598,7 +627,7 @@ def _show_directory(target: Path, dispatch_id: str) -> Path:
         directory
         for directory in root(target).glob("dispatch-*")
         if (dispatch_id == "latest" or directory.name.startswith(dispatch_id))
-        and ((directory / "session.json").is_file() or (directory / "events.jsonl").is_file())
+        and any((directory / name).is_file() for name in ("session.json", "events.jsonl", _PLAN_RECEIPT))
     ]
     if dispatch_id == "latest":
 
@@ -609,9 +638,6 @@ def _show_directory(target: Path, dispatch_id: str) -> Path:
             first = events(directory, first_only=True)
             if not first:
                 return ""
-            session = first[0]["payload"].get("session")
-            if first[0]["event_type"] == _PLANNED and isinstance(session, dict):
-                return str(session.get("created_at", first[0]["recorded_at"]))
             return str(first[0]["recorded_at"])
 
         directories = sorted(directories, key=lambda directory: (recorded_start(directory), directory.name))[-1:]
@@ -622,14 +648,21 @@ def _show_directory(target: Path, dispatch_id: str) -> Path:
 
 def _show(directory: Path) -> dict[str, Any]:
     rows = events(directory)
-    session, plan, attempts = _replay(directory, rows)
-    missing = []
     session_path, plan_path = directory / "session.json", directory / "plan.json"
-    if session_path.exists():
+    has_session, has_plan = session_path.exists(), plan_path.exists()
+    reconstruct_plan = not (has_session and has_plan)
+    session, plan, attempts = _replay(directory, rows, reconstruct_plan=reconstruct_plan)
+    plan_receipt_status = None
+    if reconstruct_plan and plan is not None and plan.keys() == {"plan_digest"}:
+        plan_receipt_status = "missing-or-legacy"
+    elif plan is None and (directory / _PLAN_RECEIPT).exists():
+        plan_receipt_status = "unreferenced"
+    missing = []
+    if has_session:
         session = read(session_path)
     else:
         missing.append("session")
-    if plan_path.exists():
+    if has_plan:
         plan = read(plan_path)
     else:
         missing.append("plan")
@@ -645,6 +678,8 @@ def _show(directory: Path) -> dict[str, Any]:
     }
     if missing:
         result["missing_snapshots"] = missing
+    if plan_receipt_status is not None:
+        result["plan_receipt_status"] = plan_receipt_status
     return result
 
 

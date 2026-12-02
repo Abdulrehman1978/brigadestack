@@ -1,1 +1,1 @@
-- Recover apply plans and intent summaries in `work dispatch-show` from complete local event receipts when dispatch snapshot files are unavailable.
+- Recover exact apply, watch, and tick plans in `work dispatch-show` from chained events and a separate digest-verified plan receipt when snapshots are unavailable.
