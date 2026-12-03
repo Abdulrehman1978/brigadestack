@@ -1,0 +1,1 @@
+- Stop unread and claim card pagination at the Board offset limit without repeating cards or blocking later event pages.
