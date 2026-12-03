@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restore foreground code graph sync and fresh verification deltas on Windows when the managed engine includes the v0.32.1 writer lock fix.
 - Preserve completed code graph sync results and snapshot timings when baseline capture fails.
 - Add a trusted Worklore observer that binds GitHub required checks and predecessor integrations to the exact linked PR candidate.
+- Project bounded Claude Action job and artifact metadata from offline GitHub responses. Jobs retain attempt provenance, artifacts stay run-scoped, and incomplete listings and expiry remain explicit.
+- Add opt-in pinned Python source citations to local `brigade memory search` results using an operator-supplied manifest.
 
 ## [0.33.0] - 2026-11-29
 
