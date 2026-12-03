@@ -1,0 +1,1 @@
+- Continue private cassette retention when a selected run acquires a live owner, preserving its sidecars and pruning other eligible runs.
