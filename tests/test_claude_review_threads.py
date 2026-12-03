@@ -214,6 +214,33 @@ def test_duplicate_inline_records_with_conflicting_heads_do_not_join():
     assert all(row.provider_resolved is None for row in result.records)
 
 
+@pytest.mark.parametrize(
+    ("collector_reasons", "reason"),
+    [
+        ([None], "malformed"),
+        (("",), "malformed"),
+        (["inline-comments:conflicting-object\n"], "malformed"),
+        (["invalid"], "malformed"),
+        (["inline-comments:identity-unverified"] * (MAX_RECORDS + 1), "truncated"),
+    ],
+)
+def test_invalid_collector_reasons_withhold_inline_disposition(collector_reasons, reason):
+    review = _review(_comment()) | {"incomplete_reasons": collector_reasons}
+    result = project_review_threads(review, _observations(_binding()))
+    assert result.reasons == (reason,)
+    assert result.records[0].reason == reason
+    assert result.records[0].provider_resolved is None
+
+
+def test_valid_collector_reasons_without_inline_conflict_preserve_binding():
+    review = _review(_comment()) | {
+        "incomplete_reasons": ["annotations:10:access-denied", "inline-comments:identity-unverified"]
+    }
+    result = project_review_threads(review, _observations(_binding()))
+    assert result.complete
+    assert result.records[0].provider_resolved is True
+
+
 def test_bounds_apply_to_observations_and_emitted_rows():
     review = _review(_comment(), *(_comment(i) for i in range(1, MAX_RECORDS + 1)))
     observations = _observations(_binding(), *([_binding()] * MAX_RECORDS))

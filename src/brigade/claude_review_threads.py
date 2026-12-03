@@ -15,6 +15,7 @@ MAX_RECORDS = 1000
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 _DATABASE_ID = re.compile(r"[1-9][0-9]{0,18}")
 _THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_+/=-]{0,255}")
+_COLLECTOR_REASON = re.compile(r"[a-z][a-z0-9-]{0,63}:(?:[1-9][0-9]{0,18}:)?[a-z][a-z0-9-]{0,63}")
 Reason = Literal["access-denied", "conflicting", "malformed", "missing", "partial", "truncated"]
 _Coverage = Literal["complete", "partial", "truncated", "missing", "access-denied", "malformed", "conflicting"]
 _UNMATCHED_REASONS: tuple[Reason, ...] = ("truncated", "partial", "malformed", "conflicting")
@@ -156,6 +157,8 @@ def project_review_threads(review: Mapping[str, object], observations: Mapping[s
         inline_reason = "malformed"
     elif len(collector_reasons) > MAX_RECORDS:
         inline_reason = "truncated"
+    elif any(not isinstance(reason, str) or not _COLLECTOR_REASON.fullmatch(reason) for reason in collector_reasons):
+        inline_reason = "malformed"
     elif "inline-comments:conflicting-object" in collector_reasons:
         inline_reason = "conflicting"
     if inline_reason is not None:
