@@ -22,7 +22,7 @@ _UNMATCHED_REASONS: tuple[Reason, ...] = ("truncated", "partial", "malformed", "
 
 @dataclass(frozen=True)
 class InlineThreadDisposition:
-    provider_id: int
+    provider_id: str
     reviewed_head: str | None
     current_head: str
     head_coverage: Literal["current", "stale", "unknown"]
@@ -83,24 +83,25 @@ def _binding_index(rows: object, reasons: set[Reason]) -> tuple[dict[int, _Bindi
         if not isinstance(row, Mapping):
             reasons.add("malformed")
             continue
+        raw_thread = row.get("thread_id")
+        thread_id = raw_thread if isinstance(raw_thread, str) and _THREAD_ID.fullmatch(raw_thread) else None
+        state = row.get("is_resolved")
+        resolved = state if type(state) is bool else None
+        if thread_id is not None and resolved is not None and thread_states.setdefault(thread_id, resolved) != resolved:
+            conflicting_threads.add(thread_id)
+
         raw_id = row.get("full_database_id")
         comment_id = _comment_id(raw_id)
         if comment_id is None:
             reasons.add("missing" if raw_id is None else "malformed")
             continue
 
-        raw_thread = row.get("thread_id")
-        thread_id = raw_thread if isinstance(raw_thread, str) and _THREAD_ID.fullmatch(raw_thread) else None
         reviewed_head = _head(row.get("original_commit_oid"))
-        state = row.get("is_resolved")
-        resolved = state if type(state) is bool else None
         binding = _Binding(thread_id, reviewed_head, resolved)
         if thread_id is None or reviewed_head is None or resolved is None:
             reasons.add("malformed")
         if bindings.setdefault(comment_id, binding) != binding:
             conflicted.add(comment_id)
-        if thread_id is not None and resolved is not None and thread_states.setdefault(thread_id, resolved) != resolved:
-            conflicting_threads.add(thread_id)
 
     if conflicted or conflicting_threads:
         reasons.add("conflicting")
@@ -147,6 +148,19 @@ def project_review_threads(review: Mapping[str, object], observations: Mapping[s
     if coverage != "complete":
         reasons.add(coverage)
 
+    # The collector retains the first record and reports conflicts for the
+    # whole inline source, without the ID needed to exclude just one comment.
+    collector_reasons = review.get("incomplete_reasons", ())
+    inline_reason: Reason | None = None
+    if not isinstance(collector_reasons, (list, tuple)):
+        inline_reason = "malformed"
+    elif len(collector_reasons) > MAX_RECORDS:
+        inline_reason = "truncated"
+    elif "inline-comments:conflicting-object" in collector_reasons:
+        inline_reason = "conflicting"
+    if inline_reason is not None:
+        reasons.add(inline_reason)
+
     bindings: dict[int, _Binding] = {}
     conflicted: set[int] = set()
     conflicting_threads: set[str] = set()
@@ -185,7 +199,9 @@ def project_review_threads(review: Mapping[str, object], observations: Mapping[s
     for provider_id, reviewed_head, identity in comments:
         binding = bindings.get(provider_id)
         reason: Reason | None
-        if provider_id in conflicted or (binding is not None and binding.thread_id in conflicting_threads):
+        if inline_reason is not None:
+            reason = inline_reason
+        elif provider_id in conflicted or (binding is not None and binding.thread_id in conflicting_threads):
             reason = "conflicting"
         elif binding is None:
             reason = unknown_reason
@@ -200,7 +216,7 @@ def project_review_threads(review: Mapping[str, object], observations: Mapping[s
             reason = None
         records.append(
             InlineThreadDisposition(
-                provider_id=provider_id,
+                provider_id=str(provider_id),
                 reviewed_head=reviewed_head,
                 current_head=current_head,
                 head_coverage="unknown"

@@ -135,8 +135,9 @@ fields `PullRequestReviewThread.id`, `isResolved`, and the comment's
 [GitHub BigInt scalar](https://docs.github.com/en/graphql/reference/other#bigint)
 is encoded as a string. The projector accepts canonical positive decimal
 strings through `2**63 - 1` and compares the exact integer to the collector's
-inline REST comment ID. A missing full-width ID leaves that association
-unknown. Repository names compare case-insensitively. The PR number and
+inline REST comment ID. It emits `provider_id` as a decimal string so JSON
+readers can distinguish adjacent 64-bit IDs. A missing full-width ID leaves
+that association unknown. Repository names compare case-insensitively. The PR number and
 original comment commit must agree, and the commit must be a full SHA.
 
 Coverage takes `complete`, `partial`, `truncated`, `missing`, `access-denied`,
@@ -148,6 +149,9 @@ preserve valid associations in the inspected prefix. An unmatched comment
 has unknown disposition even after a complete read. Repeated equivalent
 bindings are idempotent. Conflicting bindings for a comment or conflicting
 resolution states for the same thread leave affected associations unknown.
+The projector also checks thread state on rows with missing comment IDs.
+A collector-wide inline conflict leaves all dispositions unknown because the
+collector reports the affected source without identifying the conflicting ID.
 The projection exposes a closed set of reasons for incomplete or invalid
 coverage. Its completeness refers to thread projection only.
 

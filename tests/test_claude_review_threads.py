@@ -1,5 +1,6 @@
 import json
 from copy import deepcopy
+from dataclasses import asdict
 
 import pytest
 
@@ -72,7 +73,7 @@ def test_projects_lossless_resolution_without_upgrading_review_evidence():
     assert result.repository == "sample/widget"
     assert result.pr_number == 7
     assert result.complete and result.reasons == ()
-    assert row.provider_id == COMMENT
+    assert row.provider_id == str(COMMENT)
     assert row.thread_id == "PRRT_example"
     assert row.reviewed_head == row.current_head == HEAD
     assert row.head_coverage == "current"
@@ -83,6 +84,16 @@ def test_projects_lossless_resolution_without_upgrading_review_evidence():
     assert (review, observations) == before
     assert not hasattr(row, "approval")
     assert not hasattr(result, "finding_totals")
+
+
+def test_full_width_comment_ids_remain_distinct_in_json():
+    result = project_review_threads(
+        _review(_comment(), _comment(COMMENT - 1)),
+        _observations(_binding(), _binding(full_database_id=str(COMMENT - 1))),
+    )
+    records = json.loads(json.dumps(asdict(result)))["records"]
+    assert [row["provider_id"] for row in records] == [str(COMMENT), str(COMMENT - 1)]
+    assert all(row["provider_resolved"] for row in records)
 
 
 def test_resolved_historical_thread_is_stale():
@@ -160,6 +171,16 @@ def test_same_thread_can_have_multiple_comments_but_requires_one_resolution():
     assert [row.provider_resolved for row in result.records] == [None, None]
 
 
+def test_missing_comment_id_does_not_hide_conflicting_thread_state():
+    matching = _binding()
+    conflicting = _binding(full_database_id=None, is_resolved=False)
+    for rows in ((matching, conflicting), (conflicting, matching)):
+        result = project_review_threads(_review(_comment()), _observations(*rows))
+        assert result.reasons == ("conflicting", "missing")
+        assert result.records[0].reason == "conflicting"
+        assert result.records[0].provider_resolved is None
+
+
 def test_identical_binding_is_idempotent_and_unresolved_is_observed():
     binding = _binding(is_resolved=False)
     result = project_review_threads(_review(_comment()), _observations(binding, binding))
@@ -210,13 +231,16 @@ def test_complete_read_without_a_binding_leaves_comment_unknown():
     assert result.records[0].provider_resolved is None
 
 
-def test_accepts_collector_output_with_the_original_inline_head():
+@pytest.mark.parametrize("duplicate_head", [None, HEAD])
+def test_accepts_collector_output_with_the_original_inline_head(duplicate_head):
     class FixtureGet:
         def get(self, path, *, params, max_bytes):
             if path.endswith("/check-runs"):
                 body = {"total_count": 0, "check_runs": []}
             elif path == "/repos/sample/widget/pulls/7/comments":
                 body = [{"id": COMMENT, "commit_id": HEAD, "original_commit_id": OLD}]
+                if duplicate_head is not None:
+                    body.append({"id": COMMENT, "commit_id": HEAD, "original_commit_id": duplicate_head})
             elif path == "/repos/sample/widget/pulls/7/reviews":
                 body = [{"id": 3, "commit_id": HEAD, "state": "COMMENTED"}]
             else:
@@ -236,9 +260,16 @@ def test_accepts_collector_output_with_the_original_inline_head():
     )
     result = project_review_threads(review, _observations(_binding(original_commit_oid=OLD)))
     (row,) = result.records
-    assert result.complete
     assert row.reviewed_head == OLD and row.head_coverage == "stale"
-    assert row.provider_resolved is True and row.provider_identity == "unverified"
+    if duplicate_head is None:
+        assert result.complete
+        assert row.provider_resolved is True
+    else:
+        assert "inline-comments:conflicting-object" in review["incomplete_reasons"]
+        assert result.reasons == ("conflicting",)
+        assert row.reason == "conflicting"
+        assert row.provider_resolved is None
+    assert row.provider_identity == "unverified"
     assert review["comments"][0]["thread_disposition"] == "not-collected"
     assert review["reviews"][0]["state"] == "COMMENTED"
     assert review["finding_totals"] is None
