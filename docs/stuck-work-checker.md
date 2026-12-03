@@ -37,10 +37,26 @@ T3 database. The projection must contain both remote IDs and a null local child
 ID. If the projection cannot be verified, coverage is incomplete. The checker
 only reads local state for this lookup.
 
-One fresh Octopool GraphQL read covers up to 30 open PRs against
-`escoffier-labs/brigadestack:main`, 100 contexts per current head, and 30 entries in the main
-merge queue. The checker uses `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`. It reads up to 500 schedule
-rows and at most 40 T3 thread snapshots, including delegates. Watch activity
+A report-only run reads up to three fresh Octopool GraphQL pages of 10 open PRs
+against `escoffier-labs/brigadestack:main`, in creation order. Both modes cover
+at most 30 open PRs and 100 check contexts per current head. The report reads
+up to 30 main merge queue entries with its first page. Apply uses one fresh
+snapshot for the open PRs, their exact heads, and the main merge queue.
+Both modes use `OCTOPOOL_NO_FALLBACK=1` and `OCTOPOOL_FRESH=1`.
+
+If a required PR page fails or cannot be validated, the report withholds the
+whole GitHub snapshot. Coverage is incomplete if PRs remain after the third
+page or a returned page has fewer than 300 remaining GraphQL points. The
+checker stops fetching PR pages when quota falls below the floor or is
+unavailable. The JSON report sums the costs returned by the pages and shows
+remaining quota from the latest response.
+
+Mocked replays use injected quota values and simulated timeouts to check coverage
+and error handling. Live per-page latency and quota cost require separate
+measurement.
+
+The checker reads up to 500 schedule rows and at most 40 T3 thread snapshots,
+including delegates. Watch activity
 coverage follows the GitHub query scope. Other GitHub repositories are listed
 for information when the watch has a valid start time. Notification runners can
 set `--dedupe-external-watches` to emit one notice per thread, repository, PR
