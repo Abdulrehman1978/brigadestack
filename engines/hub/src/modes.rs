@@ -193,6 +193,7 @@ route_labels! {
         "/health" => "/health",
         "/icon-192.png" => "/icon-192.png",
         "/icon-512.png" => "/icon-512.png",
+        "/master-roster" => "/master-roster",
         "/mcp/report" => "/mcp/report",
         "/memory" => "/memory",
         "/mesh/identity" => "/mesh/identity",

@@ -25,6 +25,7 @@ fn schema_gate_fails_closed_then_recovers_and_mutations_are_detected() {
         "PRAGMA user_version=999",
         "ALTER TABLE events ADD COLUMN unexpected TEXT",
         "DROP INDEX events_received_at",
+        "ALTER TABLE fleet_master_roster_revisions ADD COLUMN unexpected TEXT",
     ] {
         c.execute_batch(&format!("BEGIN; {sql}")).unwrap();
         assert!(schema::check(&c).is_err(), "missed {sql}");
