@@ -104,6 +104,8 @@ brigade-evidence search "auth timeout" --json
 brigade-evidence evidence "auth timeout" --markdown
 ```
 
+For ranked search, see the [Codex result filter and untrusted hint enums](docs/MCP.md#ranked-search-results).
+
 Independent-development fallback: mutable `HEAD` installer. This is not the default Brigade installation path:
 
 ```bash

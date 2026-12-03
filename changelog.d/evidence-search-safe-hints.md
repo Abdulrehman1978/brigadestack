@@ -1,0 +1,1 @@
+- Ranked CLI and MCP evidence search can show fixed untrusted hints for Codex hits with unknown trust and skips encrypted Codex reasoning before applying result limits.
