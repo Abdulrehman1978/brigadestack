@@ -159,7 +159,8 @@ def engine_repair_hint(roots: SetupRoots | None = None) -> str:
                 return f"Use the cached manifest with `{command}`. {docs}"
         return (
             "A compatible manifest is not cached. See docs/update-channels.md#saved-beta-pins-and-unreleased-builds "
-            "for instructions to obtain a verified compatible stable manifest and use it with `brigade setup`."
+            "for instructions to obtain a verified compatible stable manifest. Use `brigade setup` with "
+            "`--manifest` for the manifest path and `--allow-compatible-stable-manifest` for its release version."
         )
     return f"Run `brigade setup` on this released stable CLI to match the managed engines. {docs}"
 
