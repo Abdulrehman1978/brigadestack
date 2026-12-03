@@ -298,6 +298,21 @@ def github_quota_ok(report):
     return False
 
 
+def valid_report_pr_identity(pr):
+    number, pr_id, head = pr.get("number"), pr.get("id"), pr.get("headRefOid")
+    return (
+        type(number) is int
+        and number > 0
+        and isinstance(pr_id, str)
+        and bool(pr_id.strip())
+        and pr.get("url") == f"{PR_URL}{number}"
+        and pr.get("baseRefName") == BASE
+        and pr.get("state") == "OPEN"
+        and isinstance(head, str)
+        and HEAD_OID.fullmatch(head) is not None
+    )
+
+
 def report_pr_pages(report):
     first_repo = {}
     prs = []
@@ -330,6 +345,8 @@ def report_pr_pages(report):
         page, more = connection(pulls)
         if len(page) > REPORT_PR_PAGE_SIZE:
             raise SourceError("PR page exceeds the requested size")
+        if not all(valid_report_pr_identity(pr) for pr in page):
+            raise SourceError("PR page contains an invalid open PR identity")
         prs.extend(page)
         if len(unique_pr_rows(report, prs)) != len(prs):
             raise SourceError("PR pages contain duplicate identities")

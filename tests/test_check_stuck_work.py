@@ -342,6 +342,35 @@ def test_report_replay_marks_later_quota_floor_incomplete(invoke, more):
     assert sum(argv[0] == "octopool" for argv in calls) == 2
 
 
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("url", "https://example.com/pull/11"),
+        ("baseRefName", "other"),
+        ("state", "CLOSED"),
+        ("headRefOid", "abc"),
+        ("id", None),
+        ("id", ""),
+    ],
+)
+def test_report_replay_withholds_snapshot_on_invalid_later_pr_identity(invoke, field, invalid):
+    run, _ = invoke
+    first = replay_page([pr(n) for n in range(1, 11)], first=True, more=True, cursor="next")
+    row = pr(11)
+    if invalid is None:
+        del row[field]
+    else:
+        row[field] = invalid
+    code, result, calls = run([], replay_pages=[first, replay_page([row])])
+    assert code == 2
+    assert not result["coverage_complete"]
+    assert result["prs_scanned"] == 0
+    assert "github_snapshot_unavailable" in codes(result)
+    assert "green_without_queue" not in codes(result)
+    assert sum(argv[0] == "octopool" for argv in calls) == 2
+    assert not mutations(calls)
+
+
 def test_report_replay_uses_first_page_queue_and_holds_on_later_pages(invoke):
     run, _ = invoke
     pages = [
