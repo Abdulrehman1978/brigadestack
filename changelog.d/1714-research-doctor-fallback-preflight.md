@@ -1,0 +1,1 @@
+- `brigade research doctor` reports bounded browser preflight evidence for the healthy Oracle fallback it selects.
