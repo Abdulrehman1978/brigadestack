@@ -88,6 +88,10 @@ func cmdSessionsList(args []string, out, errw io.Writer) int {
 		return fatalf(errw, "sessions list: %s", err)
 	}
 	if bools["json"] {
+		// A complete listing has historically reported null for no matches.
+		if !timedOut && len(rows) == 0 {
+			rows = nil
+		}
 		writeJSON(out, map[string]any{"sessions": rows, "timed_out": timedOut})
 	} else {
 		if timedOut {

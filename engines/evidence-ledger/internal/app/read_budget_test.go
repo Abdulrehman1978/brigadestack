@@ -21,6 +21,11 @@ func TestBudgetedReadsComplete(t *testing.T) {
 	if sessions["timed_out"] != false || len(sessions["sessions"].([]any)) != 1 {
 		t.Fatal("expected a complete session listing")
 	}
+	empty := runJSON(t, "sessions", "list", "--source", "no-match", "--json")
+	rows, present := empty["sessions"]
+	if empty["timed_out"] != false || !present || rows != nil {
+		t.Fatalf("expected sessions: null for a complete listing with no matches, got %v", empty)
+	}
 }
 
 func TestBudgetedReadsReturnPartialOnStartupLock(t *testing.T) {
