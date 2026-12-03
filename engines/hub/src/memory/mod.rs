@@ -1072,7 +1072,14 @@ impl Store {
         if matches!(credential, Credential::Worker { .. }) {
             return self.worker_action(credential, map.clone()).await;
         }
-        if matches!(action, "worker_admit" | "worker_issue" | "worker_cleanup") {
+        if matches!(
+            action,
+            "worker_admit"
+                | "worker_issue"
+                | "worker_cleanup"
+                | "worker_cleanup_proof"
+                | "worker_identity"
+        ) {
             return self.worker_action(credential, map.clone()).await;
         }
         match action {

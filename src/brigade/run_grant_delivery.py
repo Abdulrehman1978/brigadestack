@@ -1,7 +1,7 @@
 """Private Linux tmpfs delivery for a single worker memory grant."""
 
 import base64
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 import os
 from pathlib import Path
@@ -88,6 +88,10 @@ def _attempt_dir(runtime: int, name: str) -> Iterator[int]:
         os.close(fd)
 
 
+def cleanup_name(name: str) -> None:
+    cleanup(_runtime_path() / name / _FILE)
+
+
 def cleanup(path: Path) -> None:
     """Retry removal using verified directory descriptors."""
     name = path.parent.name
@@ -112,7 +116,7 @@ def _remove_attempt(runtime: int, name: str) -> None:
         pass
 
 
-def stage(bearer: str, *, hub: str = "") -> AbstractContextManager[Path]:
+def stage(bearer: str, *, hub: str = "", remember: Callable[[str], None] | None = None) -> AbstractContextManager[Path]:
     """Store only the bearer and remove the private delivery path on exit."""
 
     @contextmanager
@@ -128,6 +132,8 @@ def stage(bearer: str, *, hub: str = "") -> AbstractContextManager[Path]:
                     name += "." + base64.urlsafe_b64encode(hub.encode("ascii")).decode("ascii").rstrip("=")
                 if not _ATTEMPT.fullmatch(name):
                     raise DeliveryRefusal("worker grant Hub identity is too long")
+                if remember is not None:
+                    remember(name)
                 os.mkdir(name, 0o700, dir_fd=runtime)
                 path = _runtime_path() / name / _FILE
                 try:

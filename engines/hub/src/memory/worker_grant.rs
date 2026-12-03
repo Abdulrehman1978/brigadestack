@@ -44,6 +44,7 @@ struct Admission {
     node: String,
     generation: String,
     repo: String,
+    run: String,
     attempt: String,
     deadline: i64,
     ended: Option<i64>,
@@ -59,12 +60,12 @@ impl Admission {
             "admission_id"
         };
         db.query_row(
-            &format!("SELECT admission_id,node_id,generation,repo,attempt_id,deadline_ms,ended_ms,issued_ms,expires_ms FROM worker_memory_admissions WHERE {column}=?1"),
+            &format!("SELECT admission_id,node_id,generation,repo,run_id,attempt_id,deadline_ms,ended_ms,issued_ms,expires_ms FROM worker_memory_admissions WHERE {column}=?1"),
             [key],
             |r| Ok(Self {
                 id:r.get(0)?, node:r.get(1)?, generation:r.get(2)?, repo:r.get(3)?,
-                attempt:r.get(4)?, deadline:r.get(5)?, ended:r.get(6)?,
-                issued:r.get(7)?, expires:r.get(8)?,
+                run:r.get(4)?, attempt:r.get(5)?, deadline:r.get(6)?, ended:r.get(7)?,
+                issued:r.get(8)?, expires:r.get(9)?,
             }),
         ).optional()
     }
@@ -95,13 +96,19 @@ impl Admission {
     }
 
     fn audit(&self, reason: &str, now: i64) {
-        let attempt = self
-            .attempt
-            .rsplit_once(':')
-            .and_then(|(_, value)| value.parse::<u64>().ok());
+        let correlate = |kind: &str, value: &str| {
+            ids::sha256_hex(
+                format!("brigade.worker.audit:{kind}\0{}\0{value}", self.node).as_bytes(),
+            )[..24]
+                .to_owned()
+        };
         eprintln!(
-            "worker_memory grant={} run=[redacted] attempt={attempt:?} time_ms={} reason={}",
-            self.id, now, reason
+            "worker_memory grant={} run={} attempt={} time_ms={} reason={}",
+            self.id,
+            correlate("run", &self.run),
+            correlate("attempt", &format!("{}\0{}", self.run, self.attempt)),
+            now,
+            reason
         );
     }
 }
@@ -126,88 +133,137 @@ fn admit(
     let Some((decision, run, seat, attempt)) = dispatch_fields(map) else {
         return Ok(refused());
     };
-    let session = format!("{run}:{seat}:{attempt}");
-    let attempt = format!("{seat}:{attempt}");
-    let found: Option<(String, String, i64)> = db.query_row(
-        "SELECT d.repo_identity, n.created_at,
-                CAST((julianday(r.expires_at)-2440587.5)*86400000 AS INTEGER)
-         FROM fleet_route_decisions d
+    let qualified = format!("{seat}:{attempt}");
+    let found: Option<(String, String)> = db.query_row(
+        "SELECT a.admission_id,a.repo FROM worker_memory_admissions a
+         JOIN fleet_route_decisions d ON d.decision_id=a.decision_id
          JOIN fleet_reservations r ON r.reservation_id=d.reservation_id AND r.decision_id=d.decision_id
-         JOIN nodes n ON n.node_id=r.node_id AND n.node_id=d.origin_node AND n.node_id=r.origin_node
+         JOIN fleet_dispatch_intents i ON i.decision_id=d.decision_id AND i.reservation_id=r.reservation_id
+         JOIN nodes n ON n.node_id=a.node_id AND n.node_id=r.node_id
+           AND n.node_id=d.origin_node AND n.node_id=r.origin_node AND n.created_at=a.enrolled_at
          JOIN fleet_policy_meta m ON m.current_revision=d.policy_version AND m.singleton=1
-         WHERE d.decision_id=?1 AND n.node_id=?2 AND n.token_sha256=?3 AND n.revoked_at IS NULL
+         WHERE d.decision_id=?1 AND n.node_id=?2 AND n.token_sha256=?3 AND a.generation=?3
+           AND n.revoked_at IS NULL AND a.run_id=?4 AND d.selected_seat=?5 AND r.seat=?5 AND a.attempt_id=?6
+           AND a.ended_ms IS NULL AND a.deadline_ms>?7
            AND d.consumer='brigade-run' AND r.state='active' AND d.session_id=r.session_id
-           AND d.selected_machine=r.machine AND d.repo_identity IS NOT NULL
-           AND d.session_id=?4 AND d.selected_seat=?5 AND r.seat=?5",
-        params![decision,node,digest,session,seat], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+           AND i.session_id=d.session_id AND i.origin_node=n.node_id AND i.target_node=n.node_id
+           AND i.state='pending' AND d.selected_machine=r.machine AND a.repo=d.repo_identity
+           AND CAST((julianday(r.expires_at)-2440587.5)*86400000 AS INTEGER)>?7",
+        params![decision,node,digest,run,seat,qualified,now],
+        |r| Ok((r.get(0)?,r.get(1)?)),
     ).optional()?;
-    let Some((repo, enrolled, deadline)) = found else {
+    let Some((id, repo)) = found else {
         return Ok(refused());
     };
-    if deadline <= now
-        || !ids::valid_scope(&format!("repo:{repo}"))
-        || !policy_allows(db, node, &repo)?
-    {
+    if !ids::valid_scope(&format!("repo:{repo}")) || !policy_allows(db, node, &repo)? {
         return Ok(refused());
     }
-    if let Some(id) = db.query_row(
-        "SELECT admission_id FROM worker_memory_admissions WHERE decision_id=?1 AND attempt_id=?2
-          AND generation=?3 AND ended_ms IS NULL",
-        params![decision,attempt,digest], |r| r.get::<_,String>(0),
-    ).optional()? {
-        return Ok(Reply::new(200, json!({"admission_id":id})));
-    }
-    let pending: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM worker_memory_admissions WHERE decision_id=?4 OR
-         (run_id=?1 AND node_id=?2 AND (ended_ms IS NULL OR attempt_id=?3)))",
-        params![run, node, attempt, decision],
-        |r| r.get(0),
-    )?;
-    if pending {
-        return Ok(refused());
-    }
-    let id = ids::mint(now);
-    db.execute(
-        "INSERT INTO worker_memory_admissions
-         (admission_id,decision_id,run_id,attempt_id,node_id,enrolled_at,generation,repo,deadline_ms,created_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-        params![id,decision,run,attempt,node,enrolled,digest,repo,deadline,now],
-    )?;
-    Ok(Reply::new(201, json!({"admission_id":id})))
+    Ok(Reply::new(200, json!({"admission_id":id})))
 }
 
-fn cleanup_dispatch(
+fn cleanup(
     db: &Connection,
     credential: &Credential,
     map: &Map<String, Json>,
     now: i64,
+    proof_only: bool,
 ) -> rusqlite::Result<Reply> {
-    let Credential::Node { id: node, digest } = credential else {
+    let (column, key) = if let Some(id) = field(map, "admission_id").filter(|_| map.len() == 2) {
+        ("admission_id", id)
+    } else if let Some((decision, _, _, _)) = dispatch_fields(map) {
+        ("decision_id", decision)
+    } else {
         return Ok(refused());
     };
-    let Some((decision, run, seat, attempt)) = dispatch_fields(map) else {
+    let found = db.query_row(
+        &format!("SELECT a.admission_id,a.node_id,a.enrolled_at,a.generation,a.decision_id,a.run_id,a.attempt_id,
+                         a.ended_ms,r.state,i.state
+                  FROM worker_memory_admissions a
+                  JOIN fleet_route_decisions d ON d.decision_id=a.decision_id AND d.origin_node=a.node_id
+                  JOIN fleet_reservations r ON r.reservation_id=d.reservation_id AND r.decision_id=d.decision_id
+                    AND r.session_id=d.session_id AND r.node_id=a.node_id AND r.origin_node=a.node_id
+                  JOIN fleet_dispatch_intents i ON i.decision_id=d.decision_id AND i.reservation_id=r.reservation_id
+                    AND i.session_id=d.session_id AND i.origin_node=a.node_id AND i.target_node=a.node_id
+                  WHERE a.{column}=?1 AND d.selected_machine=r.machine AND d.selected_seat=r.seat
+                    AND d.consumer='brigade-run' AND d.repo_identity=a.repo
+                    AND substr(a.attempt_id,1,length(r.seat)+1)=r.seat||':'"),
+        [key],
+        |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,
+                r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,Option<i64>>(7)?,
+                r.get::<_,String>(8)?,r.get::<_,String>(9)?)),
+    ).optional()?;
+    let Some((
+        id,
+        node,
+        enrolled,
+        generation,
+        decision,
+        run,
+        qualified,
+        ended,
+        reservation,
+        intent,
+    )) = found
+    else {
         return Ok(refused());
     };
-    let owned: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM fleet_route_decisions d
-         JOIN fleet_reservations r ON r.reservation_id=d.reservation_id AND r.decision_id=d.decision_id
-         JOIN nodes n ON n.node_id=d.origin_node AND n.node_id=r.origin_node AND n.node_id=r.node_id
-         WHERE d.decision_id=?1 AND n.node_id=?2 AND n.token_sha256=?3 AND n.revoked_at IS NULL
-           AND d.consumer='brigade-run' AND d.session_id=?4 AND r.session_id=d.session_id
-           AND d.selected_machine=r.machine AND d.selected_seat=?5 AND r.seat=?5)",
-        params![decision,node,digest,format!("{run}:{seat}:{attempt}"),seat], |row| row.get(0),
-    )?;
-    if !owned {
+    let Some((seat, attempt)) = qualified.split_once(':') else {
+        return Ok(refused());
+    };
+    if column == "decision_id"
+        && dispatch_fields(map) != Some((decision.as_str(), run.as_str(), seat, attempt))
+    {
         return Ok(refused());
     }
-    db.execute(
-        "UPDATE worker_memory_admissions SET ended_ms=COALESCE(ended_ms,?2) WHERE decision_id=?1",
-        params![decision, now],
-    )?;
-    release_decision(db, decision)?;
+    if (ended.is_some() && (reservation != "released" || intent != "released"))
+        || (ended.is_none() && (reservation == "released" || intent == "released"))
+    {
+        return Ok(refused());
+    }
+    // The tombstone stores the server end time. Its sign records whether trusted
+    // Hub cleanup authorized recovery across credential generations.
+    let Some(ended_at) = ended
+        .unwrap_or(now)
+        .checked_abs()
+        .filter(|value| *value > 0)
+    else {
+        return Ok(refused());
+    };
+    let trusted = ended.is_some_and(|value| value < 0);
+    let authorize_recovery = match credential {
+        Credential::Admin if !proof_only => true,
+        Credential::Node { id: caller, digest } if caller == &node => {
+            let live: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nodes WHERE node_id=?1 AND token_sha256=?2 AND revoked_at IS NULL
+                   AND (?3 OR created_at=?4))",
+                params![node,digest,proof_only,enrolled],
+                |r| r.get(0),
+            )?;
+            if !live || (proof_only && !trusted) || (!proof_only && digest != &generation) {
+                return Ok(refused());
+            }
+            trusted
+        }
+        _ => return Ok(refused()),
+    };
+    if !proof_only {
+        let tombstone = if authorize_recovery {
+            -ended_at
+        } else {
+            ended_at
+        };
+        db.execute(
+            "UPDATE worker_memory_admissions SET ended_ms=?2 WHERE admission_id=?1",
+            params![id, tombstone],
+        )?;
+        release_decision(db, &decision)?;
+    }
     Ok(Reply::new(
         200,
-        json!({"status":"invalidated","decision_id":decision}),
+        json!({
+            "status":"invalidated","admission_id":id,"node_id":node,"enrolled_at":enrolled,
+            "decision_id":decision,"run_id":run,"seat":seat,"attempt_id":attempt,"ended_ms":ended_at
+        }),
     ))
 }
 
@@ -236,8 +292,23 @@ fn supervise(
             _ => Ok(refused()),
         };
     }
-    if action == "worker_cleanup" && map.contains_key("decision_id") {
-        return cleanup_dispatch(db, credential, map, now);
+    if matches!(action, "worker_cleanup" | "worker_cleanup_proof") {
+        return cleanup(db, credential, map, now, action == "worker_cleanup_proof");
+    }
+    if action == "worker_identity" {
+        if let Credential::Node { id, digest } = credential {
+            let enrolled: Option<String> = db.query_row(
+                "SELECT created_at FROM nodes WHERE node_id=?1 AND token_sha256=?2 AND revoked_at IS NULL",
+                params![id,digest], |r| r.get(0),
+            ).optional()?;
+            if let Some(enrolled) = enrolled.filter(|_| map.len() == 1) {
+                return Ok(Reply::new(
+                    200,
+                    json!({"node_id":id,"enrolled_at":enrolled}),
+                ));
+            }
+        }
+        return Ok(refused());
     }
     let Some(id) = field(map, "admission_id") else {
         return Ok(refused());
@@ -249,7 +320,6 @@ fn supervise(
         return Ok(refused());
     };
     let current_generation = match credential {
-        Credential::Admin if action == "worker_cleanup" => None,
         Credential::Node { id: node, digest } => {
             let live_node: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM nodes n JOIN worker_memory_admissions a
@@ -261,24 +331,11 @@ fn supervise(
             if !live_node {
                 return Ok(refused());
             }
-            Some(digest)
+            digest
         }
         _ => return Ok(refused()),
     };
-    if action == "worker_cleanup" {
-        db.execute("UPDATE worker_memory_admissions SET ended_ms=COALESCE(ended_ms,?2) WHERE admission_id=?1", params![id,now])?;
-        let decision: String = db.query_row(
-            "SELECT decision_id FROM worker_memory_admissions WHERE admission_id=?1",
-            [id],
-            |row| row.get(0),
-        )?;
-        release_decision(db, &decision)?;
-        return Ok(Reply::new(
-            200,
-            json!({"status":"invalidated","admission_id":id}),
-        ));
-    }
-    if current_generation != Some(&admission.generation) || !admission.live(db, now)? {
+    if current_generation != &admission.generation || !admission.live(db, now)? {
         return Ok(refused());
     }
     if admission.issued.is_some() {

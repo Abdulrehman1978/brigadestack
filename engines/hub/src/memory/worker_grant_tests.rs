@@ -30,11 +30,14 @@ fn fixture() -> (Hub, String) {
             selected_machine TEXT, selected_seat TEXT, repo_identity TEXT);
         CREATE TABLE fleet_reservations (reservation_id TEXT, decision_id TEXT, node_id TEXT,
             origin_node TEXT, state TEXT, expires_at TEXT, session_id TEXT, machine TEXT, seat TEXT);
-        CREATE TABLE fleet_dispatch_intents (decision_id TEXT, state TEXT);
+        CREATE TABLE fleet_dispatch_intents (decision_id TEXT, reservation_id TEXT, session_id TEXT,
+            origin_node TEXT, target_node TEXT, state TEXT);
         INSERT INTO fleet_route_decisions VALUES
             ('decision-1','reservation-1','node-1',1,'brigade-run','run:seat:1','machine','seat','example.test/project/repo'),
             ('decision-2','reservation-2','node-1',1,'brigade-run','run:seat:2','machine','seat','example.test/project/repo');
-        INSERT INTO fleet_dispatch_intents VALUES ('decision-1','pending'),('decision-2','pending');
+        INSERT INTO fleet_dispatch_intents VALUES
+          ('decision-1','reservation-1','run:seat:1','node-1','node-1','pending'),
+          ('decision-2','reservation-2','run:seat:2','node-1','node-1','pending');
         INSERT INTO fleet_reservations VALUES
             ('reservation-1','decision-1','node-1','node-1','active','2099-01-01T00:00:00Z','run:seat:1','machine','seat'),
             ('reservation-2','decision-2','node-1','node-1','active','2099-01-01T00:00:00Z','run:seat:2','machine','seat');
@@ -52,12 +55,19 @@ fn fixture() -> (Hub, String) {
         .to_string()],
     )
     .unwrap();
+    db.execute(
+        "INSERT INTO worker_memory_admissions
+         SELECT 'admission-'||substr(d.decision_id,-1),d.decision_id,'run','seat:'||substr(d.decision_id,-1),
+                n.node_id,n.created_at,n.token_sha256,?1,4070908800000,?2,NULL,NULL,NULL,NULL
+         FROM nodes n CROSS JOIN fleet_route_decisions d WHERE n.node_id='node-1'",
+        rusqlite::params![REPO, hub.now()],
+    ).unwrap();
     (hub, node)
 }
 
 async fn admit(hub: &Hub, node: &str, attempt: &str) -> String {
     let admitted = hub.call(node, json!({"action":"worker_admit","run_id":"run","seat":"seat","attempt_id":attempt,"decision_id":format!("decision-{attempt}")})).await;
-    assert_eq!(admitted.status, 201);
+    assert_eq!(admitted.status, 200);
     admitted.body["admission_id"].as_str().unwrap().to_owned()
 }
 
@@ -249,4 +259,82 @@ async fn worker_action_is_checked_before_dispatch() {
         assert_eq!(reply.status, 403);
         assert!(reply.body["code"].as_str() == Some("worker_memory_refused"));
     }
+}
+
+#[tokio::test]
+async fn recovery_requires_trusted_cleanup_after_any_generation_change() {
+    for reenroll in [false, true] {
+        let (hub, original) = fixture();
+        let db = Connection::open(&hub.hub).unwrap();
+        let replacement = fresh_token();
+        if reenroll {
+            db.execute("UPDATE nodes SET revoked_at=created_at", [])
+                .unwrap();
+        }
+        db.execute(
+            "UPDATE nodes SET token_sha256=?1,revoked_at=NULL",
+            [digest(&replacement)],
+        )
+        .unwrap();
+        let admission = json!({"action":"worker_cleanup","admission_id":"admission-1"});
+        let decision = json!({"action":"worker_cleanup","decision_id":"decision-1",
+            "run_id":"run","seat":"seat","attempt_id":"1"});
+        let proof = json!({"action":"worker_cleanup_proof","admission_id":"admission-1"});
+        let admit_old = json!({"action":"worker_admit","decision_id":"decision-1",
+            "run_id":"run","seat":"seat","attempt_id":"1"});
+        assert_eq!(hub.call(&replacement, admit_old.clone()).await.status, 403);
+        for refused in [admission.clone(), decision.clone(), proof.clone()] {
+            assert_eq!(hub.call(&replacement, refused).await.status, 403);
+        }
+        assert_eq!(hub.call(&original, decision.clone()).await.status, 401);
+        let trusted = hub.call(ADMIN_TOKEN, decision).await;
+        assert_eq!(trusted.status, 200);
+        let replay = hub.call(&replacement, proof.clone()).await;
+        assert_eq!(replay.status, 200);
+        assert!(
+            trusted.body == replay.body,
+            "trusted cleanup acknowledgement changed on replay"
+        );
+        assert_eq!(hub.call(&replacement, proof).await.status, 200);
+        assert_eq!(hub.call(&replacement, admit_old).await.status, 403);
+        assert_eq!(
+            hub.call(
+                &replacement,
+                json!({"action":"worker_issue","admission_id":"admission-1"})
+            )
+            .await
+            .status,
+            403
+        );
+        db.execute(
+            "DELETE FROM worker_memory_admissions WHERE decision_id='decision-2'",
+            [],
+        )
+        .unwrap();
+        let legacy = json!({"action":"worker_admit","decision_id":"decision-2",
+            "run_id":"run","seat":"seat","attempt_id":"2"});
+        assert_eq!(hub.call(&replacement, legacy).await.status, 403);
+    }
+}
+
+#[tokio::test]
+async fn original_cleanup_does_not_authorize_recovery_by_replacement_generation() {
+    let (hub, original) = fixture();
+    let action = json!({"action":"worker_cleanup","admission_id":"admission-1"});
+    let first = hub.call(&original, action.clone()).await;
+    assert_eq!(first.status, 200);
+    let db = Connection::open(&hub.hub).unwrap();
+    let replacement = fresh_token();
+    db.execute("UPDATE nodes SET token_sha256=?1", [digest(&replacement)])
+        .unwrap();
+    let proof = json!({"action":"worker_cleanup_proof","admission_id":"admission-1"});
+    assert_eq!(hub.call(&replacement, proof.clone()).await.status, 403);
+    let approved = hub.call(ADMIN_TOKEN, action).await;
+    assert_eq!(approved.status, 200);
+    let replay = hub.call(&replacement, proof).await;
+    assert_eq!(replay.status, 200);
+    assert!(
+        first.body == approved.body && approved.body == replay.body,
+        "cleanup proof identity changed"
+    );
 }
