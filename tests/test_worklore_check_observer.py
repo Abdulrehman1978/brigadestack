@@ -421,6 +421,7 @@ def test_ordered_squash_merges_through_hub(setup, tmp_path, dependent_lands_earl
         "stale",
         "incomplete",
         "pagination",
+        "invalid-repeated-link",
         "status-collision",
         "tree",
         "head-changed-during-read",
@@ -457,6 +458,9 @@ def test_uncertain_evidence_waits(setup, problem):
         checks["total_count"] = 2
     elif problem == "pagination":
         raw[f"/commits/{HEAD}/check-runs"] = (200, checks, {"Link": "<https://example.com/next>; rel=next"})
+    elif problem == "invalid-repeated-link":
+        next_url = f"https://api.github.com/repos/{REPO}/commits/{HEAD}/check-runs?page=2"
+        raw[f"/commits/{HEAD}/check-runs"] = (200, checks, {"Link": "a" * 8193, "link": f'<{next_url}>; rel="next"'})
     elif problem == "status-collision":
         raw[f"/commits/{HEAD}/statuses"] = [{"state": "success", "context": "ci-gate"}]
     elif problem == "tree":

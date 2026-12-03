@@ -1,0 +1,1 @@
+- Collect bounded GitHub Actions job and artifact metadata for a confirmed run through the existing read-only GitHub reader.
