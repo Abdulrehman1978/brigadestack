@@ -185,7 +185,14 @@ def _hold(entries: Any, key: str, today: date) -> set[str]:
 
 
 def _history(
-    target: Path, decisions: dict[str, dict[str, Any]], file: bytes, rel: str, key: str, today: date
+    target: Path,
+    decisions: dict[str, dict[str, Any]],
+    file: bytes,
+    rel: str,
+    key: str,
+    today: date,
+    *,
+    live_decisions: set[bytes],
 ) -> _History:
     history = _History([], [], set(), set(), set(), None, {key})
     relevant = {}
@@ -208,7 +215,9 @@ def _history(
             if role == "reconcile" and phase == "committed" and payload.get("kind") == "instructions":
                 completed.update(item for item in meta["completed"] if isinstance(item, str))
             # A move abandoned before replacing the file never imposed its rewrite interval.
-            if rel in payload["paths"] and (phase != "abandoned" or role == "restore" or decision_id.encode() in file):
+            if rel in payload["paths"] and (
+                phase != "abandoned" or role == "restore" or decision_id.encode() in live_decisions
+            ):
                 stamp = datetime.fromisoformat(payload["created_at"])
                 if stamp.tzinfo is None:
                     raise ValueError
@@ -232,7 +241,7 @@ def _history(
         swept = payload.get("swept_images")
         if (
             payload["phase"] == "abandoned"
-            and decision_id.encode() not in file
+            and decision_id.encode() not in live_decisions
             and isinstance(swept, list)
             and any(
                 isinstance(image, dict) and image.get("path") == before_image and image.get("live_path") == rel
@@ -403,16 +412,19 @@ def _tend_locked(
     decisions = _decisions(target)
     if _unfinished(target, decisions):
         raise _Refused("recovery-required")
-    history = _history(target, decisions, before, rel, file.key, today)
+    live_pointers = [
+        match
+        for span in pointer_spans(before)
+        if not span.in_block and (match := POINTER_LINE.fullmatch(before[span.start : span.end].rstrip(b"\r\n")))
+    ]
+    history = _history(
+        target, decisions, before, rel, file.key, today, live_decisions={match["undo"] for match in live_pointers}
+    )
     sources = {(key, rel) for key in history.keys}
     live_count = min(trim.MAX_MOVED_CARDS_PER_FILE, sum(instruction_moved_cards.counts(target, sources).values()))
     taken = {path.name for path in folder.iterdir()} if folder.exists() else set()
     overflow = _overflow_cards(target, decisions, file.key, taken)
-    named = {
-        match["path"].decode("ascii")
-        for span in pointer_spans(before)
-        if not span.in_block and (match := POINTER_LINE.fullmatch(before[span.start : span.end].rstrip(b"\r\n")))
-    }
+    named = {match["path"].decode("ascii") for match in live_pointers}
     due = sorted(overflow.keys() - named - history.held_cards)
     limits = trim.Limits(file.limit, file.act_at, file.trim_to)
     decision_id = journal.new_decision_id("instructions", now=now)

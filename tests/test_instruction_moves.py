@@ -177,8 +177,10 @@ def test_interrupted_move_with_drift_requires_named_recovery(workspace, monkeypa
     assert not snapshot(cards)
 
 
-def test_swept_abandoned_move_does_not_block_later_staging(workspace, monkeypatch, capsys):
+@pytest.mark.parametrize("reference", ["none", "prose", "fenced", "live"])
+def test_swept_abandoned_move_does_not_block_later_staging(workspace, monkeypatch, capsys, reference):
     from brigade.memory_inbox_sweep import sweep
+    from brigade.instruction_trim import pointer_line
 
     target, document, _, now = workspace
     age(document, now)
@@ -198,7 +200,25 @@ def test_swept_abandoned_move_does_not_block_later_staging(workspace, monkeypatc
     assert document.read_bytes() == FIXED + SECTION
     assert sweep(target)["decisions"] == [record.name]
     assert not (record / "before/0.bin").exists()
-    assert row(tend(target, capsys))["action"] == "moved"
+    pointer = pointer_line(card.relative_to(target).as_posix(), today=now[0].date(), decision_id=record.name)
+    suffix = {
+        "none": b"",
+        "prose": f"Reviewed decision {record.name}.\n".encode(),
+        "fenced": b"## Example\n<!-- brigade:keep -->\n\n```\n" + pointer + b"```\n",
+        "live": pointer,
+    }[reference]
+    before = document.read_bytes() + suffix
+    document.write_bytes(before)
+    age(document, now)
+    result = row(tend(target, capsys))
+    if reference == "live":
+        assert result["action"] == "deferred"
+        assert result["reason"] == "record-invalid"
+        assert document.read_bytes() == before
+    else:
+        assert result["action"] == "moved"
+        if reference == "fenced":
+            assert suffix in document.read_bytes()
     assert card.read_bytes() == edited
 
 
