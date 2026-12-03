@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import html
+import re
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from brigade import fleet_hub, fleet_hub_grokbot, fleet_hub_http, fleet_hub_status
+from brigade import fleet_dashboard, fleet_hub, fleet_hub_grokbot, fleet_hub_http, fleet_hub_status
 from tests.test_fleet_cloud import (
     FEED_NODE,
     WORKER_NODE,
@@ -53,6 +56,96 @@ def test_board_page_at_the_maximum_offset_emits_no_next_link(hub, monkeypatch):
         assert status == 200
         assert 'class="fleet-more"' not in page
         assert "offset=1000200" not in page
+
+
+@pytest.fixture
+def machine_card_boundary(hub, monkeypatch):
+    # Reach and cross the same HTTP clamp without building a million cards.
+    monkeypatch.setattr(fleet_hub_status, "BOARD_OFFSET_MAX", 3)
+    monkeypatch.setattr(fleet_dashboard, "MACHINE_CARD_LIMIT", 2)
+    unread = {f"board-unread-{index}": 1 for index in range(7)}
+    monkeypatch.setattr(
+        fleet_hub_http.fleet_hub_messages, "unread_counts", lambda _conn, *, storage_policy=None: unread
+    )
+    stamp = "2026-01-01T00:00:00Z"
+    expires = time.time() + 3600
+    db = fleet_hub.open_db(hub[2])
+    try:
+        db.executemany(
+            "INSERT INTO claims "
+            "(target, owner_node, holder_token, acquired_at, renewed_at, ttl_seconds, expires_at) "
+            "VALUES (?, ?, 'test-holder-token', ?, ?, 3600, ?)",
+            [(f"repo-{index}", f"board-claim-{index}", stamp, stamp, expires) for index in range(7)],
+        )
+        db.executemany(
+            "INSERT INTO claim_fences (target, generation) VALUES (?, 1)", [(f"repo-{i}",) for i in range(7)]
+        )
+        db.commit()
+    finally:
+        db.close()
+    return hub
+
+
+@pytest.mark.parametrize(
+    "node,request_query,first_card,next_query",
+    [
+        ("unread", "", "unread-0", "offset=0&unread_offset=2&unread_only=1&claim_offset=0"),
+        (
+            "unread",
+            "unread_only=1&unread_offset=2",
+            "unread-2",
+            "offset=0&unread_offset=3&unread_only=1&claim_offset=0",
+        ),
+        ("unread", "unread_only=1&unread_offset=3", "unread-3", None),
+        ("claim", "", "claim-0", "offset=0&unread_offset=0&claim_offset=2&claim_only=1"),
+        ("claim", "claim_only=1&claim_offset=2", "claim-2", "offset=0&claim_offset=3&claim_only=1"),
+        (
+            "board",
+            "claim_only=1&claim_offset=1&unread_offset=9",
+            "claim-1",
+            "offset=0&claim_offset=3&unread_offset=3&claim_only=1",
+        ),
+        ("claim", "claim_only=1&claim_offset=3", "claim-3", None),
+        ("board", "unread_only=1&unread_offset=3", "unread-3", "offset=0&unread_offset=3&claim_offset=0&claim_only=1"),
+        ("board", "claim_only=1&claim_offset=3", "claim-3", "offset=0&unread_offset=0&claim_offset=3&unread_only=1"),
+        ("board", "claim_only=1&claim_offset=3&unread_offset=3", "claim-3", None),
+        ("board", "unread_only=1&claim_offset=3&unread_offset=3", "unread-3", None),
+    ],
+)
+def test_machine_card_continuations_respect_board_offset_cap(
+    machine_card_boundary, node, request_query, first_card, next_query
+):
+    filters = f"node={node}&all=1&sort=state"
+    status, _headers, page = _request(
+        machine_card_boundary, "GET", f"/view/machines?{filters}&{request_query}", headers=_bearer()
+    )
+    assert status == 200
+    assert f'data-node="board-{first_card}"' in page
+    assert page.count('class="machine-card"') == 2
+    match = re.search(r'class="fleet-more"><a href="([^"]+)"', page)
+    if next_query is None:
+        assert match is None, html.unescape(match[1]) if match else ""
+    else:
+        assert match is not None
+        next_url = urlsplit(html.unescape(match[1]))
+        assert next_url.path == "/view/machines"
+        assert parse_qs(next_url.query) == parse_qs(f"{filters}&{next_query}")
+
+
+def test_capped_machine_card_streams_leave_a_continuation_for_events(machine_card_boundary, monkeypatch):
+    monkeypatch.setattr(fleet_hub_status, "board_machine_page", lambda *_args, **_kwargs: (set(), [], True))
+    status, _headers, page = _request(
+        machine_card_boundary,
+        "GET",
+        "/view/machines?node=board&claim_only=1&claim_offset=3&unread_offset=3",
+        headers=_bearer(),
+    )
+    assert status == 200
+    match = re.search(r'class="fleet-more"><a href="([^"]+)"', page)
+    assert match is not None
+    next_url = urlsplit(html.unescape(match[1]))
+    assert next_url.path == "/view/machines"
+    assert parse_qs(next_url.query) == parse_qs("node=board&offset=3&claim_offset=3&unread_offset=3")
 
 
 def _insert_lease(conn, lease_id, *, expires_at, released_at=None, admitted_at="2026-01-01T00:00:00Z"):

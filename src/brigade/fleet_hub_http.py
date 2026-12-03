@@ -135,6 +135,9 @@ def _board_more_href(
         next_params["claim_only"] = ["1"]
     else:
         next_params.pop("claim_only", None)
+    for key in ("unread_offset", "claim_offset"):
+        if key in next_params:
+            next_params[key] = [str(fleet_hub_status.clamp_board_offset(next_params[key][0]))]
     rest = urlencode(next_params, doseq=True)
     return f"{path}?{rest}" if rest else path
 
@@ -910,6 +913,9 @@ def make_handler(
                 unread_ids = fleet_dashboard._machine_unread_candidates(
                     query_model, unread_counts, excluded_node_ids=excluded_node_ids
                 )
+                # A stream already at the cap cannot advance, even if more cards exist.
+                unread_can_continue = unread_offset < fleet_hub_status.BOARD_OFFSET_MAX
+                claim_can_continue = claim_offset < fleet_hub_status.BOARD_OFFSET_MAX
                 if claim_only_page:
                     render_runs = []
                     render_nodes = []
@@ -920,7 +926,7 @@ def make_handler(
                         node_id: unread_counts[node_id] for node_id in claim_ids if node_id in unread_counts
                     }
                     next_claim_offset = claim_offset + len(claim_ids)
-                    if next_claim_offset < len(claim_only_ids):
+                    if claim_can_continue and next_claim_offset < len(claim_only_ids):
                         more_href = _board_more_href(
                             path,
                             params,
@@ -928,7 +934,7 @@ def make_handler(
                             claim_offset=next_claim_offset,
                             claim_only_page=True,
                         )
-                    elif unread_offset < len(unread_ids):
+                    elif unread_can_continue and unread_offset < len(unread_ids):
                         more_href = _board_more_href(
                             path,
                             params,
@@ -971,9 +977,9 @@ def make_handler(
                     unread_room = max(0, room - len(selected_claim_ids))
                     consumed = len(unread_ids[unread_offset : unread_offset + unread_room])
                     next_unread_offset = unread_offset + consumed
-                    unread_more = next_unread_offset < len(unread_ids)
+                    unread_more = unread_can_continue and next_unread_offset < len(unread_ids)
                     next_claim_offset = claim_offset + len(selected_claim_ids)
-                    claim_more = next_claim_offset < len(claim_only_ids)
+                    claim_more = claim_can_continue and next_claim_offset < len(claim_only_ids)
                     if unread_more:
                         # Unread cards continue before the next event or claim-only page.
                         more_href = _board_more_href(

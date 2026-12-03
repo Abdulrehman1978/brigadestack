@@ -1,0 +1,1 @@
+- Keep unread and claim card continuation links within the Board offset limit so reaching the limit in one stream leaves any other available pages accessible.
