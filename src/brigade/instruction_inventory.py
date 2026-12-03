@@ -452,7 +452,9 @@ def discover(
     environ = os.environ if environ is None else environ
     repository_depth = _repository_depth(target)
     index, index_configured = _index_paths(target)
-    overrides = {_resolved(_expand(name, home, target)): override for name, override in config.files}
+    overrides: dict[Path, list[FileOverride]] = {}
+    for name, override in config.files:
+        overrides.setdefault(_resolved(_expand(name, home, target)), []).append(override)
     excluded = [_expand(name, home, target) for name in config.exclude]
     excluded_real = [_resolved(path) for path in excluded]
     excluded_plain = [Path(os.path.abspath(path)) for path in excluded]
@@ -694,7 +696,7 @@ def _build(
     config: InstructionsConfig,
     repository_depth: bool,
     index: set[Path],
-    overrides: dict[Path, FileOverride],
+    overrides: dict[Path, list[FileOverride]],
     openclaw_per_file: tuple[LoaderCap, ...],
     openclaw_user_caps: tuple[LoaderCap, ...],
     codex_cap: LoaderCap,
@@ -718,10 +720,8 @@ def _build(
         loaders.add(codex_cap.loader)
         caps.append(codex_cap)
 
-    requested = _merged_override(
-        [found for found in map(overrides.get, group.reals) if found is not None]
-        + [found for path in group.candidates if (found := overrides.get(_resolved(path))) is not None]
-    )
+    override_paths = group.reals | {_resolved(path) for path in group.candidates}
+    requested = _merged_override([entry for path in override_paths for entry in overrides.get(path, [])])
     # A rejected override is recorded but applies nothing.
     override = None if group.rejected else requested
     # One file reached by several per-name files keeps the smallest of their targets,

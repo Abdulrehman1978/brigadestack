@@ -9,6 +9,7 @@ import pytest
 
 from brigade import ingest, memory_care_journal as journal
 from brigade.cli import main
+from brigade.instruction_inventory import INSPECTION_CEILING
 from brigade.instruction_trim import CAP_REASON, MAX_MOVED_CARDS_PER_FILE
 from tests._home import set_home
 from tests._instruction_fixtures import field_workspace, refuse_subprocess
@@ -174,6 +175,102 @@ def test_interrupted_move_with_drift_requires_named_recovery(workspace, monkeypa
     assert command(target, capsys, "recover", decision)["recovery"][0]["phase"] == "abandoned"
     assert document.read_bytes() == FIXED + SECTION + APPEND
     assert not snapshot(cards)
+
+
+def test_swept_abandoned_move_does_not_block_later_staging(workspace, monkeypatch, capsys):
+    from brigade.memory_inbox_sweep import sweep
+
+    target, document, _, now = workspace
+    age(document, now)
+    with monkeypatch.context() as patch:
+
+        def interrupt(target, decision_id):
+            raise RuntimeError("interrupted after move preparation")
+
+        patch.setattr(journal, "finish_prepared", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted after move preparation"):
+            tend(target, capsys)
+    record = next((target / journal.JOURNAL_REL).iterdir())
+    card = next((target / "memory/cards/instructions").glob("*.md"))
+    edited = card.read_bytes() + b"Edited card.\n"
+    card.write_bytes(edited)
+    assert command(target, capsys, "recover", record.name)["recovery"][0]["phase"] == "abandoned"
+    assert document.read_bytes() == FIXED + SECTION
+    assert sweep(target)["decisions"] == [record.name]
+    assert not (record / "before/0.bin").exists()
+    assert row(tend(target, capsys))["action"] == "moved"
+    assert card.read_bytes() == edited
+
+
+def test_colliding_configured_path_preserves_live_cap_and_undo(workspace, capsys):
+    target, _, config, now = workspace
+    rel = "notes/extra.md"
+    document = target / rel
+    document.parent.mkdir(exist_ok=True)
+    document.write_bytes(FIXED + SECTION)
+    config.write_text(f'[instructions.files."{rel}"]\nclass = "append"\nlimit_bytes = 1500\n')
+    cards = target / "memory/cards/instructions"
+    cards.mkdir(parents=True)
+    for index in range(MAX_MOVED_CARDS_PER_FILE - 1):
+        (cards / f"notes-extra-md--seed-{index}.md").write_text(
+            f"---\ntags: [moved-instructions, moved]\nsource_file: {rel}\narchive: never\n---\nSynthetic.\n"
+        )
+
+    def extra_row():
+        return next(item for item in tend(target, capsys)["stages"]["instructions"]["files"] if item["path"] == rel)
+
+    age(document, now)
+    decision = extra_row()["decision_id"]
+    assert len(snapshot(cards)) == MAX_MOVED_CARDS_PER_FILE
+    other = target / "notes-extra.md"
+    other.write_bytes(b"# Separate document\n")
+    config.write_text(config.read_text() + '\n[instructions.files."notes-extra.md"]\nclass = "report"\n')
+    document.write_bytes(document.read_bytes() + APPEND)
+    now[0] += timedelta(days=1)
+    age(document, now)
+    before = document.read_bytes()
+    capped = extra_row()
+    assert capped["reason"] == capped["move_reason"] == CAP_REASON
+    assert capped["moved_cards"] == MAX_MOVED_CARDS_PER_FILE
+    assert document.read_bytes() == before
+    command(target, capsys, "undo", decision)
+    assert document.read_bytes() == FIXED + SECTION + APPEND
+    assert len(snapshot(cards)) == MAX_MOVED_CARDS_PER_FILE - 1
+    now[0] += timedelta(days=1)
+    age(document, now)
+    moved = extra_row()
+    assert moved["action"] == "moved"
+    assert moved["moved_cards"] == MAX_MOVED_CARDS_PER_FILE
+    assert len(snapshot(cards)) == MAX_MOVED_CARDS_PER_FILE
+    assert other.read_bytes() == b"# Separate document\n"
+
+
+def test_successive_undos_do_not_write_above_the_document_ceiling(workspace, capsys):
+    target, document, _, now = workspace
+    age(document, now)
+    first_id = row(tend(target, capsys))["decision_id"]
+    before_second = document.read_bytes() + APPEND
+    document.write_bytes(before_second)
+    now[0] += timedelta(days=1)
+    age(document, now)
+    second_id = row(tend(target, capsys))["decision_id"]
+    after_second = document.read_bytes()
+    filler = b"x" * (INSPECTION_CEILING - len(before_second) - 1) + b"\n"
+    document.write_bytes(after_second + filler)
+    command(target, capsys, "undo", second_id)
+    live = document.read_bytes()
+    assert live == before_second + filler
+    assert len(live) == INSPECTION_CEILING
+    cards = target / "memory/cards/instructions"
+    saved_cards = snapshot(cards)
+    saved_journal = snapshot(target / journal.JOURNAL_REL)
+    assert "file-too-large" in command(target, capsys, "undo", first_id, exit_code=1)
+    assert document.read_bytes() == live
+    assert snapshot(cards) == saved_cards
+    assert snapshot(target / journal.JOURNAL_REL) == saved_journal
+    document.write_bytes(before_second)
+    command(target, capsys, "undo", first_id)
+    assert document.read_bytes() == FIXED + SECTION + APPEND
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")

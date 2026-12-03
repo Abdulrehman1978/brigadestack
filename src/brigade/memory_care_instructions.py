@@ -595,6 +595,7 @@ def apply(
         return {"enabled": False}
     from . import instruction_moves
     from .instruction_moved_cards import FolderScan, scan as scan_moved_cards
+    from .instruction_trim import CAP_REASON, MAX_MOVED_CARDS_PER_FILE
 
     def scan_inventory(inventory: Inventory) -> FolderScan:
         if explicit:
@@ -639,14 +640,18 @@ def apply(
         }
         for row in rows:
             if row.get("decision_id") and (live := measured.get(row["path"])) is not None:
+                row.update({key: live[key] for key in ("bytes_after", "state", "pending_pointers") if key in live})
+    if explicit:
+        reported_counts = {row["path"]: row["moved_cards"] for row in rows if "moved_cards" in row}
+        for item in inventory.files:
+            source = _moved_card_source(item, target)
+            if source is not None and item.display in reported_counts:
+                scan.moved_counts[source] = reported_counts[item.display]
+        for row in rows:
+            if row.get("moved_cards", 0) >= MAX_MOVED_CARDS_PER_FILE:
+                row["move_reason"] = CAP_REASON
+            else:
                 row.pop("move_reason", None)
-                row.update(
-                    {
-                        key: live[key]
-                        for key in ("bytes_after", "state", "pending_pointers", "moved_cards", "move_reason")
-                        if key in live
-                    }
-                )
     reasons = {row["path"]: row["reason"] for row in rows if row.get("reason")}
     alerts = [
         *alert_lines(inventory, reasons=reasons if explicit else None),

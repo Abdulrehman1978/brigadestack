@@ -17,7 +17,7 @@ from .card_identity import mint_card_id
 from .inbox_lock import InboxLockTimeout
 from .instruction_inventory import INSPECTION_CEILING, REPORT_MARKER, InstructionFile, InstructionsConfig, discover
 from .instruction_inventory import _MARKER_LINES, load_instructions_config
-from .instruction_sections import POINTER_LINE, parse, pointer_spans
+from .instruction_sections import FILE_KEY, POINTER_LINE, parse, pointer_spans
 from .memory_care_plan import derived_fresh_until
 from .memory_cmd import MemoryCareConfig, _config_or_default
 from .memory_paths import read_only_pattern
@@ -173,6 +173,7 @@ class _History:
     held: set[str]
     held_cards: set[str]
     last_rewrite: datetime | None
+    keys: set[str]
 
 
 def _hold(entries: Any, key: str, today: date) -> set[str]:
@@ -186,12 +187,12 @@ def _hold(entries: Any, key: str, today: date) -> set[str]:
 def _history(
     target: Path, decisions: dict[str, dict[str, Any]], file: bytes, rel: str, key: str, today: date
 ) -> _History:
-    history = _History([], [], set(), set(), set(), None)
+    history = _History([], [], set(), set(), set(), None, {key})
     relevant = {}
     completed: set[str] = set()
     for decision_id, payload in decisions.items():
         meta = payload.get("instructions")
-        if not isinstance(meta, dict) or meta.get("file") != rel or meta.get("file_key") != key:
+        if not isinstance(meta, dict) or meta.get("file") != rel:
             continue
         phase = payload.get("phase")
         if phase == "prepared":
@@ -216,11 +217,30 @@ def _history(
             raise _Refused("record-invalid") from exc
 
     for decision_id, payload in relevant.items():
-        if payload["instructions"].get("role") != "move" or payload.get("kind") != "instructions":
+        meta = payload["instructions"]
+        if meta.get("role") != "move" or payload.get("kind") != "instructions":
             continue
+        recorded_key = meta.get("file_key")
+        if not isinstance(recorded_key, str) or FILE_KEY.fullmatch(recorded_key) is None or "--" in recorded_key:
+            raise _Refused("record-invalid")
+        history.keys.add(recorded_key)
         if payload["phase"] == "undone":
             continue
-        runs, pointers = _recorded(target, decision_id, payload, rel, key)
+        # A swept abandoned move left its original document in place. Any
+        # later pointer bearing its ID still requires the original evidence.
+        before_image = f"{journal.JOURNAL_REL}/{decision_id}/before/0.bin"
+        swept = payload.get("swept_images")
+        if (
+            payload["phase"] == "abandoned"
+            and decision_id.encode() not in file
+            and isinstance(swept, list)
+            and any(
+                isinstance(image, dict) and image.get("path") == before_image and image.get("live_path") == rel
+                for image in swept
+            )
+        ):
+            continue
+        runs, pointers = _recorded(target, decision_id, payload, rel, recorded_key)
         history.reserved_names.update(Path(run.card_rel).name for run in runs)
         if decision_id in completed and not any(
             value in file for value in [*(run.pointer[:-1] for run in runs), *(p.data for p in pointers)]
@@ -313,6 +333,8 @@ def _commit(
     decision_id: str,
     undoes: str | None = None,
 ) -> journal.Decision:
+    if len(after) > INSPECTION_CEILING:
+        raise _Refused("file-too-large")
     document = [journal.Change(rel, before, after)] if before != after else []
     if not document:
         metadata["append_guards"] = {rel: kernel.content_digest(before)}
@@ -378,11 +400,12 @@ def _tend_locked(
     before = _document_bytes(target, rel)
     folder = card_folder(target)
     now = _now()
-    live_count = instruction_moved_cards.count(target, file_key=file.key, source_name=rel)
     decisions = _decisions(target)
     if _unfinished(target, decisions):
         raise _Refused("recovery-required")
     history = _history(target, decisions, before, rel, file.key, today)
+    sources = {(key, rel) for key in history.keys}
+    live_count = min(trim.MAX_MOVED_CARDS_PER_FILE, sum(instruction_moved_cards.counts(target, sources).values()))
     taken = {path.name for path in folder.iterdir()} if folder.exists() else set()
     overflow = _overflow_cards(target, decisions, file.key, taken)
     named = {
@@ -397,7 +420,7 @@ def _tend_locked(
     preview = config.mode == "observe" or dry_run
     if live_count < trim.MAX_MOVED_CARDS_PER_FILE:
         cards = _cards(target, history.runs, history.pointers)
-        reconciled = repair.reconcile(before, history.runs, history.pointers, cards, file_key=file.key)
+        reconciled = repair.reconcile(before, history.runs, history.pointers, cards, file_key=frozenset(history.keys))
         lost = {path for path, reason in reconciled.kept if reason == "lost"}
         if lost:
             return {
@@ -406,6 +429,8 @@ def _tend_locked(
                 "lost_decisions": sorted({run.decision_id for run in history.runs if run.card_rel in lost}),
             }
         if reconciled.after != before or reconciled.remove_cards:
+            if len(reconciled.after) > INSPECTION_CEILING:
+                raise _Refused("file-too-large")
             if (
                 reconciled.after != before
                 and now.timestamp() - file.real_path.stat().st_mtime < config.quiet_minutes * 60
@@ -423,7 +448,11 @@ def _tend_locked(
                 decision_id=decision_id,
                 metadata=_metadata("reconcile", rel, file.key, completed=list(reconciled.completed)),
             )
-            return {"action": "reconciled", "decision_id": decision_id}
+            return {
+                "action": "reconciled",
+                "decision_id": decision_id,
+                "moved_cards": sum(instruction_moved_cards.counts(target, sources).values()),
+            }
     plan = trim.plan_append(
         doc,
         file_key=file.key,
@@ -503,7 +532,12 @@ def _tend_locked(
             pointers=[{"card": p.card_rel, "data": _base64(p.data), "separator": p.separator} for p in plan.added],
         ),
     )
-    return {**outcome, "action": "moved", "decision_id": decision_id}
+    return {
+        **outcome,
+        "action": "moved",
+        "decision_id": decision_id,
+        "moved_cards": min(trim.MAX_MOVED_CARDS_PER_FILE, live_count + len(plan.runs)),
+    }
 
 
 def restore(target: Path, decision: journal.Decision) -> journal.Decision:
@@ -526,7 +560,7 @@ def restore(target: Path, decision: journal.Decision) -> journal.Decision:
                 raise _Refused("record-invalid")
             config = load_instructions_config(target)
             inventory = discover(target, config)
-            file = next((item for item in inventory.files if item.key == key and item.display == rel), None)
+            file = next((item for item in inventory.files if item.real_path == target / rel), None)
             if (
                 file is None
                 or _document_path(file, target, _config_or_default(target), inventory.repository_depth) != rel

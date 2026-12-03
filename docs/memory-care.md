@@ -589,6 +589,8 @@ Always-loaded instruction files (`AGENTS.md`, `USER.md`, `TOOLS.md`, `MEMORY.md`
 
 **Moved cards are capped per file.** An explicit pass counts the live moved cards for the source while holding the document lock. A file that starts the pass at 50 moved cards reports `moved_card_cap_reached` when a move or overflow pointer is due, and the pass leaves the file, cards, and decision journal as they are. With the default move quota, a pass starting below 50 can take the count as high as 57. Undo frees the slots for the cards it removes. The count uses the card's `source_file` in workspace-relative POSIX form and fails closed when the card folder or a matching entry cannot be inspected.
 
+An undo that would exceed the 1 MiB inspection limit leaves the document and cards in place. Shorten unrelated content before retrying that undo.
+
 **Where it shows.**
 
 - `brigade memory care tend --stage instructions --dry-run --json` prints one row per file (display path, loaders, class, bytes, limit and its source, act-at, trim-to, state, and any overflow cards the file does not name yet), the planned action, and the loader totals.
