@@ -122,6 +122,15 @@ def scoped_entries(target: Path, entries: tuple[CareEntry, ...], scope: str | No
             raise ValueError("invalid care scope")
     except (OSError, ValueError):
         raise ValueError("--scope requires memory-reflect and a configured hub read scope") from None
+    from .memory_reflect_near import reflected_scopes
+
+    try:
+        allowed_scopes = reflected_scopes(target, scopes)
+    except OSError:
+        raise ValueError("could not read [reflect] scopes") from None
+    if scope not in allowed_scopes:
+        raise ValueError("--scope must be listed in [reflect] scopes")
+
     return tuple(replace(entry, reflect_scope=scope) if entry.kind == "reflect" else entry for entry in entries)
 
 
