@@ -1193,6 +1193,8 @@
         "telemetry-after-pressure",
         "ci-before-local-gates",
         "ci-after-local-gates",
+        "master-roster-before",
+        "master-roster-after",
         "status-before-projection",
         "status-after-projection",
         "messages-sealed",
@@ -1280,6 +1282,8 @@
         "telemetry-after-pressure",
         "ci-before-local-gates",
         "ci-after-local-gates",
+        "master-roster-before",
+        "master-roster-after",
         "status-before-projection",
         "status-after-projection",
         "messages-sealed",
@@ -1555,6 +1559,15 @@
       },
       "sources": [
         "telemetry-before-pressure"
+      ]
+    }
+  ],
+  "fleet_master_roster_revisions": [
+    {
+      "differences": {},
+      "sources": [
+        "fresh",
+        "master-roster-after"
       ]
     }
   ],

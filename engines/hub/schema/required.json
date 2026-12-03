@@ -341,6 +341,64 @@
         },
         "sql": "CREATE TABLE fleet_latest_status (scope_key TEXT NOT NULL, node_id TEXT NOT NULL, run_id TEXT NOT NULL, sequence INTEGER NOT NULL, digest TEXT NOT NULL, received_at TEXT, PRIMARY KEY (scope_key, run_id))"
       },
+      "fleet_master_roster_revisions": {
+        "autoincrement": false,
+        "checks": [
+          "revision BETWEEN 1 AND 9007199254740991"
+        ],
+        "column_order": [
+          "revision",
+          "document",
+          "digest",
+          "published_by",
+          "published_at"
+        ],
+        "columns": [
+          [
+            "digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "document",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "published_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "published_by",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "revision",
+            "INTEGER",
+            0,
+            null,
+            1,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {},
+        "sql": "CREATE TABLE fleet_master_roster_revisions (revision INTEGER PRIMARY KEY CHECK (revision BETWEEN 1 AND 9007199254740991), document TEXT NOT NULL, digest TEXT NOT NULL, published_by TEXT NOT NULL, published_at TEXT NOT NULL)"
+      },
       "fleet_mcp_reports": {
         "autoincrement": false,
         "checks": [],
@@ -20443,6 +20501,66 @@
           }
         },
         "sql": "CREATE TABLE fleet_machine_telemetry (node_id TEXT NOT NULL PRIMARY KEY, machine TEXT, observed_at TEXT NOT NULL, ttl_seconds INTEGER NOT NULL, status TEXT NOT NULL, load REAL, running TEXT NOT NULL, active_claims TEXT NOT NULL, usable_seats TEXT NOT NULL, credential_state TEXT NOT NULL, observed_id TEXT NOT NULL, updated_at TEXT NOT NULL)"
+      }
+    ],
+    "fleet_master_roster_revisions": [
+      {
+        "autoincrement": false,
+        "checks": [
+          "revision BETWEEN 1 AND 9007199254740991"
+        ],
+        "column_order": [
+          "revision",
+          "document",
+          "digest",
+          "published_by",
+          "published_at"
+        ],
+        "columns": [
+          [
+            "digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "document",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "published_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "published_by",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "revision",
+            "INTEGER",
+            0,
+            null,
+            1,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {},
+        "sql": "CREATE TABLE fleet_master_roster_revisions (revision INTEGER PRIMARY KEY CHECK (revision BETWEEN 1 AND 9007199254740991), document TEXT NOT NULL, digest TEXT NOT NULL, published_by TEXT NOT NULL, published_at TEXT NOT NULL)"
       }
     ],
     "fleet_mcp_reports": [

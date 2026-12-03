@@ -103,8 +103,53 @@ Use `--json` to get a `fills` list of seat names and
 environment values, and authentication references. The preview runs offline
 and writes no roster or other state.
 
-## Remaining work
+## Publish and fetch
 
-Follow-up work includes admin-only publication to the Hub, enrolled-node
-retrieval and a private last-known-good cache, runtime fill-only selection, and
-Hub-down behavior. Each machine resolves its own execution and sign-in.
+An administrator can publish a validated file to the configured Fleet Hub.
+
+```bash
+brigade fleet roster publish --file master-roster.json --expect-revision 0 --json
+```
+
+Use expected revision zero before the first publication. Each update declares
+the current Hub revision in `--expect-revision` and carries a higher
+revision in the file. An exact replay returns the original publication
+metadata, including its UTC timestamp. A competing write or a changed
+document at a committed revision returns HTTP 409. Publication metadata
+includes the revision, canonical SHA-256, time, and authenticated principal
+label `admin`.
+
+A machine with a current node enrollment can fetch the published roster.
+
+```bash
+brigade fleet roster fetch --json
+```
+
+The result reports `source` as `hub`, `cache`, or `local`, plus the
+cache age in seconds when available. A `local` result leaves the machine's
+local roster available and exits with status 1 to indicate that no master
+document was obtained. Fetch reads the node credential and the local node ID
+from the existing fleet enrollment configuration.
+
+The Hub exposes a bearer-authenticated `POST /master-roster` for the admin.
+Its JSON body contains integer `expected_revision` and `document`, a string
+containing the v1 JSON document. This preserves validation of duplicate
+document keys. An enrolled node reads `GET /master-roster` with its bearer
+and its ID in the `X-Brigade-Node-Id` header. The response includes the
+publication metadata, the authenticated `node_id`, and the `document` as a
+JSON object. The Rust Hub front end forwards both methods to the Python
+handler.
+
+The client keeps a private cache under the Brigade fleet configuration
+directory. It binds each record to the configured Hub URL, node ID, and
+enrollment credential using a keyed integrity check. The cache stores no
+bearer token. A last-known-good result is available for up to 15 minutes
+after the last successful fetch, during timeouts, transient connection
+failures, or HTTP 502, 503, and 504. Authorization refusal or loss of the
+published roster clears the matching cache. The client checks the document,
+digest, publisher metadata, and node ID before refreshing the cache. Updates
+refuse a revision below the cached revision or different content at the same
+revision.
+
+Publication and fetch are explicit operations. Preview remains available
+offline, and each machine owns its local execution and sign-in configuration.

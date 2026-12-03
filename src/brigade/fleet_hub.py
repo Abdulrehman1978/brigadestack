@@ -614,6 +614,7 @@ def _apply_schema(
     # tables only, and v9 canonicalizes provider aliases. Existing event,
     # claim, node, and active lease rows survive.
     conn.execute(_NODES_SCHEMA)
+    conn.execute(fleet_hub_schema_repair.MASTER_ROSTER_DDL)
     conn.execute(_CLOUD_LEASES_SCHEMA)
     conn.execute(_CLOUD_PROVIDER_STATE_SCHEMA)
     # v24 -> v25: an optional durable global limit override. An empty table

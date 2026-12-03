@@ -338,6 +338,18 @@ def databases(directory: Path):
         assert conn.execute("PRAGMA user_version").fetchone() == (51,)
         assert conn.execute("SELECT * FROM ci_local_gates").fetchall() == []
         yield "ci-after-local-gates", conn
+    # Existing v51 databases are valid until the Python startup repair adds
+    # the master roster table. The fresh and repaired table must match.
+    roster_path = directory / "master-roster-upgrade.db"
+    with closing(fleet_hub.init_db(roster_path)) as conn:
+        conn.execute("DROP TABLE fleet_master_roster_revisions")
+        conn.commit()
+        yield "master-roster-before", conn
+    with closing(fleet_hub.init_db(roster_path)) as conn, closing(sqlite3.connect(directory / "fresh.db")) as fresh:
+        assert conn.execute("SELECT * FROM fleet_master_roster_revisions").fetchall() == []
+        ddl = "SELECT sql FROM sqlite_schema WHERE name = 'fleet_master_roster_revisions'"
+        assert conn.execute(ddl).fetchone() == fresh.execute(ddl).fetchone()
+        yield "master-roster-after", conn
     # Existing v51 hubs are also readable by Rust before Python adds the
     # latest-status projection and its maintenance trigger.
     status_before_path = directory / "status-before-projection.db"
@@ -417,6 +429,7 @@ def generate(directory: Path) -> dict:
         for name, table in fresh["tables"].items()
         if name in snapshots["ci-before-local-gates"]["tables"]
         and name in snapshots["status-before-projection"]["tables"]
+        and name in snapshots["master-roster-before"]["tables"]
     }
     required["triggers"] = {
         name: trigger
