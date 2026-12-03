@@ -1649,6 +1649,11 @@ def test_block_only_reports_token_on_hash_initial_line_inside_quoted_text(push_r
     assert not list(custom_hook.parent.glob("pre-push.*.bak"))
 
 
+def test_outside_gate_lines_matches_literal_token():
+    raw = b"# push-gate\n# push gate\n# push-gatekeeper\n"
+    assert push_gate._outside_gate_lines(raw, []) == [1]
+
+
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
 def test_outside_gate_lines_scans_long_continuation_chain(tmp_path, newline):
     hook = tmp_path / "pre-push"
