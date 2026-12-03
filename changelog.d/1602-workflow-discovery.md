@@ -1,0 +1,1 @@
+- Add offline discovery of Claude Action declarations in a supplied GitHub Actions workflow revision, with bounded trigger and authentication declaration evidence.
