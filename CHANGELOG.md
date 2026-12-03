@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-02
+
+- Fleet placement and the Fleet Deck now give standalone agent reports zero session weight by default. Set `routing.agent_session_weight` to `1` to restore the full live-session floor.
+- Publish the seven stable npm packages from the release tag after verifying the published release assets, component attestation, and Python wheel for that tag.
+- Serialize stable npm releases, refuse to move latest backward, and bind each publish to its verified build artifact.
+- Retire the direct Code Graph evidence adapter and legacy executable lookup. Brigade v0.25 through v0.33 carried the warning in bundled source and count toward the adapter's separate in-tree deprecation promise. The published crate remains frozen at 0.4.0 on crates.io. Compose graph context and evidence with `brigade code context` and `brigade evidence search`.
+- Use the canonical `brigade-code-graph`, `brigade-code-graph-mcp`, and `brigade-evidence` binaries and override variables. Use `brigade mcp sync --rename-legacy-servers --write` to migrate old MCP catalog keys and matching bare commands. Historical release verification, ownership-checked setup and rollback, and existing evidence archives remain supported.
+- Show up to five recent Worklore campaigns and their stored member counts on the Command Deck Work page.
+- Refuse untrusted scanner profiles unless the launcher verifies Linux PID namespace containment. Report whole-tree cleanup only after the namespace init has exited.
+- Add `brigade fleet roster preview` to show which missing seats a master roster could fill and which need local execution setup.
+- Show an Open Center link on fleet machine cards when a node reports a valid configured Center URL.
+- Recover a pending owned verification receipt after a Hub disconnect without rerunning the gate or duplicating checkpoint events.
+- Add an opt-in holder-bound full verification command that carries local slot contention and its receipt reference into a Worklore prepared handoff.
+- Add caller-owned SQLite history for passive Claude Action run attempts and a bounded readout scoped to a trusted PR and head.
+- Add a fixture-backed native T3 diagnostic that reports admission, target reservation, interactive presence freshness, and execution outcome for one retained request.
+- Add an opt-in OpenClaw bundle hook that includes a compact Brigade work brief in the agent's bootstrap context.
+- Recover exact apply, watch, and tick plans in `work dispatch-show` from chained events and a separate digest-verified plan receipt when snapshots are unavailable.
+- Add a local preview of the usage-report consent prompt via `python -m brigade.consent_preview`. It prints the prompt without collecting an answer or sending data.
+- `brigade fleet sessions` shows available Rex session, block, and server metadata for sessions started in Rex.
+- Add `brigade run cloud land --staging-fork OWNER/REPO` to publish a Codex Cloud landing branch to a verified GitHub fork and open the pull request against upstream `main`. Retries check the recorded repository identities and refs, and can recover an already merged pull request after GitHub deletes the fork branch.
+- Complete Worklore items from landed GitHub squash and merge commits when the commit matches current required-check evidence and predecessor integrations.
+- Capture and verify the previous card bytes in bounded private journal storage before filing a handoff with checked causal lineage, and record the digest or explicit absence in the pending decision.
+- Add a read-only memory care rollback preview for card drafts with checked causal lineage and report later journal writes and live drift.
+- Require passing coordinator verification of the exact merged tree before checking, creating, or recovering a batch integration.
+- Fix a race where a Grok Bot job could appear in both active work and history in Command Deck when its state changed during a refresh.
+- Record per-task isolation requests in worker cassettes, including mixed batches, and report the configured sandbox when a standard Codex CLI invocation succeeds with an explicit mode.
+- Fleet Hub webhook dispatch scans a limited number of matching events per subscription per tick, so large backlogs of old claim expiries are processed across ticks.
+- Run Linux paired-live trial arms inside a delegated cgroup v2, reserve time for teardown within the cell deadline, and report when containment is unavailable or cannot be verified.
+- Wait for stdout and stderr EOF within the arm budget, report pipes left open by descendants, and stop promptly on stderr overflow or read errors.
+- Keep large code graph command output in the verification sidecar and let the push check evaluate existing oversized graph receipts within bounded read limits.
+- Keep required-check evidence tied to the named PR candidate and recheck its GitHub identities at the point of use.
+- Research doctor browser preflight JSON now shows configured lane and model labels and uses `session_ref_present` and `output_receipt_present` booleans for resumable evidence. Readiness decisions stay the same.
+- Show CI promotion, rollback, and hold history in Center Outcomes with the attested receipts from each committed decision.
+- Add a foreground Linux Fleet Hub trial to the new-user quickstart.
+- Add bounded `brigade fleet work list --all-pages` pagination with truncation reporting and a cursor to resume.
+- Fleet Hub ready, burn, and work-next candidates now respect dependency blockers and campaign ownership. Work next explains why it skipped an otherwise eligible item.
+- Managed Claude review collection accepts a repository-bound GitHub reader with public identity fallback disabled and reports GitHub read denials, deferrals, and budget exhaustion in partial observations.
+- Hub memory consolidation and verification preserve person-owned sections marked with HTML comment fences. Protected edits require a manual card edit or proposal review.
+- Show an eligible predecessor in the hub memory mirror after its successor retires, matching hub search.
+- Document the tested OpenClaw bundle configuration for repo-scoped recall and handoff drafts.
+- New workspaces start in Off mode after `brigade init` or `brigade operator quickstart`. Existing workspaces keep their configured mode, with Strict retained when the mode is missing.
+- Off mode stops passive Claude Code and Codex check observations, including unclassified observations. Manual signed receipts remain available in every mode.
+- Document how to share a Brigade user-store preference across repositories and control which clients can read it.
+- Document how two interactive Codex sessions inside a personal Rex server can pass a Brigade handoff.
+- Document tested Brigade handoff retrieval across separate Codex sessions in Herdr and Agent Deck.
+- Add a standalone checker for green PRs outside the merge queue, cancelled Workflow guard jobs, repeated T3 one-shot rearms, stale PR watches, and ended conductors without a wake.
+- Recognize stuck-work checker PR queue membership from the exact head in the main queue and deduplicate out-of-repository watch notices across passes.
+- Keep cross-repository GitHub PR watches visible as wakes without counting their activity as a gap in the BrigadeStack checker.
+- Add local PR holds to the stuck-work checker and recognize completion wakes for verified T3 remote delegates.
+- Keep stuck-work checker coverage when a merge-queue entry has a synthetic group commit or is waiting for one, using the queued pull request's head for membership checks.
+- Add a contributor command, `./scripts/verify-worktree`, to prepare a local development environment and record fresh worktree verification through Brigade.
+- Fix Windows published-artifact acceptance by checking the PyPI simple index and disabling pip's cache during installation.
+- Restore foreground code graph sync and fresh verification deltas on Windows when the managed engine includes the v0.32.1 writer lock fix.
+- Preserve completed code graph sync results and snapshot timings when baseline capture fails.
+- Add a trusted Worklore observer that binds GitHub required checks and predecessor integrations to the exact linked PR candidate.
+- Project bounded Claude Action job and artifact metadata from offline GitHub responses. Jobs retain attempt provenance, artifacts stay run-scoped, and incomplete listings and expiry remain explicit.
+- Add opt-in pinned Python source citations to local `brigade memory search` results using an operator-supplied manifest.
+
 ## [0.33.0] - 2026-11-29
 
 - Show the Codex instruction chain in doctor for an explicit working directory, including user and project files, overrides, configured fallback names, and cumulative UTF-8 byte counts.
@@ -4009,7 +4067,8 @@ Initial release.
 - OpenClaw adapter fragments and harness-aware doctor checks.
 - Experimental Hermes adapter fragments.
 
-[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.32.1...v0.33.0
 [0.32.1]: https://github.com/escoffier-labs/brigadestack/compare/v0.32.0...v0.32.1
 [0.32.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.31.0...v0.32.0

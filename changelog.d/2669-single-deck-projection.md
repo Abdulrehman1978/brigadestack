@@ -1,1 +1,0 @@
-- Fix a race where a Grok Bot job could appear in both active work and history in Command Deck when its state changed during a refresh.

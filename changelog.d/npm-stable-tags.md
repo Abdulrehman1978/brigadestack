@@ -1,2 +1,0 @@
-- Publish the seven stable npm packages from the release tag after verifying the published release assets, component attestation, and Python wheel for that tag.
-- Serialize stable npm releases, refuse to move latest backward, and bind each publish to its verified build artifact.

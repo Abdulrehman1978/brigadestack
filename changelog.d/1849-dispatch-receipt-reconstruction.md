@@ -1,1 +1,0 @@
-- Recover exact apply, watch, and tick plans in `work dispatch-show` from chained events and a separate digest-verified plan receipt when snapshots are unavailable.

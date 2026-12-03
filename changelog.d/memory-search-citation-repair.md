@@ -1,1 +1,0 @@
-- Add opt-in pinned Python source citations to local `brigade memory search` results using an operator-supplied manifest.

@@ -1,1 +1,0 @@
-- Show an eligible predecessor in the hub memory mirror after its successor retires, matching hub search.

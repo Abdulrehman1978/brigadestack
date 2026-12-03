@@ -1,1 +1,0 @@
-- Add a foreground Linux Fleet Hub trial to the new-user quickstart.

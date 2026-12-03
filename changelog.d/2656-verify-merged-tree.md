@@ -1,1 +1,0 @@
-- Require passing coordinator verification of the exact merged tree before checking, creating, or recovering a batch integration.

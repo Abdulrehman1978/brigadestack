@@ -1,1 +1,0 @@
-- Add an opt-in OpenClaw bundle hook that includes a compact Brigade work brief in the agent's bootstrap context.
