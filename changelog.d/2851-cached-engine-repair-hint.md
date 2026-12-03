@@ -1,0 +1,1 @@
+- Show a runnable engine repair command on source and direct installs when a verified compatible release manifest is cached. Link to the verified manifest instructions when the cache has no usable entry.

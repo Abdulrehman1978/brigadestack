@@ -1977,7 +1977,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		return fatalf(errw, "search: %s", err)
 	}
 	defer db.Close()
-	results, err := search(db, SearchOpts{Query: query, Source: values["source"], Collection: values["collection"], Kind: values["kind"], ActorType: values["actor-type"], From: values["from"], To: values["to"], Project: values["project"], Tags: values["tags"], Origin: values["origin"], Modality: values["modality"], TrustLabel: values["trust-label"], Limit: limit, CodeReference: codeReference})
+	results, err := search(db, SearchOpts{Query: query, Source: values["source"], Collection: values["collection"], Kind: values["kind"], ActorType: values["actor-type"], From: values["from"], To: values["to"], Project: values["project"], Tags: values["tags"], Origin: values["origin"], Modality: values["modality"], TrustLabel: values["trust-label"], Limit: limit, CodeReference: codeReference, rankedDiscovery: true})
 	if err != nil {
 		return fatalf(errw, "search: %s", err)
 	}
@@ -2002,6 +2002,7 @@ type SearchOpts struct {
 	IncludeRelated                                                      bool
 	IncludeArtifactText                                                 bool
 	CodeReference                                                       *CodeReference
+	rankedDiscovery                                                     bool // CLI and MCP ranked search only
 }
 
 // CodeReference is Brigade's strict v1 metadata contract. SourceSpan records
@@ -2210,6 +2211,8 @@ type SearchResult struct {
 	Origin            string `json:"origin,omitempty"`
 	Modality          string `json:"modality,omitempty"`
 	TrustLabel        string `json:"trust_label,omitempty"`
+
+	UntrustedHint *searchHint `json:"untrusted_hint,omitempty"`
 }
 
 func normalizedSearchLimit(limit int) int {
@@ -2242,9 +2245,13 @@ func searchCandidateLimit(limit int) int {
 // heavily filtered query may return fewer results than an exhaustive scan.
 func buildSearchQuery(opts SearchOpts) (string, []any) {
 	limit := normalizedSearchLimit(opts.Limit)
+	liveCandidate := liveDefaultItemPredicateFor("fi")
+	if opts.rankedDiscovery {
+		liveCandidate += " and " + excludeEncryptedCodexReasoning
+	}
 	candidateWhere := []string{
 		"item_fts match ?",
-		"exists(select 1 from items fi where fi.id = item_fts.item_id and " + liveDefaultItemPredicateFor("fi") + ")",
+		"exists(select 1 from items fi where fi.id = item_fts.item_id and " + liveCandidate + ")",
 	}
 	params := []any{ftsQuery(opts.Query)}
 	if opts.Source != "" {
@@ -2403,7 +2410,7 @@ func search(db *sql.DB, opts SearchOpts) ([]SearchResult, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := applySearchIntegrityWithVerifiedSnippets(db, results, opts.Query); err != nil {
+	if err := applySearchIntegrityWithVerifiedSnippets(db, results, opts.Query, opts.rankedDiscovery); err != nil {
 		return nil, err
 	}
 	return results, nil
@@ -3671,66 +3678,12 @@ func cmdRelationsBackfill(args []string, out, errw io.Writer) int {
 	return 0
 }
 
+const unresolvedRelationCountSQL = `select count(*) from relations where target_item_id is null and coalesce(target_external_id,'') != ''`
+
 func unresolvedRelationCount(db *sql.DB) int64 {
 	var n int64
-	_ = db.QueryRow(`select count(*) from relations where target_item_id is null and coalesce(target_external_id,'') != ''`).Scan(&n)
+	_ = db.QueryRow(unresolvedRelationCountSQL).Scan(&n)
 	return n
-}
-
-func cmdStats(args []string, out, errw io.Writer) int {
-	_, bools, rest, err := splitFlags(args, nil, map[string]bool{"json": true})
-	if err != nil {
-		return fatalf(errw, "stats: %s", err)
-	}
-	if len(rest) != 0 {
-		return fatalf(errw, "usage: "+program+" stats [--json]")
-	}
-	db, paths, err := openMigrated()
-	if err != nil {
-		return fatalf(errw, "stats: %s", err)
-	}
-	defer db.Close()
-	stats := archiveStats(db, paths)
-	if bools["json"] {
-		writeJSON(out, stats)
-	} else {
-		totals := stats["totals"].(map[string]any)
-		fmt.Fprintf(out, "sources=%v collections=%v items=%v artifacts=%v relations=%v unresolved_relations=%v db=%s\n",
-			totals["sources"], totals["collections"], totals["items"], totals["artifacts"], totals["relations"], totals["unresolved_relations"], paths.DBPath)
-	}
-	return 0
-}
-
-func archiveStats(db *sql.DB, paths Paths) map[string]any {
-	return map[string]any{
-		"generated_at":        time.Now().UTC().Format(time.RFC3339Nano),
-		"db_path":             paths.DBPath,
-		"db_size_bytes":       fileSize(paths.DBPath),
-		"totals":              archiveTotals(db),
-		"by_source":           queryMaps(db, `select s.kind as source_kind, count(i.id) as items from sources s left join items i on i.source_id = s.id group by s.kind order by s.kind`),
-		"by_item_kind":        queryMaps(db, `select kind, count(*) as items from items group by kind order by items desc, kind`),
-		"by_actor_type":       queryMaps(db, `select coalesce(a.type,'') as actor_type, count(i.id) as items from items i left join actors a on a.id = i.actor_id group by coalesce(a.type,'') order by items desc, actor_type`),
-		"by_collection_kind":  queryMaps(db, `select c.kind as collection_kind, count(i.id) as items from collections c left join items i on i.collection_id = c.id group by c.kind order by items desc, collection_kind`),
-		"by_day":              queryMaps(db, `select substr(coalesce(created_at,''),1,10) as day, count(*) as items from items group by day order by day desc limit 60`),
-		"recent_imports":      queryMaps(db, `select source_kind, source_path, source_hash, completed_at, item_count, warning_count from imports order by completed_at desc limit 10`),
-		"scan_manifest_total": scalarInt(db, `select count(*) from source_scans`),
-	}
-}
-
-func archiveTotals(db *sql.DB) map[string]any {
-	return map[string]any{
-		"sources":               scalarInt(db, `select count(*) from sources`),
-		"collections":           scalarInt(db, `select count(*) from collections`),
-		"actors":                scalarInt(db, `select count(*) from actors`),
-		"items":                 scalarInt(db, `select count(*) from items`),
-		"events":                scalarInt(db, `select count(*) from events`),
-		"artifacts":             scalarInt(db, `select count(*) from artifacts`),
-		"relations":             scalarInt(db, `select count(*) from relations`),
-		"unresolved_relations":  unresolvedRelationCount(db),
-		"imports":               scalarInt(db, `select count(*) from imports`),
-		"warnings":              scalarInt(db, `select count(*) from import_warnings`),
-		"source_scan_manifests": scalarInt(db, `select count(*) from source_scans`),
-	}
 }
 
 func cmdCompact(args []string, out, errw io.Writer) int {

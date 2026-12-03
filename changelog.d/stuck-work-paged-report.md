@@ -1,0 +1,1 @@
+- Read open PRs in up to three fresh pages of ten during report-only stuck-work checks. Apply still uses one exact-head snapshot.

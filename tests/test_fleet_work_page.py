@@ -105,18 +105,22 @@ def test_work_page_dashboard_access_keeps_work_api_contract(tmp_path, monkeypatc
         conn = fleet_hub.open_db(db)
         try:
             store.create_item(conn, {"title": "Ordinary task", "kind": "fleet"}, actor_id="operator")
+            _campaign(conn, "sample")
         finally:
             conn.close()
         status, _, body = _request(hub, "/deck/work")
         assert status == 401 and "brigade fleet enroll" in body
+        assert "sample/repo-0" not in body
         cookie = _cookie(hub)
         status, headers, body = _request(hub, "/deck/work", headers=cookie)
         assert status == 200
         assert "Ordinary task" in body
+        assert "sample/repo-0" in _campaign_section(body)
         assert "Content-Security-Policy" in headers
         assert headers["Cache-Control"] == "no-store"
         assert _request(hub, "/work/items", headers=cookie)[0] == 401
-        assert _request(hub, "/deck/work", headers=_bearer())[0] == 200
+        status, _, body = _request(hub, "/deck/work", headers=_bearer())
+        assert status == 200 and "sample/repo-0" in _campaign_section(body)
 
 
 def _render(page):
@@ -129,7 +133,7 @@ def _campaign_section(body):
     return re.search(r'<section [^>]*aria-labelledby="work-campaigns">.*?</section>', body, re.S)[0]
 
 
-def test_work_page_renders_canonical_campaign_counts_and_escapes_title(tmp_path):
+def test_work_page_renders_canonical_campaign_counts_and_escapes_stored_text(tmp_path):
     from brigade import fleet_work_page
 
     payload = '<img src=x onerror="alert(1)">'
@@ -152,6 +156,13 @@ def test_work_page_renders_canonical_campaign_counts_and_escapes_title(tmp_path)
                     "archived",
                 ),
             )
+            # Stored membership may predate today's repository-name validation.
+            stored_repo = "sample/repo-" + payload
+            with conn:
+                conn.execute(
+                    "UPDATE work_campaign_members SET repo = ? WHERE campaign_key = ? AND repo = ?",
+                    (stored_repo, "sample", "sample/repo-0"),
+                )
             canonical = campaigns.show_campaign(conn, "sample")["campaign"]["summary"]
             assert fleet_work_page.load_page(conn)["campaigns"][0]["summary"] == canonical
         finally:
@@ -160,6 +171,19 @@ def test_work_page_renders_canonical_campaign_counts_and_escapes_title(tmp_path)
         assert status == 200
         section = _campaign_section(body)
         assert html.escape(payload) in section and payload not in section
+        rows = dict(_campaign_repo_rows(section))
+        assert rows == {
+            stored_repo: "unowned",
+            "sample/repo-1": "in flight",
+            "sample/repo-2": "awaiting gate",
+            "sample/repo-3": "attempt limited",
+            "sample/repo-4": "blocked",
+            "sample/repo-5": "completed",
+            "sample/repo-6": "completed",
+            "sample/repo-7": "canceled",
+            "sample/repo-8": "archived",
+        }
+        assert "omitted" not in section
         assert not any(tag == "img" or "onerror" in attrs for tag, attrs in _Markup(section).tags)
         for label in (
             "9 members",
@@ -175,6 +199,32 @@ def test_work_page_renders_canonical_campaign_counts_and_escapes_title(tmp_path)
         ):
             assert label in section
         assert not any(tag in {"a", "button", "form"} for tag, _ in _Markup(section).tags)
+
+
+def _campaign_repo_rows(section):
+    return [
+        (html.unescape(repo), html.unescape(status))
+        for repo, status in re.findall(
+            r'<li><code>(.*?)</code> · <span class="station-meta">(.*?)</span></li>', section
+        )
+    ]
+
+
+def test_work_page_campaign_repository_limit_and_order(tmp_path):
+    from brigade import fleet_work_page
+
+    conn = fleet_hub.init_db(tmp_path / "fleet.db")
+    try:
+        _campaign(conn, "sample", states=("ready",) * 12)
+        page = fleet_work_page.load_page(conn)
+        assert page["campaigns"][0]["summary"]["unowned"] == 12
+        section = _campaign_section(_render(page))
+        assert _campaign_repo_rows(section) == [
+            (f"sample/repo-{index}", "unowned") for index in (0, 1, 10, 11, 2, 3, 4, 5, 6, 7)
+        ]
+        assert "2 repositories omitted." in section
+    finally:
+        conn.close()
 
 
 def test_work_page_campaign_cap_and_order(tmp_path):
@@ -216,6 +266,7 @@ def test_work_page_reads_tasks_and_campaign_counts_from_one_snapshot(tmp_path, m
         page = fleet_work_page.load_page(reader)
         assert next(item for item in page["items"] if item["work_id"] == member_id)["status"] == "verifying"
         assert page["campaigns"][0]["summary"]["awaiting_gate"] == 1
+        assert _campaign_repo_rows(_campaign_section(_render(page))) == [("sample/repo-0", "awaiting gate")]
         assert campaigns.show_campaign(reader, "sample")["campaign"]["summary"]["completed"] == 1
         assert not reader.in_transaction
     finally:
@@ -228,6 +279,7 @@ def test_work_page_keeps_tasks_when_campaign_rollup_is_unavailable(tmp_path):
         conn = fleet_hub.open_db(db)
         try:
             store.create_item(conn, {"title": "Stored task remains visible", "kind": "fleet"}, actor_id="operator")
+            _campaign(conn, "sample")
             with conn:
                 conn.execute("DROP TABLE work_campaign_members")
                 conn.execute("DROP TABLE work_campaigns")
@@ -235,7 +287,9 @@ def test_work_page_keeps_tasks_when_campaign_rollup_is_unavailable(tmp_path):
             conn.close()
         status, _, body = _request(hub, "/deck/work", headers=_bearer())
         assert status == 200 and "Stored task remains visible" in body
-        assert "Campaign summaries unavailable" in _campaign_section(body)
+        section = _campaign_section(body)
+        assert "Campaign summaries unavailable" in section
+        assert "sample/repo-0" not in section
 
 
 def test_work_page_keeps_tasks_when_stored_campaign_offer_is_invalid(tmp_path):

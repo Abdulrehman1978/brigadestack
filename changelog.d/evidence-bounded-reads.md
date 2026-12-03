@@ -1,0 +1,1 @@
+- Bound evidence stats and session listing reads. JSON reports include `timed_out` and retain completed results when the budget expires.
