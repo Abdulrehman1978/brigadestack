@@ -138,6 +138,7 @@ def invoke(tmp_path, monkeypatch, capsys):
         extra=(),
         remaining=4999,
         page=False,
+        replay_pages=None,
         writes_ok=True,
         entry_change=None,
         repo_change=None,
@@ -156,6 +157,7 @@ def invoke(tmp_path, monkeypatch, capsys):
         }
         repo.update(repo_change or {})
         calls = []
+        replay = iter(replay_pages or ())
 
         def subprocess_run(argv, **kwargs):
             calls.append(argv)
@@ -164,7 +166,14 @@ def invoke(tmp_path, monkeypatch, capsys):
                 assert kwargs["env"]["OCTOPOOL_FRESH"] == "1"
                 assert "graphql" in argv
                 assert any(arg.startswith("query=\nquery(") for arg in argv)
-                value = {"data": {"repository": repo, "rateLimit": {"remaining": remaining, "cost": 1}}}
+                if replay_pages is None:
+                    value = {"data": {"repository": repo, "rateLimit": {"remaining": remaining, "cost": 1}}}
+                else:
+                    value = next(replay)
+                    if isinstance(value, subprocess.TimeoutExpired):
+                        raise value
+                    if value is None:
+                        return subprocess.CompletedProcess(argv, 1, "", "replayed HTTP 502")
             elif argv[0] == "t3":
                 value = {"thread": threads[argv[-1]]}
             else:
@@ -216,6 +225,153 @@ def codes(result):
 
 def mutations(calls):
     return [argv for argv in calls if argv[0] == "gh"]
+
+
+def replay_page(prs, *, more=False, cursor=None, first=False, cost=1, remaining=4999, **repo_fields):
+    """Construct a mock response with injected quota values."""
+    return {
+        "data": {
+            "repository": {
+                "nameWithOwner": REPO,
+                **({"mergeQueue": merge_queue()} if first else {}),
+                "pullRequests": {"pageInfo": {"hasNextPage": more, "endCursor": cursor}, "nodes": prs},
+                **repo_fields,
+            },
+            "rateLimit": {"remaining": remaining, "cost": cost, "resetAt": NOW},
+        }
+    }
+
+
+@pytest.mark.parametrize("total", [0, 3, 20, 30, 31])
+def test_report_replay_visits_each_pr_within_page_and_total_bounds(invoke, total):
+    run, _ = invoke
+    scoped = min(total, 30)
+    starts = list(range(0, scoped, 10)) or [0]
+    pages = [
+        replay_page(
+            [pr(number) for number in range(start + 1, min(start + 10, scoped) + 1)],
+            more=start + 10 < total,
+            cursor=f"cursor-{start + 10}" if scoped else None,
+            first=start == 0,
+            cost=2 + start // 10,
+            remaining=4990 - start,
+        )
+        for start in starts
+    ]
+    code, result, calls = run([], replay_pages=pages)
+    assert code == (2 if total > 30 else 0)
+    assert result["coverage_complete"] is (total <= 30)
+    assert ("pr_page_truncated" in codes(result)) is (total > 30)
+    assert result["prs_scanned"] == scoped
+    assert {item["pr"] for item in result["findings"] if item["code"] == "green_without_queue"} == set(
+        range(1, scoped + 1)
+    )
+    assert result["rate_limit"] == {
+        "cost": sum(range(2, len(pages) + 2)),
+        "remaining": 4990 - starts[-1],
+        "resetAt": NOW,
+    }
+    reads = [argv for argv in calls if argv[0] == "octopool"]
+    assert len(reads) == len(pages)
+    for start, argv in zip(starts, reads, strict=True):
+        assert {"prLimit=10", "limit=30", f"includeQueue={str(start == 0).lower()}"} <= set(argv)
+        assert [arg for arg in argv if arg.startswith("after=")] == ([f"after=cursor-{start}"] if start else [])
+        assert "Cache-Control: no-cache" in argv
+        query = next(arg for arg in argv if arg.startswith("query="))
+        assert "orderBy: {field: CREATED_AT, direction: ASC}" in query
+        assert "mergeQueue(branch: $base) @include(if: $includeQueue)" in query
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize(
+    ("case", "reads"),
+    [
+        ("missing-cursor", 1),
+        ("repeated-cursor", 2),
+        ("duplicate-number", 2),
+        ("duplicate-id", 2),
+        ("wrong-repository", 2),
+        ("http-error", 2),
+        ("simulated-timeout", 2),
+    ],
+)
+def test_report_replay_withholds_snapshot_on_failed_page(invoke, case, reads):
+    run, _ = invoke
+    first = replay_page([pr(n) for n in range(1, 11)], first=True, more=True, cursor="next")
+    later = replay_page([pr(11)])
+    repo = later["data"]["repository"]
+    if case == "missing-cursor":
+        del first["data"]["repository"]["pullRequests"]["pageInfo"]["endCursor"]
+    elif case == "repeated-cursor":
+        repo["pullRequests"]["pageInfo"] = {"hasNextPage": True, "endCursor": "next"}
+    elif case == "duplicate-number":
+        repo["pullRequests"]["nodes"] = [pr(1, id="another-pr")]
+    elif case == "duplicate-id":
+        repo["pullRequests"]["nodes"] = [pr(11, id="pr-1")]
+    elif case == "wrong-repository":
+        repo["nameWithOwner"] = "outside/other"
+    elif case == "http-error":
+        later = None
+    else:
+        # Inject a timeout as a replay outcome. No clock time or live latency is measured.
+        later = subprocess.TimeoutExpired("octopool", 20)
+    code, result, calls = run([], replay_pages=[first, later])
+    assert code == 2
+    assert not result["coverage_complete"]
+    assert result["prs_scanned"] == 0
+    assert "github_snapshot_unavailable" in codes(result)
+    assert "green_without_queue" not in codes(result)
+    assert sum(argv[0] == "octopool" for argv in calls) == reads
+    assert not mutations(calls)
+
+
+@pytest.mark.parametrize("more", [False, True])
+def test_report_replay_marks_later_quota_floor_incomplete(invoke, more):
+    run, _ = invoke
+    pages = [
+        replay_page([pr(n) for n in range(1, 11)], first=True, more=True, cursor="next", cost=2, remaining=300),
+        replay_page([pr(n) for n in range(11, 21)], more=more, cursor="last", cost=3, remaining=299),
+    ]
+    code, result, calls = run([], replay_pages=pages)
+    assert code == 2
+    assert not result["coverage_complete"]
+    assert result["prs_scanned"] == (0 if more else 20)
+    assert "github_quota_low_or_unknown" in codes(result)
+    assert result["rate_limit"]["cost"] == 5
+    assert result["rate_limit"]["remaining"] == 299
+    assert sum(argv[0] == "octopool" for argv in calls) == 2
+
+
+def test_report_replay_uses_first_page_queue_and_holds_on_later_pages(invoke):
+    run, _ = invoke
+    pages = [
+        replay_page(
+            [pr(n) for n in range(1, 11)], first=True, more=True, cursor="next", mergeQueue=merge_queue(queue_entry(11))
+        ),
+        replay_page([pr(11), pr(12)]),
+    ]
+    code, result, calls = run([], replay_pages=pages, extra=("--hold-pr", "12"))
+    assert code == 0
+    assert result["coverage_complete"]
+    assert {item["code"] for item in result["findings"] if item["pr"] == 12} == {"pr_held"}
+    assert all(item["pr"] != 11 for item in result["findings"])
+    assert not mutations(calls)
+
+
+def test_apply_enqueues_from_one_exact_head_snapshot(invoke):
+    run, _ = invoke
+    code, result, calls = run([pr()], extra=("--apply", "--allow-pr", f"1:{HEAD}"))
+    assert code == 0
+    assert result["coverage_complete"]
+    assert result["prs_scanned"] == 1
+    assert "queue_repair_enqueued" in codes(result)
+    (read,) = [argv for argv in calls if argv[0] == "octopool"]
+    assert "limit=30" in read
+    query = next(arg for arg in read if arg.startswith("query="))
+    assert "orderBy: {field: UPDATED_AT, direction: DESC}" in query
+    assert "pullRequests(first: $limit," in query
+    assert not any(arg.startswith("after=") for arg in read)
+    assert len(mutations(calls)) == 1  # The runner checks the mutation's expectedHeadOid.
 
 
 def test_green_and_held_reports_time_with_one_read_and_no_write(invoke):

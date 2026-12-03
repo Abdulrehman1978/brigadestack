@@ -26,6 +26,7 @@ GATES = {
 THREAD_LIMIT = 20
 SCHEDULE_LIMIT = 500
 PR_LIMIT = 30
+REPORT_PR_PAGE_SIZE = 10
 STATE_LIMIT = 2048
 QUOTA_FLOOR = 300
 STALE_AFTER = timedelta(minutes=30)
@@ -44,22 +45,7 @@ ACTIONS_PATH = re.compile(
     r"(?:/attempts/(?P<attempt>[1-9][0-9]*))?(?:/job/(?P<job>[1-9][0-9]*))?"
 )
 PR_URL = f"https://{HOST}/{REPO}/pull/"
-READ_QUERY = """
-query($owner: String!, $name: String!, $base: String!, $limit: Int!) {
-  rateLimit { cost remaining resetAt }
-  repository(owner: $owner, name: $name) {
-    nameWithOwner autoMergeAllowed squashMergeAllowed
-    mergeQueue(branch: $base) {
-      configuration { mergeMethod }
-      entries(first: $limit) {
-        pageInfo { hasNextPage }
-        nodes { state enqueuedAt pullRequest { id number baseRefName headRefOid } }
-      }
-    }
-    pullRequests(first: $limit, states: OPEN, baseRefName: $base,
-                 orderBy: {field: UPDATED_AT, direction: DESC}) {
-      pageInfo { hasNextPage }
-      nodes {
+PR_QUERY_FIELDS = """      nodes {
         id number url state baseRefName isDraft updatedAt headRefOid
         isCrossRepository isInMergeQueue isMergeQueueEnabled
         authorAssociation headRepository { nameWithOwner }
@@ -95,6 +81,45 @@ query($owner: String!, $name: String!, $base: String!, $limit: Int!) {
   }
 }
 """
+READ_QUERY = (
+    """
+query($owner: String!, $name: String!, $base: String!, $limit: Int!) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) {
+    nameWithOwner autoMergeAllowed squashMergeAllowed
+    mergeQueue(branch: $base) {
+      configuration { mergeMethod }
+      entries(first: $limit) {
+        pageInfo { hasNextPage }
+        nodes { state enqueuedAt pullRequest { id number baseRefName headRefOid } }
+      }
+    }
+    pullRequests(first: $limit, states: OPEN, baseRefName: $base,
+                 orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage }
+"""
+    + PR_QUERY_FIELDS
+)
+REPORT_QUERY = (
+    """
+query($owner: String!, $name: String!, $base: String!, $limit: Int!,
+      $prLimit: Int!, $after: String, $includeQueue: Boolean!) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    mergeQueue(branch: $base) @include(if: $includeQueue) {
+      configuration { mergeMethod }
+      entries(first: $limit) {
+        pageInfo { hasNextPage }
+        nodes { state enqueuedAt pullRequest { id number baseRefName headRefOid } }
+      }
+    }
+    pullRequests(first: $prLimit, after: $after, states: OPEN, baseRefName: $base,
+                 orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+"""
+    + PR_QUERY_FIELDS
+)
 ENQUEUE_MUTATION = """
 mutation($input: EnqueuePullRequestInput!) {
   enqueuePullRequest(input: $input) {
@@ -228,51 +253,117 @@ def command(argv, *, env=None, body=None, expect_json=True, timeout=20):
     return None
 
 
-def read_github(report):
-    env = {**os.environ, "OCTOPOOL_NO_FALLBACK": "1", "OCTOPOOL_FRESH": "1"}
-    try:
-        payload = command(
-            [
-                "octopool",
-                "gh",
-                "api",
-                "graphql",
-                "--hostname",
-                HOST,
-                "--method",
-                "POST",
-                "--header",
-                "Cache-Control: no-cache",
-                "-f",
-                f"query={READ_QUERY}",
-                "-f",
-                f"owner={OWNER}",
-                "-f",
-                f"name={NAME}",
-                "-f",
-                f"base={BASE}",
-                "-F",
-                f"limit={PR_LIMIT}",
-            ],
-            env=env,
+def github_read(query, *fields):
+    payload = command(
+        [
+            "octopool",
+            "gh",
+            "api",
+            "graphql",
+            "--hostname",
+            HOST,
+            "--method",
+            "POST",
+            "--header",
+            "Cache-Control: no-cache",
+            "-f",
+            f"query={query}",
+            "-f",
+            f"owner={OWNER}",
+            "-f",
+            f"name={NAME}",
+            "-f",
+            f"base={BASE}",
+            "-F",
+            f"limit={PR_LIMIT}",
+            *fields,
+        ],
+        env={**os.environ, "OCTOPOOL_NO_FALLBACK": "1", "OCTOPOOL_FRESH": "1"},
+    )
+    return obj(payload.get("data"))
+
+
+def github_repository(data):
+    repo = obj(data.get("repository"))
+    if str(repo.get("nameWithOwner", "")).casefold() != REPO:
+        raise SourceError("repository identity could not be verified")
+    return repo
+
+
+def github_quota_ok(report):
+    remaining = report.quota.get("remaining")
+    if type(remaining) is int and remaining >= QUOTA_FLOOR:
+        return True
+    report.gap("github_quota_low_or_unknown", "GitHub quota is low or unavailable. Wait for reset.", floor=QUOTA_FLOOR)
+    return False
+
+
+def report_pr_pages(report):
+    first_repo = {}
+    prs = []
+    cursors = set()
+    after = []
+    cost = 0
+    page_count = PR_LIMIT // REPORT_PR_PAGE_SIZE
+    for index in range(page_count):
+        data = github_read(
+            REPORT_QUERY,
+            "-F",
+            f"prLimit={REPORT_PR_PAGE_SIZE}",
+            "-F",
+            f"includeQueue={'true' if index == 0 else 'false'}",
+            *after,
         )
-        data = obj(payload.get("data"))
-        repo = obj(data.get("repository"))
-        if str(repo.get("nameWithOwner", "")).casefold() != REPO:
-            raise SourceError("repository identity could not be verified")
-        prs, truncated = connection(repo.get("pullRequests"))
+        quota = obj(data.get("rateLimit"))
+        page_cost = quota.get("cost")
+        if type(page_cost) is not int or page_cost < 0:
+            cost = None
+        elif cost is not None:
+            cost += page_cost
+        report.quota = {**quota, "cost": cost}
+        quota_ok = github_quota_ok(report)
+
+        repo = github_repository(data)
+        if index == 0:
+            first_repo = repo
+        pulls = obj(repo.get("pullRequests"))
+        page, more = connection(pulls)
+        if len(page) > REPORT_PR_PAGE_SIZE:
+            raise SourceError("PR page exceeds the requested size")
+        prs.extend(page)
+        if len(unique_pr_rows(report, prs)) != len(prs):
+            raise SourceError("PR pages contain duplicate identities")
+        if not more:
+            return first_repo, prs, False
+
+        cursor = obj(pulls.get("pageInfo")).get("endCursor")
+        if not page or not isinstance(cursor, str) or not cursor.strip() or cursor in cursors:
+            raise SourceError("PR page cursor is absent or repeated, or the page is empty")
+        if index + 1 < page_count and not quota_ok:
+            return {}, [], False
+        cursors.add(cursor)
+        after = ["-f", f"after={cursor}"]
+    return first_repo, prs, True
+
+
+def read_github(report, *, paged=False):
+    try:
+        if paged:
+            repo, prs, truncated = report_pr_pages(report)
+        else:
+            data = github_read(READ_QUERY)
+            repo = github_repository(data)
+            prs, truncated = connection(repo.get("pullRequests"))
+            report.quota = obj(data.get("rateLimit"))
     except SourceError as exc:
         report.gap("github_snapshot_unavailable", "Check the fresh Octopool GitHub route.", error=str(exc))
         return {}, []
-    report.quota = obj(data.get("rateLimit"))
     report.prs_scanned = len(prs)
     if truncated:
-        report.gap("pr_page_truncated", "Open main PRs exceed the single-page limit.", limit=PR_LIMIT)
-    remaining = report.quota.get("remaining")
-    if type(remaining) is not int or remaining < QUOTA_FLOOR:
-        report.gap(
-            "github_quota_low_or_unknown", "GitHub quota is low or unavailable. Wait for reset.", floor=QUOTA_FLOOR
-        )
+        limit_name = "report page limit" if paged else "single-page limit"
+        report.gap("pr_page_truncated", f"Open main PRs exceed the {limit_name}.", limit=PR_LIMIT)
+    if not paged:
+        github_quota_ok(report)
     return repo, prs
 
 
@@ -1229,7 +1320,7 @@ def main(argv=None, *, clock=utc_now):
     held_prs = {int(item) for item in args.hold_pr}
 
     report = Report(clock())
-    repo, nodes = read_github(report)
+    repo, nodes = read_github(report, paged=not args.apply)
     entries = branch_queue_entries(report, repo, nodes)
     queue_enabled = repo.get("mergeQueue") is not None
     prs = {}
