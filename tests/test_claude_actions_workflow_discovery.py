@@ -84,6 +84,8 @@ def test_indirect_references_preserve_uncertainty(document: dict[str, object], k
         workflow({"uses": ACTION}),
         workflow({"uses": ACTION + "@${{ inputs.ref }}"}),
         workflow({"uses": ACTION + "@refs//main"}),
+        workflow({"uses": ACTION + "@v1@extra"}),
+        {"on": "push", "jobs": {"call": {"uses": "example/other/.github/workflows/child.yml@main@extra"}}},
         workflow({"uses": ACTION + "@v1", "run": "example"}),
         workflow({"with": {"uses": ACTION + "@v1"}}),
     ],

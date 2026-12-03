@@ -184,7 +184,10 @@ def _reference_kind(value: object, scan: _Scan, *, job: bool = False) -> RefKind
     if not job and _DOCKER.fullmatch(value):
         return None
 
-    target, _, ref = value.partition("@")
+    if value.count("@") != 1:
+        scan.malformed = True
+        return None
+    target, ref = value.split("@", 1)
     parts = target.split("/", 2)
     repository = _repository("/".join(parts[:2]))
     if repository is None or not _safe_path(target) or not _valid_ref(ref):
