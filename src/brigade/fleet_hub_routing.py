@@ -12,16 +12,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
 
 from . import fleet_hub, fleet_hub_policy, fleet_policy, fleet_quota, fleet_status_sessions, task_roles
+from . import fleet_hub_worker_route as worker_route
 from .fleet_center_links import validate_center_url
 from .fleet_hub import FleetHubConflict, FleetHubError, FleetHubForbidden
 from .fleet_hub_status import machine_center_urls, store_machine_center_url
+from .fleet_hub_worker_route import worker_route_proof as worker_route_proof
 from .fleet_model_roster import canonical_json
 
 
@@ -541,23 +542,6 @@ def _chain(start: str | None, records: Mapping[str, Any], field: str) -> list[st
     return ordered
 
 
-def _request_digest(request: Mapping[str, Any]) -> str:
-    material = {
-        "consumer": request.get("consumer"),
-        "repo_identity": request.get("repo_identity"),
-        "session_id": request.get("session_id"),
-        "origin": request.get("origin"),
-        "workload": request.get("workload"),
-        "machine": request.get("machine"),
-        "seat": request.get("seat"),
-        "override_reason": request.get("override_reason"),
-        "work_id": request.get("work_id"),
-    }
-    if request.get("worker_memory"):
-        material["worker_memory"] = True
-    return "sha256:" + hashlib.sha256(canonical_json(material).encode("ascii")).hexdigest()
-
-
 def _parse_route_request(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise FleetHubError("fleet routing request must be a JSON object")
@@ -849,7 +833,7 @@ def _store_decision(
                 session_id=request["session_id"],
                 generation=generation,
             ),
-            _request_digest(request),
+            worker_route.request_digest(request),
             generation,
             current["revision"],
             current["digest"],
@@ -1161,44 +1145,6 @@ def _collect_candidates(
     return candidates, eligible, selected_row, None
 
 
-def _worker_enrollment(conn: sqlite3.Connection, node: str, generation: str | None) -> str:
-    row = conn.execute(
-        "SELECT created_at FROM nodes WHERE node_id=? AND token_sha256=? AND revoked_at IS NULL",
-        (node, generation),
-    ).fetchone()
-    if row is None:
-        raise FleetHubForbidden("worker memory authority is unavailable")
-    return str(row[0])
-
-
-def _worker_route_attempt(session: object) -> tuple[str, str, str]:
-    if not isinstance(session, str):
-        raise FleetHubForbidden("worker memory authority is unavailable")
-    match = re.fullmatch(r"([A-Za-z0-9._-]{1,128}):([A-Za-z0-9._-]{1,128}):([1-9][0-9]{0,17})", session)
-    if match is None:
-        raise FleetHubForbidden("worker memory authority is unavailable")
-    return match[1], match[2], match[3]
-
-
-def worker_route_proof(
-    conn: sqlite3.Connection, body: Mapping[str, Any], node: str, generation: str | None
-) -> dict[str, Any]:
-    session = body.get("session_id")
-    _worker_route_attempt(session)
-    _worker_enrollment(conn, node, generation)
-    rows = conn.execute(
-        """SELECT d.decision_id,d.selected_seat,a.attempt_id,a.enrolled_at
-           FROM fleet_route_decisions d
-           JOIN worker_memory_admissions a ON a.decision_id=d.decision_id AND a.node_id=d.origin_node
-           WHERE d.origin_node=? AND d.consumer='brigade-run' AND d.session_id=?""",
-        (node, session),
-    ).fetchall()
-    if len(rows) != 1:
-        raise FleetHubForbidden("worker memory authority is unavailable")
-    decision, seat, qualified_attempt, enrolled = rows[0]
-    return {"decision_id": decision, "seat": seat, "qualified_attempt": qualified_attempt, "enrolled_at": enrolled}
-
-
 def route(
     conn: sqlite3.Connection, request: Any, caller_node: str, *, node_generation: str | None = None
 ) -> dict[str, Any]:
@@ -1223,13 +1169,7 @@ def route(
 
             if validate_repo_identity(parsed["repo_identity"]) is None:
                 raise FleetHubError("repo_identity must be a credential-free canonical id")
-        enrollment = None
-        worker_attempt = None
-        if parsed.get("worker_memory"):
-            if parsed["consumer"] != "brigade-run" or parsed["decision_id"]:
-                raise FleetHubForbidden("worker memory authority is unavailable")
-            enrollment = _worker_enrollment(conn, caller, node_generation)
-            worker_attempt = _worker_route_attempt(parsed["session_id"])
+        enrollment, worker_attempt = worker_route.authorize_attempt(conn, parsed, caller, node_generation)
         if parsed["decision_id"]:
             payload = _revalidate(conn, parsed, caller)
             if opened:
@@ -1241,7 +1181,7 @@ def route(
             consumer=parsed.get("consumer"),
             repo_identity=parsed.get("repo_identity"),
         )
-        digest = _request_digest(parsed)
+        digest = worker_route.request_digest(parsed)
         generation = 0
         if existing is not None:
             if existing["_origin_node"] != caller:
@@ -1460,40 +1400,20 @@ def route(
             task_role=task_role,
         )
         if worker_attempt is not None and node_id == caller and selected_row["machine"] == parsed["origin"]:
-            run, _requested, attempt = worker_attempt
-            repo = parsed["repo_identity"]
-            memory = document.get("memory", {}).get("local_worker_reads", {})
-            if repo is None or repo not in memory.get(caller, {}).get("repositories", []):
-                raise FleetHubForbidden("worker memory authority is unavailable")
-            selected_seat = selected_row["seat"]
-            qualified = f"{selected_seat}:{attempt}"
-            pending = conn.execute(
-                """SELECT EXISTS(SELECT 1 FROM worker_memory_admissions a
-                   JOIN fleet_route_decisions d ON d.decision_id=a.decision_id
-                   WHERE a.run_id=? AND a.node_id=?
-                     AND (a.ended_ms IS NULL OR a.attempt_id=? OR d.session_id=?))""",
-                (run, caller, qualified, parsed["session_id"]),
-            ).fetchone()[0]
-            if pending or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", selected_seat):
-                raise FleetHubForbidden("worker memory authority is unavailable")
-            deadline = _parse_stamp(expires_at)
-            assert deadline is not None and enrollment is not None and node_generation is not None
-            conn.execute(
-                """INSERT INTO worker_memory_admissions
-                   (admission_id,decision_id,run_id,attempt_id,node_id,enrolled_at,generation,repo,deadline_ms,created_ms)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    _mint("adm-"),
-                    decision_id,
-                    run,
-                    qualified,
-                    caller,
-                    enrollment,
-                    node_generation,
-                    repo,
-                    int(deadline.timestamp() * 1000),
-                    int(now.timestamp() * 1000),
-                ),
+            worker_route.prebind(
+                conn,
+                parsed,
+                document,
+                caller,
+                worker_attempt,
+                selected_row,
+                decision_id,
+                enrollment,
+                node_generation,
+                now,
+                expires_at,
+                _parse_stamp,
+                _mint,
             )
         if opened:
             conn.commit()
