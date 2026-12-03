@@ -1,1 +1,1 @@
-- Keep unread and claim card continuation links within the Board offset limit so reaching the limit in one stream leaves any other available pages accessible.
+- Stop unread and claim card pagination at the Board offset limit without repeating cards or blocking later event pages.
