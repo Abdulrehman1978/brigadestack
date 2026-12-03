@@ -151,9 +151,10 @@ def engine_repair_hint(roots: SetupRoots | None = None) -> str:
         or (not distribution.is_npm() and _is_direct_install())
     ):
         if roots is not None:
-            installed = component_state.load_installed_state(
-                Path(component_paths.installed_state_path(roots.data_root))
-            )
+            installed_path = Path(component_paths.installed_state_path(roots.data_root))
+            installed = component_state.load_installed_state(installed_path)
+            if installed is None and installed_path.exists():
+                return f"The installed engine state is invalid. Inspect `{installed_path}` before running setup. {docs}"
             if command := _cached_engine_repair_command(roots, installed):
                 return f"Use the cached manifest with `{command}`. {docs}"
         return (

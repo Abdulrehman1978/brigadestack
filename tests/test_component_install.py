@@ -1521,7 +1521,7 @@ def test_refused_pin_names_a_usable_cached_manifest(tmp_path, monkeypatch, capsy
     assert "does not match the package-pinned SHA-256" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("cache_entry", ["verified", "wrong-digest", "below-floor", "empty"])
+@pytest.mark.parametrize("cache_entry", ["verified", "wrong-digest", "below-floor", "empty", "invalid-installed-state"])
 def test_direct_install_engine_repair_hint_uses_eligible_cache_without_side_effects(tmp_path, monkeypatch, cache_entry):
     roots = resolve_roots(env=linux_env(tmp_path / "space here"), system="linux")
     monkeypatch.setattr(brigade, "__version__", "0.34.0")
@@ -1535,6 +1535,10 @@ def test_direct_install_engine_repair_hint_uses_eligible_cache_without_side_effe
     cached = Path(component_paths.verified_manifest_path(roots.cache_root, digest))
     if cache_entry != "empty":
         write_verified_cache(cached, payload=content + b" " if cache_entry == "wrong-digest" else content)
+    if cache_entry == "invalid-installed-state":
+        installed = Path(component_paths.installed_state_path(roots.data_root))
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.write_text("{", encoding="utf-8")
 
     def forbid_side_effect(*_args, **_kwargs):
         pytest.fail("repair hint attempted a network or filesystem mutation")
@@ -1570,6 +1574,9 @@ def test_direct_install_engine_repair_hint_uses_eligible_cache_without_side_effe
         command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
         assert f"`{command}`" in hint
         assert "<verified manifest>" not in hint
+    elif cache_entry == "invalid-installed-state":
+        assert str(cached) not in hint
+        assert "installed engine state is invalid" in hint
     else:
         assert str(cached) not in hint
         assert "docs/update-channels.md#saved-beta-pins-and-unreleased-builds" in hint
