@@ -12,7 +12,6 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +34,16 @@ class FetchResult:
     reason: str
     roster: dict[str, Any] | None = None
     cache_age_seconds: int | None = None
+
+
+class _RosterRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+_ROSTER_OPENER = urllib.request.build_opener(_RosterRedirectHandler(), urllib.request.ProxyHandler({}))
 
 
 def _hub_url(hub: str) -> str:
@@ -75,7 +84,7 @@ def _exchange(
     )
 
     def get() -> dict[str, Any]:
-        with fleet_client._hub_open(req, timeout=_TIMEOUT) as response:
+        with _ROSTER_OPENER.open(req, timeout=_TIMEOUT) as response:
             if response.status != 200 or response.geturl() != req.full_url:
                 raise ValueError("unexpected master roster response")
             raw = response.read(_WIRE_LIMIT + 1)
@@ -139,7 +148,9 @@ def _cache_mac(token: str, record: bytes) -> str:
     return hmac.digest(token.encode("utf-8"), (_CACHE_SCHEMA + "\0").encode("ascii") + record, "sha256").hex()
 
 
-def _read_cache(parent: int, name: str, hub: str, node_id: str, token: str) -> tuple[dict[str, Any], float] | None:
+def _read_cache(
+    parent: int, name: str, hub: str, node_id: str, token: str
+) -> tuple[dict[str, Any], float, bytes] | None:
     try:
         signed = cache.read(parent, name, limit=_WIRE_LIMIT)
         mac, separator, raw = signed.partition(b"\n")
@@ -158,8 +169,8 @@ def _read_cache(parent: int, name: str, hub: str, node_id: str, token: str) -> t
         if type(cached_at) not in {int, float} or not math.isfinite(cached_at):
             return None
         age = datetime.now(timezone.utc).timestamp() - cached_at
-        return (value, cached_at) if age >= 0 else None
-    except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return (value, cached_at, signed) if age >= 0 else None
+    except (FileNotFoundError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return None
 
 
@@ -176,18 +187,17 @@ def _fetch(
     hub: str,
     node_id: str,
     token: str,
-    parent: int | None,
+    parent: int,
     name: str,
 ) -> FetchResult:
-    cached = _read_cache(parent, name, hub, node_id, token) if parent is not None else None
+    cached = _read_cache(parent, name, hub, node_id, token)
+    cache.invalidate(parent, name)
     try:
         value = _exchange(hub, token, node_id=node_id)
         _validate_read(value, node_id)
     except urllib.error.HTTPError as exc:
         exc.close()
         if exc.code in {401, 403, 404}:
-            if parent is not None:
-                cache.invalidate(parent, name)
             reason = "authorization-refused" if exc.code in {401, 403} else "unpublished"
             return FetchResult("local", reason)
         if exc.code not in _OUTAGE_STATUS:
@@ -204,7 +214,7 @@ def _fetch(
                 value["revision"] == known["revision"] and value["sha256"] != known["sha256"]
             ):
                 return FetchResult("local", "revision-conflict")
-        if parent is not None:
+        try:
             record = _encode(
                 {
                     "schema": _CACHE_SCHEMA,
@@ -213,16 +223,16 @@ def _fetch(
                     "cached_at": datetime.now(timezone.utc).timestamp(),
                 }
             )
-            try:
-                cache.replace(parent, name, _cache_mac(token, record).encode("ascii") + b"\n" + record)
-            except OSError:
-                return FetchResult("hub", "cache-unavailable", value)
-            return FetchResult("hub", "fetched", value, 0)
-        return FetchResult("hub", "cache-unavailable", value)
+            cache.replace(parent, name, _cache_mac(token, record).encode("ascii") + b"\n" + record)
+        except OSError:
+            return FetchResult("hub", "cache-unavailable", value)
+        return FetchResult("hub", "fetched", value, 0)
     if cached is not None:
-        age = datetime.now(timezone.utc).timestamp() - cached[1]
+        value, cached_at, signed = cached
+        age = datetime.now(timezone.utc).timestamp() - cached_at
         if 0 <= age <= CACHE_TTL_SECONDS:
-            return FetchResult("cache", "hub-unavailable", cached[0], int(age))
+            cache.replace(parent, name, signed)
+            return FetchResult("cache", "hub-unavailable", value, int(age))
     return FetchResult("local", "hub-unavailable")
 
 
@@ -235,14 +245,10 @@ def fetch(hub: str, node_id: str, node_token: str, *, cache_dir: Path) -> FetchR
     except (ValueError, fleet_client.FleetClientError):
         return FetchResult("local", "invalid-hub")
     name = hashlib.sha256(_encode({"hub": hub, "node_id": node_id})).hexdigest() + ".json"
-    with ExitStack() as stack:
-        try:
-            parent = stack.enter_context(cache.locked(cache_dir, name))
-        except BlockingIOError:
-            return FetchResult("local", "cache-busy")
-        except OSError:
-            parent = None
-        try:
+    try:
+        with cache.locked(cache_dir, name) as parent:
             return _fetch(hub, node_id, node_token, parent, name)
-        except OSError:
-            return FetchResult("local", "cache-invalidation-failed")
+    except BlockingIOError:
+        return FetchResult("local", "cache-busy")
+    except OSError:
+        return FetchResult("local", "cache-unavailable")

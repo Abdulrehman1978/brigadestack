@@ -11,10 +11,13 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from urllib.response import addinfourl
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from email.message import Message
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -197,11 +200,18 @@ def test_cache_replacement_outage_and_scope(hub, tmp_path, monkeypatch):
     url, _, token = hub
     path = _cached_client(hub, tmp_path)
     [file] = path.glob("*.json")
-    original = file.stat()
+    original = file.read_bytes()
     assert request(url, ADMIN, submission(2, 1))[0] == 200
+    exchange = client._exchange
+
+    def observe_replacement(*args, **kwargs):
+        assert not file.exists()
+        return exchange(*args, **kwargs)
+
+    monkeypatch.setattr(client, "_exchange", observe_replacement)
     second = client.fetch(url, NODE_ID, token, cache_dir=path)
     assert (second.source, second.roster["revision"]) == ("hub", 2)
-    assert not os.path.samestat(file.stat(), original)
+    assert file.read_bytes() != original
     assert token.encode() not in file.read_bytes()
     monkeypatch.setattr(client, "_exchange", _outage)
     fallback = client.fetch(url, NODE_ID, token, cache_dir=path)
@@ -217,17 +227,33 @@ def test_revocation_invalidates_cache_before_an_outage(hub, tmp_path, monkeypatc
     path = _cached_client(hub, tmp_path)
     with closing(fleet_hub.open_db(db)) as conn:
         fleet_hub.revoke_node(conn, NODE_ID)
+    exchange = client._exchange
+    eligible_at_get = []
+
+    def observe(*args, **kwargs):
+        eligible_at_get.append(bool(list(path.glob("*.json"))))
+        return exchange(*args, **kwargs)
+
+    monkeypatch.setattr(client, "_exchange", observe)
     result = client.fetch(url, NODE_ID, token, cache_dir=path)
     assert (result.source, result.reason) == ("local", "authorization-refused")
     assert not list(path.glob("*.json"))
     monkeypatch.setattr(client, "_exchange", _outage)
     assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "local"
+    assert eligible_at_get == [False]
 
 
 def test_stale_and_corrupt_cache_leave_local_roster_usable(hub, tmp_path, monkeypatch):
     url, _, token = hub
     path = _cached_client(hub, tmp_path)
-    monkeypatch.setattr(client, "_exchange", _outage)
+    [file] = path.glob("*.json")
+    data = file.read_bytes()
+    file.write_bytes(data.replace(b'"revision":1', b'"revision":2'))
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "_exchange", _outage)
+        assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "local"
+        assert not file.exists()
+    assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "hub"
     now = datetime.now(timezone.utc)
 
     class Future(datetime):
@@ -235,13 +261,10 @@ def test_stale_and_corrupt_cache_leave_local_roster_usable(hub, tmp_path, monkey
         def now(cls, tz=None):
             return now + timedelta(seconds=client.CACHE_TTL_SECONDS + 1)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(client, "datetime", Future)
-        assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "local"
-    [file] = path.glob("*.json")
-    data = file.read_bytes()
-    file.write_bytes(data.replace(b'"revision":1', b'"revision":2'))
+    monkeypatch.setattr(client, "_exchange", _outage)
+    monkeypatch.setattr(client, "datetime", Future)
     assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "local"
+    assert not file.exists()
 
 
 @pytest.mark.parametrize("refusal", ["invalid", "tls", "rollback", "wrong-digest", "wrong-identity"])
@@ -295,8 +318,15 @@ def test_unsafe_cache_neither_updates_nor_serves(hub, tmp_path, monkeypatch, uns
     else:
         file.unlink()
         os.mkfifo(file, 0o600)
+    original = file.lstat()
+
+    def unexpected_get(*args, **kwargs):
+        pytest.fail("unsafe cache must stop the fetch before the GET")
+
+    monkeypatch.setattr(client, "_exchange", unexpected_get)
     result = client.fetch(url, NODE_ID, token, cache_dir=path)
-    assert (result.source, result.reason) == ("hub", "cache-unavailable")
+    assert result.source == "local"
+    assert os.path.samestat(file.lstat(), original)
     monkeypatch.setattr(client, "_exchange", _outage)
     assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "local"
 
@@ -345,4 +375,116 @@ def test_http_status_controls_cache_authority(hub, tmp_path, monkeypatch, status
 
     monkeypatch.setattr(client, "_exchange", respond)
     assert client.fetch(url, NODE_ID, token, cache_dir=path).source == source
-    assert bool(list(path.glob("*.json"))) == (status not in {401, 403, 404})
+    assert bool(list(path.glob("*.json"))) == (status in {502, 503, 504})
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory mode fixture")
+def test_permission_restoration_requires_preflight_before_authorization(hub, tmp_path, monkeypatch):
+    url, db, token = hub
+    path = _cached_client(hub, tmp_path)
+    [file] = path.glob("*.json")
+    with closing(fleet_hub.open_db(db)) as conn:
+        fleet_hub.revoke_node(conn, NODE_ID)
+    exchange = client._exchange
+    requests = []
+
+    def observe(*args, **kwargs):
+        requests.append(True)
+        return exchange(*args, **kwargs)
+
+    monkeypatch.setattr(client, "_exchange", observe)
+    path.chmod(0o500)
+    try:
+        result = client.fetch(url, NODE_ID, token, cache_dir=path)
+        assert result.source == "local"
+        assert requests == []
+        assert file.exists()
+    finally:
+        path.chmod(0o700)
+    assert client.fetch(url, NODE_ID, token, cache_dir=path).reason == "authorization-refused"
+    assert requests == [True]
+    assert not file.exists()
+    monkeypatch.setattr(client, "_exchange", _outage)
+    assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "local"
+
+
+@pytest.mark.parametrize("operation", ["locked", "invalidate"])
+def test_failed_cache_preflight_prevents_get(hub, tmp_path, monkeypatch, operation):
+    url, _, token = hub
+    path = _cached_client(hub, tmp_path)
+    [file] = path.glob("*.json")
+    data = file.read_bytes()
+
+    def denied(*args, **kwargs):
+        raise PermissionError("fixture preflight refusal")
+
+    def unexpected_get(*args, **kwargs):
+        pytest.fail("GET started after a failed cache preflight")
+
+    monkeypatch.setattr(client.cache, operation, denied)
+    monkeypatch.setattr(client, "_exchange", unexpected_get)
+    assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "local"
+    assert file.read_bytes() == data
+
+
+def test_qualifying_outage_restores_original_record_and_expiry(hub, tmp_path, monkeypatch):
+    url, _, token = hub
+    path = _cached_client(hub, tmp_path)
+    [file] = path.glob("*.json")
+    original = file.read_bytes()
+    cached_at = json.loads(original.split(b"\n", 1)[1])["cached_at"]
+    now = datetime.fromtimestamp(cached_at + client.CACHE_TTL_SECONDS - 1, timezone.utc)
+    eligibility = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    def outage(*args, **kwargs):
+        eligibility.append(file.exists())
+        raise TimeoutError
+
+    monkeypatch.setattr(client, "datetime", Clock)
+    monkeypatch.setattr(client, "_exchange", outage)
+    result = client.fetch(url, NODE_ID, token, cache_dir=path)
+    assert result.source == "cache"
+    assert result.cache_age_seconds == client.CACHE_TTL_SECONDS - 1
+    assert file.read_bytes() == original
+    now += timedelta(seconds=2)
+    assert client.fetch(url, NODE_ID, token, cache_dir=path).source == "local"
+    assert eligibility == [False, False]
+    assert not file.exists()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_roster_redirect_refuses_body_and_destination(hub, tmp_path, monkeypatch, status):
+    url, _, token = hub
+    path = _cached_client(hub, tmp_path)
+    headers = Message()
+    headers["Location"] = "/fixture-other"
+    opened = []
+    reads = []
+
+    class RedirectBody(BytesIO):
+        def read(self, size=-1):
+            reads.append(size)
+            return super().read(size)
+
+    body = RedirectBody(b"fixture redirect body")
+
+    def respond(self, req):
+        opened.append(req.full_url)
+        if req.full_url == url + ROUTE:
+            response = addinfourl(body, headers, req.full_url, status)
+            response.msg = "fixture redirect"
+        else:
+            response = addinfourl(BytesIO(), Message(), req.full_url, 503)
+            response.msg = "fixture outage"
+        return response
+
+    monkeypatch.setattr(urllib.request.HTTPHandler, "http_open", respond)
+    result = client.fetch(url, NODE_ID, token, cache_dir=path)
+    assert (result.source, result.reason, opened, reads) == ("local", "hub-refused", [url + ROUTE], [])
+    assert body.closed
+    assert not list(path.glob("*.json"))

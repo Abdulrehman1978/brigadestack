@@ -1,1 +1,2 @@
 - Add admin publication and enrolled-node retrieval for the fleet master roster, with a private cache for brief Hub outages.
+- Require cache preflight before master roster fetches, preserve the original expiry on outage fallback, and refuse HTTP redirects.

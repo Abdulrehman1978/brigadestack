@@ -143,10 +143,12 @@ handler.
 The client keeps a private cache under the Brigade fleet configuration
 directory. It binds each record to the configured Hub URL, node ID, and
 enrollment credential using a keyed integrity check. The cache stores no
-bearer token. A last-known-good result is available for up to 15 minutes
-after the last successful fetch, during timeouts, transient connection
-failures, or HTTP 502, 503, and 504. Authorization refusal or loss of the
-published roster clears the matching cache. The client checks the document,
+bearer token. Fetch locks the cache and makes its previous record ineligible
+before contacting the Hub. If this step fails, fetch reports `local`.
+During a timeout, transient connection failure, or HTTP 502, 503, or 504,
+fetch can restore the previous record for up to 15 minutes from its original
+successful fetch. Authorization refusal leaves the cache empty. The roster
+client refuses HTTP redirects. The client checks the document,
 digest, publisher metadata, and node ID before refreshing the cache. Updates
 refuse a revision below the cached revision or different content at the same
 revision.
