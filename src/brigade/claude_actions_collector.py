@@ -62,10 +62,11 @@ class _Listing:
     def projection(self, key: str) -> _Projection:
         # A later failure cannot erase already collected rows. Its status is
         # retained separately from the 200 that supplied those rows.
+        status = 429 if self.source.reader_state == "rate-limited" else self.source.http_status
         return {
             "response": {key: self.rows, "total_count": self.total} if self.readable else None,
             "endpoint": self.source.endpoint,
-            "http_status": 200 if self.readable else self.source.http_status,
+            "http_status": 200 if self.readable else status,
             "complete": self.source.stop_reason is None,
         }
 
@@ -131,7 +132,7 @@ class _Collector:
                 # Reader diagnostics may contain URLs or credentials.
                 return listing.stop("transport-unavailable")
             listing.source = ActionMetadataSource(endpoint, response.upstream_status, response.state, response.retry_at)
-            self.bytes_read += min(len(response.body), cap)
+            self.bytes_read += cap if response.truncated else min(len(response.body), cap)
             if response.state != "ok":
                 return listing.stop(response.state)
             if response.status != 200 or response.upstream_status != 200:

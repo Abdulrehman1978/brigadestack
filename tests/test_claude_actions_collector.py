@@ -9,7 +9,7 @@ from brigade import claude_actions_collector as collector
 from brigade.claude_actions_evidence import ActionEvidenceError
 from brigade.claude_review_import import Limits
 from brigade.github_read_ledger import BudgetLedger
-from brigade.github_reader import GitHubReader
+from brigade.github_reader import CommandResult, GitHubReader
 from tests.test_claude_actions_evidence import REPO, normalize, workflow
 from tests.test_github_reader import FakeRunner, gh, relay
 
@@ -119,6 +119,38 @@ def test_rejects_out_of_scope_or_cyclic_next_links(tmp_path, link):
     assert paths(runner) == [f"{JOBS}?page=1&per_page=1", f"{ARTIFACTS}?page=1&per_page=1"]
 
 
+def test_native_reader_combines_link_fields_before_deciding_coverage(tmp_path):
+    prev = f'<{ORIGIN}{JOBS}?page=1&per_page=1>; rel="prev"'
+    body = json.dumps({"jobs": [job(1)], "total_count": 2})
+    raw = f"HTTP/2.0 200 status\r\nLink: {next_link()}\r\nlink: {prev}\r\n\r\n{body}".encode()
+    reader, runner = client(tmp_path, CommandResult(0, raw), listing("jobs", 2, job(2)), listing("artifacts", 0))
+    result = collector.collect_action_metadata(reader, normalize(), limits=Limits(per_page=1))
+    assert result.jobs.state == "complete"
+    assert [row.job_id for row in result.jobs.rows] == [1, 2]
+    assert paths(runner) == [
+        f"{JOBS}?page=1&per_page=1",
+        f"{JOBS}?page=2&per_page=1",
+        f"{ARTIFACTS}?page=1&per_page=1",
+    ]
+
+
+@pytest.mark.parametrize("route", ["native", "relay"])
+def test_oversized_link_is_not_treated_as_end_of_listing(tmp_path, route):
+    link = next_link().replace("page=2", "page=" + "2" * 8192, 1)
+    if route == "native":
+        reader, runner = client(tmp_path, listing("jobs", 1, job(1), link=link), listing("artifacts", 0))
+    else:
+        jobs = relay(body={"jobs": [job(1)], "total_count": 1}, link=link)
+        artifacts = relay(body={"artifacts": [], "total_count": 0})
+        reader, runner = client(tmp_path, jobs, artifacts, visibility="public")
+    result = collector.collect_action_metadata(reader, normalize(), limits=Limits(per_page=1))
+    assert result.jobs.state == "partial"
+    assert result.jobs_source.stop_reason == "invalid-pagination"
+    assert [row.job_id for row in result.jobs.rows] == [1]
+    assert result.artifacts.state == "complete"
+    assert not runner.responses
+
+
 @pytest.mark.parametrize(
     "limits, reason",
     [
@@ -158,6 +190,14 @@ def test_preserves_denied_and_expired_outcomes(tmp_path):
     assert result.jobs_source.reader_state == "access-denied"
     assert result.artifacts.state == "expired"
     assert result.artifacts_source.http_status == 410
+
+
+def test_first_page_rate_limit_is_not_an_access_denial(tmp_path):
+    reader, _ = client(tmp_path, gh(403, x_ratelimit_remaining="0"), listing("artifacts", 0))
+    result = collector.collect_action_metadata(reader, normalize())
+    assert result.jobs.state == "unknown"
+    assert result.jobs_source.http_status == 403
+    assert result.jobs_source.reader_state == result.jobs_source.stop_reason == "rate-limited"
 
 
 def test_retains_verified_rows_after_denial_on_later_page(tmp_path):
@@ -208,3 +248,17 @@ def test_body_budget_never_projects_a_truncated_response(tmp_path):
     assert result.jobs_source.stop_reason == "truncated-response"
     assert result.artifacts_source.stop_reason == "byte-budget"
     assert len(runner.calls) == 1
+
+
+def test_truncated_relay_envelope_exhausts_shared_byte_budget(tmp_path):
+    reader, runner = client(
+        tmp_path,
+        CommandResult(0, b"", truncated=True),
+        relay(body={"artifacts": [], "total_count": 0}),
+        visibility="public",
+    )
+    result = collector.collect_action_metadata(reader, normalize(), limits=Limits(max_bytes=100))
+    assert result.jobs.state == result.artifacts.state == "unknown"
+    assert result.jobs_source.reader_state == result.jobs_source.stop_reason == "inconclusive"
+    assert result.artifacts_source.stop_reason == "byte-budget"
+    assert sum(call[0][:2] == ["octopool", "request"] for call in runner.calls) == 1
