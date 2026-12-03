@@ -634,7 +634,14 @@ def make_handler(
                 is_admin, node_id = caller
                 is_operator = bool(node_id) and node_id in worklore_http.operator_nodes()
                 body: dict[str, Any] = {}
-                if self.command in {"POST", "PATCH", "DELETE"}:
+                if (
+                    self.command == "POST"
+                    and not (is_admin or is_operator)
+                    and [part for part in urlsplit(self.path).path.split("/") if part] == ["work", "imports"]
+                ):
+                    # Dispatch will refuse this caller without needing the body.
+                    self.close_connection = True
+                elif self.command in {"POST", "PATCH", "DELETE"}:
                     parsed = self._read_worklore_body(path)
                     if parsed is None:
                         return True
