@@ -1977,7 +1977,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		return fatalf(errw, "search: %s", err)
 	}
 	defer db.Close()
-	results, err := search(db, SearchOpts{Query: query, Source: values["source"], Collection: values["collection"], Kind: values["kind"], ActorType: values["actor-type"], From: values["from"], To: values["to"], Project: values["project"], Tags: values["tags"], Origin: values["origin"], Modality: values["modality"], TrustLabel: values["trust-label"], Limit: limit, CodeReference: codeReference})
+	results, err := search(db, SearchOpts{Query: query, Source: values["source"], Collection: values["collection"], Kind: values["kind"], ActorType: values["actor-type"], From: values["from"], To: values["to"], Project: values["project"], Tags: values["tags"], Origin: values["origin"], Modality: values["modality"], TrustLabel: values["trust-label"], Limit: limit, CodeReference: codeReference, rankedDiscovery: true})
 	if err != nil {
 		return fatalf(errw, "search: %s", err)
 	}
@@ -2002,6 +2002,7 @@ type SearchOpts struct {
 	IncludeRelated                                                      bool
 	IncludeArtifactText                                                 bool
 	CodeReference                                                       *CodeReference
+	rankedDiscovery                                                     bool // CLI and MCP ranked search only
 }
 
 // CodeReference is Brigade's strict v1 metadata contract. SourceSpan records
@@ -2210,6 +2211,8 @@ type SearchResult struct {
 	Origin            string `json:"origin,omitempty"`
 	Modality          string `json:"modality,omitempty"`
 	TrustLabel        string `json:"trust_label,omitempty"`
+
+	UntrustedHint *searchHint `json:"untrusted_hint,omitempty"`
 }
 
 func normalizedSearchLimit(limit int) int {
@@ -2242,9 +2245,13 @@ func searchCandidateLimit(limit int) int {
 // heavily filtered query may return fewer results than an exhaustive scan.
 func buildSearchQuery(opts SearchOpts) (string, []any) {
 	limit := normalizedSearchLimit(opts.Limit)
+	liveCandidate := liveDefaultItemPredicateFor("fi")
+	if opts.rankedDiscovery {
+		liveCandidate += " and " + excludeEncryptedCodexReasoning
+	}
 	candidateWhere := []string{
 		"item_fts match ?",
-		"exists(select 1 from items fi where fi.id = item_fts.item_id and " + liveDefaultItemPredicateFor("fi") + ")",
+		"exists(select 1 from items fi where fi.id = item_fts.item_id and " + liveCandidate + ")",
 	}
 	params := []any{ftsQuery(opts.Query)}
 	if opts.Source != "" {
@@ -2403,7 +2410,7 @@ func search(db *sql.DB, opts SearchOpts) ([]SearchResult, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := applySearchIntegrityWithVerifiedSnippets(db, results, opts.Query); err != nil {
+	if err := applySearchIntegrityWithVerifiedSnippets(db, results, opts.Query, opts.rankedDiscovery); err != nil {
 		return nil, err
 	}
 	return results, nil
