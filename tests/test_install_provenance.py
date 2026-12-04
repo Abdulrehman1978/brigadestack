@@ -77,6 +77,8 @@ def test_stamp_records_the_installed_build_for_a_fresh_run(monkeypatch):
     receipt: dict = {}
     install_provenance.stamp(receipt)
     assert receipt["brigade_install"] == build
+    receipt["brigade_install"]["source"] = "changed"
+    assert install_provenance.installed_build() == {"version": "0.0.1", "source": "index", "source_commit": None}
 
 
 def test_stamp_copies_the_reused_receipts_build_not_the_current_one(monkeypatch):

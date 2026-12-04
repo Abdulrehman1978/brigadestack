@@ -58,7 +58,7 @@ def stamp(receipt: dict, reused_from: dict | None = None) -> None:
     that receipt has none. It never records the build doing the reuse.
     """
     if reused_from is None:
-        receipt["brigade_install"] = installed_build()
+        receipt["brigade_install"] = dict(installed_build())
         return
     source = reused_from.get("brigade_install")
     if isinstance(source, dict):
