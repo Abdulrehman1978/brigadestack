@@ -311,6 +311,8 @@ and mode. Enforce entries record whether the push was blocked. When a push
 updates several refs, each row records the same push outcome.
 Verify receipts and push-gate rows record the installed Brigade build and its
 source commit. The commit is `null` when the install metadata cannot identify it.
+A reused receipt carries the build of the run it reuses, not the build that
+wrote the reuse.
 
 Use `brigade work verify push-gate report` for branch-tip counts and timings, optionally
 with `--since YYYY-MM-DD` for an inclusive UTC date filter or `--json`.

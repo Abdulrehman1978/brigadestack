@@ -69,3 +69,27 @@ def test_repeated_calls_do_not_read_metadata_again(dist_info):
     assert install_provenance.installed_build() == expected
     path.unlink()
     assert install_provenance.installed_build() == expected
+
+
+def test_stamp_records_the_installed_build_for_a_fresh_run(monkeypatch):
+    build = {"version": "0.0.1", "source": "index", "source_commit": None}
+    monkeypatch.setattr(install_provenance, "_provenance", build)
+    receipt: dict = {}
+    install_provenance.stamp(receipt)
+    assert receipt["brigade_install"] == build
+
+
+def test_stamp_copies_the_reused_receipts_build_not_the_current_one(monkeypatch):
+    monkeypatch.setattr(install_provenance, "_provenance", {"version": "2", "source": "vcs", "source_commit": "b" * 40})
+    original = {"version": "1", "source": "vcs", "source_commit": "a" * 40}
+    receipt: dict = {}
+    install_provenance.stamp(receipt, {"brigade_install": original})
+    assert receipt["brigade_install"] == original
+    assert receipt["brigade_install"] is not original
+
+
+def test_stamp_leaves_no_field_when_the_reused_receipt_has_none(monkeypatch):
+    monkeypatch.setattr(install_provenance, "_provenance", {"version": "2", "source": "vcs", "source_commit": "b" * 40})
+    receipt: dict = {"brigade_install": {"version": "2"}}
+    install_provenance.stamp(receipt, {})
+    assert "brigade_install" not in receipt

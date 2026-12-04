@@ -1165,8 +1165,8 @@ def _receipt_capture_artifact_id(receipt: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _stamp_verify_provenance(receipt: dict[str, Any]) -> None:
-    receipt["brigade_install"] = install_provenance.installed_build()
+def _stamp_verify_provenance(receipt: dict[str, Any], reused_from: dict[str, Any] | None = None) -> None:
+    install_provenance.stamp(receipt, reused_from)
     verify_id = receipt.get("run_id")
     if not isinstance(verify_id, str) or not verify_id:
         return
@@ -1719,7 +1719,7 @@ def _write_reused_receipt(
     if state is not None:
         state.owned_receipt = (target, run_dir, receipt, started)
     receipt_schema.stamp_optional_producer_run_id(receipt)
-    _stamp_verify_provenance(receipt)
+    _stamp_verify_provenance(receipt, latest)
     _stamp_harness_session(receipt, target)
     receipt["producer_work_session_id"] = _active_work_session_id(target)
     _stamp_outcome_capture(receipt, capture, capture_kind, capture_meta)

@@ -48,3 +48,20 @@ def installed_build() -> dict[str, str | None]:
             pass
         _provenance = result
         return result
+
+
+def stamp(receipt: dict, reused_from: dict | None = None) -> None:
+    """Record the build that ran the commands a receipt stands for.
+
+    A fresh run records the installed build. A reused receipt runs no commands,
+    so it carries the build recorded on the receipt it reuses, and no field when
+    that receipt has none. It never records the build doing the reuse.
+    """
+    if reused_from is None:
+        receipt["brigade_install"] = installed_build()
+        return
+    source = reused_from.get("brigade_install")
+    if isinstance(source, dict):
+        receipt["brigade_install"] = dict(source)
+    else:
+        receipt.pop("brigade_install", None)

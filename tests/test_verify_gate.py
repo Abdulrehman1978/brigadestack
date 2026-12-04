@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from brigade import code_graph_delta, localio, verify_manifest_git
+from brigade import code_graph_delta, install_provenance, localio, verify_manifest_git
 from brigade.claude_hooks import runtime
 from brigade.work_cmd import verification, verify_gate, verify_runtime
 
@@ -355,12 +355,17 @@ def test_reused_receipt_inherits_source_verdict(repo, monkeypatch, capsys, eligi
     _commit(repo)
     _start(repo, monkeypatch)
     argv = PREFIX + [SELECTOR] if eligible else ["true"]
+    original = {"version": "0.0.1", "source": "vcs", "source_commit": "a" * 40}
+    reusing = {"version": "0.0.2", "source": "vcs", "source_commit": "b" * 40}
+    monkeypatch.setattr(install_provenance, "_provenance", original)
     first = _run(repo, monkeypatch, capsys, argv, stdout="1 passed in 0.01s\n")
+    monkeypatch.setattr(install_provenance, "_provenance", reusing)
     reused = _run(repo, monkeypatch, capsys, argv)
 
     assert reused["reused_from"] == first["run_id"]
     assert reused["gating"] == first["gating"]
-    assert reused["brigade_install"] == first["brigade_install"]
+    assert first["brigade_install"] == original
+    assert reused["brigade_install"] == original
     _verdict(reused, "required_check", eligible, "passed_required_check" if eligible else "not_the_required_check")
 
 
