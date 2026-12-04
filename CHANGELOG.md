@@ -44,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Put first-run commands in a Start group in top-level help and move fleet, orchestration and governance commands to Advanced.
 - Add opt-in `bm25f` and `bm25f-split` memory retrieval eval adapters to measure field weighting with either tokenizer.
 - Add flow diagrams for the workflow guard approval and for how `brigade run` proceeds, plus an at-a-glance table for explicit task batches.
+- Add a memory loop diagram to the memory care guide, and remove a Hermes smoke example that duplicated the Hermes handoffs guide.
+- List every runbook in the runbooks index and add a topology diagram to the standalone Linux Fleet Hub runbook.
+- Add a start-here chooser to the docs index and a steps diagram to the new user quickstart.
+- Add a diagram to the verification gate guide that shows when a local check counts for the Stop hook and the push check, and how required CI relates to it.
+- Add a state diagram for Worklore item ownership.
 
 ### Compatibility
 

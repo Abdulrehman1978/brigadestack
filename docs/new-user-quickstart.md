@@ -9,6 +9,19 @@ For the shortest path, see [`first-10-minutes.md`](first-10-minutes.md). This pa
 Running interactive agents in Rex on Linux? See [Running Brigade with Rex](brigade-in-rex.md).
 For Herdr and Agent Deck, see [Shared memory tested](shared-memory-hosts.md).
 
+## The steps at a glance
+
+The flow below shows the main steps on this page, from install to committing the repo-shareable files.
+
+```mermaid
+flowchart LR
+    A["Install"] --> B["Preview:<br/>brigade operator quickstart<br/>--dry-run"]
+    B --> C["Apply:<br/>brigade operator quickstart"]
+    C --> D["Check:<br/>brigade operator doctor"]
+    D --> E["Commit the<br/>repo-shareable files"]
+    C -.->|"if it fails"| F["Collect the report:<br/>brigade operator quickstart<br/>--json"]
+```
+
 ## Install
 
 Brigade supports Linux, macOS, and Windows with Python 3.11 or newer. Follow the [per-OS install steps](../QUICKSTART.md#1-install) if `pipx` is not already available.

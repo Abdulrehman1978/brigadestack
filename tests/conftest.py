@@ -14,6 +14,10 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+# scanner_isolation binds ``from shutil import which`` at first import. Import it
+# here, before any test can patch shutil.which, so a stub never sticks (#3279).
+import brigade.scanner_isolation  # noqa: E402,F401
+
 
 @pytest.fixture(autouse=True)
 def _drain_orphan_claim_releases(monkeypatch, request):
