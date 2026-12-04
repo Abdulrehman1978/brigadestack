@@ -48,7 +48,7 @@ from .memory_care_dates import (
     past_due_freshness,
     print_scan_summary,
 )
-from .memory_care_frontmatter import care_frontmatter, closing_index, fields_still_needed, write_fields
+from .memory_care_frontmatter import care_frontmatter, fields_still_needed
 from .memory_care_plan import (
     PLANABLE_METADATA_FIXES,
     metadata_plan_blockers,
@@ -1249,21 +1249,20 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
     valid explicit ID is still a candidate so coverage can reach 100 percent.
     """
     from .card_fingerprint import content_fingerprint
+    from .memory_care_card_bytes import card_view, read_card_text, rewrite_card
 
     candidates: list[dict[str, Any]] = []
     skipped_no_frontmatter = skipped_unsafe = 0
-    from .card_fingerprint import read_text_nofollow
-
     claimed_ids: IdentityIndex[str] = IdentityIndex()
-    pending: list[tuple[Path, str, str, dict[str, Any]]] = []
+    pending: list[tuple[Path, str, str, bool, dict[str, Any]]] = []
     # Every card claims its explicit ID so minting never reuses a read-only card's ID.
     for path in _iter_cards(target, config):
         rel = path.relative_to(target).as_posix()
         try:
-            text = read_text_nofollow(path)
+            text, exact = read_card_text(path)
         except OSError:
             continue
-        meta, has_frontmatter = care_frontmatter(text)
+        meta, has_frontmatter = care_frontmatter(card_view(text))
         if not has_frontmatter:
             skipped_no_frontmatter += 1
             continue
@@ -1271,9 +1270,9 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
         if identity.explicit:
             claimed_ids.claim(identity.card_id, rel)
         if not _is_read_only(config, rel):
-            pending.append((path, rel, text, meta))
+            pending.append((path, rel, text, exact, meta))
 
-    for path, rel, text, meta in pending:
+    for path, rel, text, exact, meta in pending:
         reviewed = first_review_date(meta)
         expiry = _parse_date(_frontmatter_value(meta, *FRESHNESS_KEYS))
         has_fingerprint = bool(str(meta.get("fingerprint") or "").strip())
@@ -1314,8 +1313,8 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
             candidate["id"] = mint_claimed_card_id(claimed_ids, rel, seed=f"path:{rel}")
             candidate["fields"].append("id")
             candidate["old_id"] = mapping_old_id(identity, rel)
-        lines = text.split("\n")
-        if write_fields(lines, closing_index(lines), {f: candidate[f] for f in candidate["fields"]}) is None:
+        # A card that is not exact UTF-8 or has an unusual line boundary is refused here, as apply refuses it.
+        if rewrite_card(text, exact, {f: candidate[f] for f in candidate["fields"]}) is None:
             skipped_unsafe += 1
             continue
         candidates.append(candidate)
@@ -1323,20 +1322,19 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
 
 
 def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
-    from .card_fingerprint import read_text_nofollow, write_text_nofollow_atomic
+    from .memory_care_card_bytes import card_view, read_card_text, rewrite_card, write_card_atomic
 
     path = target / candidate["file"]
-    text = read_text_nofollow(path)
-    meta, has_frontmatter = care_frontmatter(text)
+    text, exact = read_card_text(path)
+    meta, has_frontmatter = care_frontmatter(card_view(text))
     # The card may have changed since the candidate pass, so decide each field again.
     fields = fields_still_needed(meta, candidate["file"], candidate, text) if has_frontmatter else {}
-    lines = text.split("\n")
-    # An existing empty or malformed key line is replaced in place. A new key goes
-    # just before the closing fence. Every other line stays as it was.
-    updated = write_fields(lines, closing_index(lines), fields) if fields else None
+    # An existing empty or malformed key line is replaced in place. A new key goes just before the
+    # closing fence. Every other byte stays as it was, and a card that is not exact is left alone.
+    updated = rewrite_card(text, exact, fields) if fields else None
     if updated is None:
         return False
-    write_text_nofollow_atomic(path, "\n".join(updated))
+    write_card_atomic(path, updated)
     return True
 
 
