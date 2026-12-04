@@ -22,6 +22,33 @@ pub struct Segment {
     pub hashes: Vec<String>,
     pub matrix: Vec<f32>,
 }
+impl Segment {
+    fn into_sorted(self, dimensions: usize) -> Self {
+        if self.hashes.is_sorted() {
+            return self;
+        }
+        let Self { hashes, matrix } = self;
+        let mut rows: Vec<_> = hashes
+            .into_iter()
+            .enumerate()
+            .map(|(index, hash)| {
+                let start = index * dimensions;
+                (hash, &matrix[start..start + dimensions])
+            })
+            .collect();
+        rows.sort_by(|(left, _), (right, _)| left.cmp(right));
+
+        let mut sorted = Self {
+            hashes: Vec::with_capacity(rows.len()),
+            matrix: Vec::with_capacity(matrix.len()),
+        };
+        for (hash, row) in rows {
+            sorted.hashes.push(hash);
+            sorted.matrix.extend_from_slice(row);
+        }
+        sorted
+    }
+}
 #[derive(Clone, Default, Debug)]
 pub struct Matrix {
     pub dimensions: usize,
@@ -164,7 +191,6 @@ impl Matrix {
         }
         let mut hashes: Vec<_> = latest.keys().cloned().collect();
         hashes.sort();
-        debug_assert!(hashes.is_sorted(), "dense segment hashes must be sorted");
         let mut matrix = Vec::with_capacity(hashes.len() * self.dimensions);
         for hash in &hashes {
             matrix.extend_from_slice(latest[hash]);
@@ -172,7 +198,9 @@ impl Matrix {
         let rows = hashes.len();
         Self {
             dimensions: self.dimensions,
-            segments: vec![Arc::new(Segment { hashes, matrix })],
+            segments: vec![Arc::new(
+                Segment { hashes, matrix }.into_sorted(self.dimensions),
+            )],
             rows,
             indexed_seq: self.indexed_seq,
             log_seq: self.log_seq,
@@ -295,10 +323,7 @@ impl Index {
                 .extend(Self::decode(row.get(1)?, dimensions)?);
         }
         let rows = segment.hashes.len();
-        debug_assert!(
-            segment.hashes.is_sorted(),
-            "dense segment hashes must be sorted"
-        );
+        let segment = segment.into_sorted(dimensions);
         Ok(Matrix {
             dimensions,
             segments: if rows == 0 {
@@ -382,10 +407,7 @@ impl Index {
                 next.dead_mut().insert(hash);
             }
         }
-        debug_assert!(
-            segment.hashes.is_sorted(),
-            "dense segment hashes must be sorted"
-        );
+        let segment = segment.into_sorted(base.dimensions);
         // `base` is the row set before this delta; the new segment is not in it yet.
         for hash in &segment.hashes {
             next.duplicate_rows += usize::from(base.contains_row(hash));
@@ -662,6 +684,25 @@ mod tests {
             hashes: hashes.iter().map(|hash| (*hash).into()).collect(),
             matrix,
         })
+    }
+
+    #[test]
+    fn dense_segment_sort_preserves_rows() {
+        let segment = Segment {
+            hashes: ["third", "first", "second"].map(String::from).to_vec(),
+            matrix: vec![5.0, 6.0, 1.0, -0.0, 3.0, 4.0],
+        }
+        .into_sorted(2);
+
+        assert_eq!(segment.hashes, ["first", "second", "third"]);
+        let expected: [f32; 6] = [1.0, -0.0, 3.0, 4.0, 5.0, 6.0];
+        assert!(
+            segment
+                .matrix
+                .iter()
+                .map(|value| value.to_bits())
+                .eq(expected.map(f32::to_bits))
+        );
     }
 
     fn mixed_scopes() -> (Matrix, Arc<Snapshot>, Vec<f32>) {
@@ -1102,7 +1143,16 @@ mod tests {
             [0, 1, 2]
         );
         vector_commit(&mut db, 2, &[(&hashes[0], VectorOp::Delete)]);
-        assert_eq!(docs(&index.refresh(&db, TEST_EMBEDDER, 2).unwrap()), [1]);
+        let after_delete = index.refresh(&db, TEST_EMBEDDER, 2).unwrap();
+        assert_eq!(docs(&after_delete), [1]);
+        for allowed in [[true, true], [false, true]] {
+            assert!(
+                after_delete
+                    .score(&snapshot, &allowed, &[0.5, -0.5])
+                    .into_iter()
+                    .all(|(n, _)| snapshot.doc(n).content_hash.as_ref() != hashes[0].as_str())
+            );
+        }
         vector_commit(&mut db, 2, &[(&hashes[0], VectorOp::Add(77))]);
         assert_eq!(
             docs(&index.refresh(&db, TEST_EMBEDDER, 2).unwrap()),
