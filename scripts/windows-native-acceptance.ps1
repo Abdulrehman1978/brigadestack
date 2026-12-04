@@ -1527,14 +1527,19 @@ function Register-HubQualificationTask {
     $null = Register-ScheduledTask -TaskName $Name -Action $action -Principal $principal `
         -Settings $settings -Trigger @($startup, $relaunch)
     $definition = [xml](Export-ScheduledTask -TaskName $Name)
-    $repetition = $definition.Task.Triggers.TimeTrigger.Repetition
+    $namespaces = [Xml.XmlNamespaceManager]::new($definition.NameTable)
+    $namespaces.AddNamespace('task', $definition.DocumentElement.NamespaceURI)
+    $timeTriggers = $definition.SelectNodes('/task:Task/task:Triggers/task:TimeTrigger', $namespaces)
+    $repetition = if ($timeTriggers.Count -eq 1) { $timeTriggers[0].Repetition }
     if ($null -eq $definition.Task.Triggers.BootTrigger -or
+        $timeTriggers.Count -ne 1 -or
         $repetition.Interval -cne 'PT1M' -or
         $null -ne $repetition.Duration -or
-        $null -ne $repetition.StopAtDurationEnd -or
+        ($null -ne $repetition.StopAtDurationEnd -and $repetition.StopAtDurationEnd -cne 'false') -or
         $definition.Task.Actions.Exec.WorkingDirectory -ne $root -or
         $definition.Task.Settings.RestartOnFailure.Count -ne '2' -or
         [Xml.XmlConvert]::ToTimeSpan($definition.Task.Settings.RestartOnFailure.Interval) -ne (New-TimeSpan -Minutes 1)) {
+        Write-Host $definition.Task.Triggers.OuterXml
         throw 'Task registration did not preserve the startup trigger, indefinite one-minute repetition, working directory or restart policy'
     }
     Start-ScheduledTask -TaskName $Name
