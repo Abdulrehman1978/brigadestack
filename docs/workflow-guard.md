@@ -95,5 +95,6 @@ When a release maintenance branch closes, remove its ref from any shared
 ruleset's include list. Remove a ruleset only if it targets the retiring branch
 alone. Revert any Actions policy exception scoped only to that branch.
 The guard's admission rule covers every `release/x.y` branch, so it needs no
-edit when a maintenance branch opens or closes. Remove the branch from the
-audit's hand-listed release branches.
+edit when a maintenance branch opens or closes. Keep the branch on the
+audit's hand-listed release branches until a weekly audit has covered its
+last merge, then remove it.
