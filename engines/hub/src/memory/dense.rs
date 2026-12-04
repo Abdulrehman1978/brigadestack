@@ -50,31 +50,58 @@ impl Matrix {
             .collect()
     }
     pub fn score(&self, snapshot: &Snapshot, allowed: &[bool], query: &[f32]) -> Vec<(u32, f64)> {
+        self.score_rows(snapshot, allowed, query, || {})
+    }
+
+    /// `on_score` runs once per dot product, so a hash with rows in two
+    /// segments counts twice while giving one hit.
+    fn score_rows(
+        &self,
+        snapshot: &Snapshot,
+        allowed: &[bool],
+        query: &[f32],
+        mut on_score: impl FnMut(),
+    ) -> Vec<(u32, f64)> {
         if query.len() != self.dimensions {
             return Vec::new();
         }
-        let mut scores = HashMap::new();
+        let visible = snapshot.live(allowed);
+        // The keys limit scoring to hashes used by visible documents.
+        let mut scores: HashMap<&str, Option<f64>> = visible
+            .iter()
+            .map(|&n| (snapshot.doc(n).content_hash.as_ref(), None))
+            .collect();
         for segment in &self.segments {
             for (hash, row) in segment
                 .hashes
                 .iter()
                 .zip(segment.matrix.chunks_exact(self.dimensions))
             {
-                if self.has(hash) {
-                    scores.insert(
-                        hash.as_str(),
-                        row.iter()
-                            .zip(query)
-                            .map(|(a, b)| *a as f64 * *b as f64)
-                            .sum::<f64>(),
-                    );
+                if !self.has(hash) {
+                    continue;
                 }
+                let Some(score) = scores.get_mut(hash.as_str()) else {
+                    continue;
+                };
+                on_score();
+                // A later segment can replace an earlier row for this hash.
+                *score = Some(
+                    row.iter()
+                        .zip(query)
+                        .map(|(a, b)| *a as f64 * *b as f64)
+                        .sum::<f64>(),
+                );
             }
         }
-        snapshot
-            .live(allowed)
+        visible
             .into_iter()
-            .filter_map(|n| scores.get(&*snapshot.doc(n).content_hash).map(|s| (n, *s)))
+            .filter_map(|n| {
+                scores
+                    .get(&*snapshot.doc(n).content_hash)
+                    .copied()
+                    .flatten()
+                    .map(|score| (n, score))
+            })
             .collect()
     }
     pub fn compact(&self) -> Self {
@@ -510,6 +537,228 @@ impl Index {
                 return;
             }
             wait.await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::index::{Builder, Card};
+    use std::hint::black_box;
+
+    fn score_reference(
+        matrix: &Matrix,
+        snapshot: &Snapshot,
+        allowed: &[bool],
+        query: &[f32],
+    ) -> Vec<(u32, f64)> {
+        if query.len() != matrix.dimensions {
+            return Vec::new();
+        }
+        let mut scores = HashMap::new();
+        for segment in &matrix.segments {
+            for (hash, row) in segment
+                .hashes
+                .iter()
+                .zip(segment.matrix.chunks_exact(matrix.dimensions))
+            {
+                if matrix.has(hash) {
+                    scores.insert(
+                        hash.as_str(),
+                        row.iter()
+                            .zip(query)
+                            .map(|(a, b)| *a as f64 * *b as f64)
+                            .sum::<f64>(),
+                    );
+                }
+            }
+        }
+        snapshot
+            .live(allowed)
+            .into_iter()
+            .filter_map(|n| scores.get(&*snapshot.doc(n).content_hash).map(|s| (n, *s)))
+            .collect()
+    }
+
+    fn card(scope: usize, id: usize, hash: &str) -> Card {
+        Card {
+            scope: format!("scope-{scope}"),
+            card_id: format!("card-{id}"),
+            revision: 1,
+            content_hash: hash.into(),
+            trust: "human".into(),
+            text: "Synthetic card".into(),
+            automated: false,
+        }
+    }
+
+    fn samples(seed: u32) -> impl Iterator<Item = f32> {
+        let mut state = seed;
+        std::iter::from_fn(move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            Some((state >> 8) as f32 / 16_777_216.0 - 0.5)
+        })
+    }
+
+    fn segment(hashes: &[&str], matrix: Vec<f32>) -> Arc<Segment> {
+        Arc::new(Segment {
+            hashes: hashes.iter().map(|hash| (*hash).into()).collect(),
+            matrix,
+        })
+    }
+
+    fn mixed_scopes() -> (Matrix, Arc<Snapshot>, Vec<f32>) {
+        let query = vec![1.0; 7];
+        let main = segment(
+            &["overlap", "retired", "deleted", "other"],
+            samples(101).take(28).collect(),
+        );
+        let delta = segment(&["overlap", "visible"], samples(103).take(14).collect());
+        let hidden = segment(&["best"], query.clone());
+        let matrix = Matrix {
+            dimensions: query.len(),
+            segments: vec![main, delta, hidden],
+            rows: 7,
+            live: Some(Arc::new(
+                ["overlap", "retired", "other", "visible", "best"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            )),
+            ..Matrix::default()
+        };
+        let snapshot = Builder::from_cards(
+            [
+                card(0, 0, "overlap"),
+                card(1, 1, "best"),
+                card(0, 2, "retired"),
+                card(0, 2, "visible"), // Supersedes document 2.
+                card(2, 4, "other"),
+                card(0, 5, "overlap"),
+                card(0, 6, "deleted"),
+                card(1, 7, "overlap"),
+            ],
+            1,
+        )
+        .snapshot();
+        (matrix, snapshot, query)
+    }
+
+    fn score_bits(scores: Vec<(u32, f64)>) -> Vec<(u32, u64)> {
+        scores
+            .into_iter()
+            .map(|(n, score)| (n, score.to_bits()))
+            .collect()
+    }
+
+    #[test]
+    fn dense_scoped_score_matches_full_scan_bits_and_order() {
+        let (matrix, snapshot, query) = mixed_scopes();
+        for (allowed, query) in [
+            ([true; 3], query.as_slice()),
+            ([true, false, false], query.as_slice()),
+            ([false; 3], query.as_slice()),
+            ([true; 3], &query[..query.len() - 1]),
+        ] {
+            assert_eq!(
+                score_bits(matrix.score(&snapshot, &allowed, query)),
+                score_bits(score_reference(&matrix, &snapshot, &allowed, query)),
+                "mask {allowed:?}, query length {}",
+                query.len(),
+            );
+        }
+    }
+
+    #[test]
+    fn dense_scoped_score_excludes_the_highest_scoring_disallowed_document() {
+        let (matrix, snapshot, query) = mixed_scopes();
+        let allowed = [true, false, false];
+        let scores = matrix.score(&snapshot, &allowed, &query);
+        let visible = snapshot.live(&allowed);
+        assert_eq!(visible, [0, 3, 5, 6]);
+        assert!(scores.iter().all(|(n, _)| visible.contains(n)));
+        let all_scores = score_reference(&matrix, &snapshot, &[true; 3], &query);
+        let best = snapshot.top(all_scores, 1)[0];
+        assert_eq!(best, (1, 7.0));
+        assert!(scores.iter().all(|&(_, score)| score < best.1));
+        let ranked = snapshot.top(scores, visible.len());
+        let mut ranked_docs: Vec<_> = ranked.into_iter().map(|(n, _)| n).collect();
+        ranked_docs.sort_unstable();
+        // Document 6 is visible but its only row was deleted, so it has no score.
+        assert_eq!(ranked_docs, [0, 3, 5]);
+        assert!(ranked_docs.iter().all(|n| visible.contains(n)));
+    }
+
+    fn even_scopes(rows: usize, dimensions: usize) -> (Matrix, Arc<Snapshot>) {
+        let hashes: Vec<_> = (0..rows).map(|n| format!("{n:064x}")).collect();
+        let cards = hashes
+            .iter()
+            .enumerate()
+            .map(|(n, hash)| card(n % 10, n, hash));
+        let snapshot = Builder::from_cards(cards, 1).snapshot();
+        let matrix = Matrix {
+            dimensions,
+            segments: vec![Arc::new(Segment {
+                hashes,
+                matrix: samples(107).take(rows * dimensions).collect(),
+            })],
+            rows,
+            ..Matrix::default()
+        };
+        (matrix, snapshot)
+    }
+
+    #[test]
+    fn dense_scoped_score_counts_only_wanted_rows() {
+        let (matrix, snapshot) = even_scopes(100, 2);
+        let mut allowed = [false; 10];
+        allowed[0] = true;
+        for (allowed, expected) in [(allowed, 10), ([true; 10], 100)] {
+            let mut scored = 0;
+            let hits = matrix.score_rows(&snapshot, &allowed, &[0.5, -0.5], || scored += 1);
+            assert_eq!(hits.len(), expected);
+            assert_eq!(scored, expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit release-mode timing on a synthetic fixture"]
+    fn bench_dense_score_scoped() {
+        type Scorer = fn(&Matrix, &Snapshot, &[bool], &[f32]) -> Vec<(u32, f64)>;
+
+        let (matrix, snapshot) = even_scopes(20_000, 384);
+        let queries: Vec<Vec<_>> = (201..251)
+            .map(|seed| samples(seed).take(matrix.dimensions).collect())
+            .collect();
+        let mut one = [false; 10];
+        one[0] = true;
+        for (case, allowed) in [("one scope", one), ("all scopes", [true; 10])] {
+            let mut base = Vec::new();
+            let mut head = Vec::new();
+            for (n, query) in queries.iter().enumerate() {
+                let time = |score: Scorer| {
+                    let start = Instant::now();
+                    black_box(score(&matrix, &snapshot, &allowed, black_box(query)));
+                    start.elapsed()
+                };
+                if n % 2 == 0 {
+                    base.push(time(score_reference));
+                    head.push(time(Matrix::score));
+                } else {
+                    head.push(time(Matrix::score));
+                    base.push(time(score_reference));
+                }
+            }
+            let median_ms = |mut times: Vec<Duration>| {
+                times.sort_unstable();
+                (times[24].as_secs_f64() + times[25].as_secs_f64()) * 500.0
+            };
+            eprintln!(
+                "{case}: base={:.3} ms head={:.3} ms",
+                median_ms(base),
+                median_ms(head)
+            );
         }
     }
 }
