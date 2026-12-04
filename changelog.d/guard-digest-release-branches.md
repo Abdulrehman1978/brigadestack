@@ -1,0 +1,1 @@
+- Make the workflow guard and the approval digest cover release branches.
