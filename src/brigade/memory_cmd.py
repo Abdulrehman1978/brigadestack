@@ -420,7 +420,11 @@ def _is_read_only(config: MemoryCareConfig, rel: str) -> bool:
 
 
 def _iter_cards(target: Path, config: MemoryCareConfig) -> list[Path]:
-    paths: list[Path] = []
+    return sorted(_card_paths(target, config))
+
+
+def _card_paths(target: Path, config: MemoryCareConfig) -> dict[Path, str]:
+    paths: dict[Path, str] = {}
     for root_text in config.card_roots:
         if Path(root_text).as_posix() == ".":
             raise UnsafeCardRoot("card_roots cannot include the repository root")
@@ -439,8 +443,8 @@ def _iter_cards(target: Path, config: MemoryCareConfig) -> list[Path]:
                 continue
             if config.exclude_paths and _path_matches(rel, config.exclude_paths):
                 continue
-            paths.append(path)
-    return sorted(set(paths))
+            paths.setdefault(path, rel)
+    return paths
 
 
 def _index_links(target: Path, config: MemoryCareConfig) -> set[str]:
@@ -1766,12 +1770,12 @@ def _append_search_log_entry(target: Path, entry: dict[str, Any]) -> None:
         return
 
 
-def _card_search_fields(path: Path, target: Path) -> dict[str, Any]:
+def _card_search_fields(path: Path, target: Path, *, rel: str | None = None) -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {}
-    return card_fields_from_text(text, path.relative_to(target).as_posix(), stem=path.stem)
+    return card_fields_from_text(text, path.relative_to(target).as_posix() if rel is None else rel, stem=path.stem)
 
 
 def card_fields_from_text(text: str, rel: str, *, stem: str) -> dict[str, Any]:
@@ -1808,44 +1812,37 @@ def search_card_fields(
     """Searchable fields for every card under a resolved ``target``; ``keep`` filters paths before any read."""
     if config is None:
         config = load_config(target) or MemoryCareConfig()
-    paths = [path for path in _iter_cards(target, config) if keep is None or keep(path)]
+    paths = [(path, rel) for path, rel in sorted(_card_paths(target, config).items()) if keep is None or keep(path)]
     if include_archived:
         from .memory_care_journal import safe_path
         from .memory_archive import archive_rel
 
-        def original_paths(path: Path) -> tuple[str, ...]:
-            suffix = path.relative_to(target / "memory/archive").as_posix()
+        def original_paths(rel: str) -> tuple[str, ...]:
+            suffix = rel.removeprefix("memory/archive/")
             candidates = (suffix, "memory/" + suffix)
             return tuple(
-                rel
-                for rel in candidates
-                if any(_path_matches(rel, (root,)) for root in config.card_roots)
-                and archive_rel(rel) == path.relative_to(target).as_posix()
+                original
+                for original in candidates
+                if any(_path_matches(original, (root,)) for root in config.card_roots) and archive_rel(original) == rel
             )
 
         root = safe_path(target, "memory/archive")
         if root.is_dir():
-            paths.extend(
-                p
-                for p in sorted(root.rglob("*.md"))
-                if not p.is_symlink()
-                and (keep is None or keep(p))
-                and original_paths(p)
-                and (
-                    not config.include_paths
-                    or any(_path_matches(rel, config.include_paths) for rel in original_paths(p))
-                    or _path_matches(p.relative_to(target).as_posix(), config.include_paths)
-                )
-                and (
-                    not config.exclude_paths
-                    or not (
-                        any(_path_matches(rel, config.exclude_paths) for rel in original_paths(p))
-                        or _path_matches(p.relative_to(target).as_posix(), config.exclude_paths)
-                    )
-                )
-                and safe_path(target, p.relative_to(target).as_posix()).is_file()
-            )
-    return [fields for path in paths if (fields := _card_search_fields(path, target))]
+            for path in sorted(root.rglob("*.md")):
+                if path.is_symlink() or (keep is not None and not keep(path)):
+                    continue
+                rel = path.relative_to(target).as_posix()
+                originals = original_paths(rel)
+                if not originals:
+                    continue
+                candidates = (*originals, rel)
+                if config.include_paths and not any(_path_matches(p, config.include_paths) for p in candidates):
+                    continue
+                if config.exclude_paths and any(_path_matches(p, config.exclude_paths) for p in candidates):
+                    continue
+                if safe_path(target, rel).is_file():
+                    paths.append((path, rel))
+    return [fields for path, rel in paths if (fields := _card_search_fields(path, target, rel=rel))]
 
 
 def card_search_match(fields: dict[str, Any], score: float) -> dict[str, Any]:

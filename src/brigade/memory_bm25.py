@@ -145,10 +145,11 @@ class Bm25Index:
         """
         postings: dict[str, tuple[list[int], list[int]]] = {}
         lengths: list[int] = []
+        terms = set(vocabulary) if vocabulary is not None else None
         for doc, text in enumerate(texts):
             tokens = tokenize(text)
             lengths.append(len(tokens))
-            counts = Counter(tokens)
+            counts = Counter(tokens if terms is None else filter(terms.__contains__, tokens))
             items = counts.items() if vocabulary is None else ((t, counts[t]) for t in vocabulary if t in counts)
             for term, freq in items:
                 entry = postings.get(term)
