@@ -16,9 +16,9 @@ brigadestack --version
 brigadestack --help
 ```
 
-The bridge exposes `brigadestack`. Do not assume its dependency's `brigade` command is on PATH.
+The global install provides both `brigadestack` and `brigade`, which run the same CLI.
 
-Generated agent instructions and printed next-step suggestions still use `brigade`. On a bridge-only install, run them as `brigadestack` and tell your agents to do the same. With npx, use the full prefix below. Existing `brigade` installs need no change.
+Generated agent instructions and printed next-step suggestions use `brigade`, which this install also provides. With npx, use the full prefix below. Existing `brigade` installs need no change.
 
 The first launch needs network access to download a managed Python. Keep npm optional dependencies enabled so the platform's uv binary is installed. See the [npm package notes](npm/feasibility/README.md) for cache and offline behavior.
 
@@ -40,7 +40,7 @@ brigadestack --version
 brigadestack --help
 ```
 
-If pipx reports that its binary directory is missing from PATH, run `pipx ensurepath` and open a new terminal. The bridge exposes `brigadestack`. The dependency's console scripts are not exposed by this install.
+If pipx reports that its binary directory is missing from PATH, run `pipx ensurepath` and open a new terminal. This install provides `brigadestack`, `brigade` and `brigade-hook`.
 
 On Linux, prefer your distribution's pipx package. The linked guide covers platform setup, including systems with an externally managed Python.
 
