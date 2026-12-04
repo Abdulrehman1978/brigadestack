@@ -73,6 +73,20 @@ def test_subcommand_help_still_lists_subcommands(capsys):
     assert "tasks" in out
 
 
+def test_work_presence_hook_is_hidden_but_has_help(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["work", "--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "==SUPPRESS==" not in out
+    assert "presence-hook" not in out
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["work", "presence-hook", "--help"])
+    assert exc.value.code == 0
+    assert "usage: brigade work presence-hook" in capsys.readouterr().out
+
+
 def test_work_verify_help_lists_required_planning(capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main(["work", "verify", "--help"])
