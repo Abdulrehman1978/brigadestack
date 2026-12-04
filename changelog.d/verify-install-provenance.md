@@ -1,0 +1,1 @@
+- Verify receipts and push-gate logs now record the installed Brigade build's source and commit when available.

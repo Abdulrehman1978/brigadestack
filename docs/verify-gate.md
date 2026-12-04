@@ -309,6 +309,13 @@ Git directory at `brigade/push-gate.jsonl`. Entries include the UTC time, ref,
 commit, tree, verdict, reason code, check duration, Brigade version, worktree,
 and mode. Enforce entries record whether the push was blocked. When a push
 updates several refs, each row records the same push outcome.
+Verify receipts and push-gate rows record the installed Brigade build and its
+source commit, for information only: no verdict depends on them. The build is
+read from the package metadata next to the running `brigade` package, with a
+size limit, and the commit is `null` when that metadata does not name one.
+A reused receipt carries the build of the run it reuses, not the build that
+wrote the reuse.
+
 Use `brigade work verify push-gate report` for branch-tip counts and timings, optionally
 with `--since YYYY-MM-DD` for an inclusive UTC date filter or `--json`.
 The log records outcomes only when the gate can start and write the log.
