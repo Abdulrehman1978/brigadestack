@@ -1,0 +1,1 @@
+- Show the BrigadeStack website diagram in light and dark, add a copyable pipx and npm install block, and show the manual-review path for memory conflicts.
