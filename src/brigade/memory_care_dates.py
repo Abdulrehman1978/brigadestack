@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .memory_cmd import MemoryCareConfig
 
-REVIEW_DATE_KEYS = ("last_reviewed", "last_reviewed_at", "reviewed_at", "last_verified")
+LEGACY_REVIEW_DATE_KEYS = ("last_reviewed", "last_reviewed_at", "reviewed_at")
+REVIEW_DATE_KEYS = (*LEGACY_REVIEW_DATE_KEYS, "last_verified")
 FRESHNESS_KEYS = ("fresh_until", "expires_at", "expires", "freshness_until")
 FRESHNESS_DERIVATION = "last_reviewed+stale_after_days"
 CREATED_ONLY_DERIVATION = "created+created_only_fresh_days"
@@ -49,16 +50,40 @@ def derived_fresh_until(reviewed: date, stale_after_days: int) -> str | None:
         return None
 
 
+def first_review_date(meta: Mapping[str, Any]) -> date | None:
+    return next(
+        (reviewed for key in REVIEW_DATE_KEYS if (reviewed := _parse_date(meta.get(key))) is not None),
+        None,
+    )
+
+
+def has_malformed_review_date(meta: Mapping[str, Any]) -> bool:
+    for key in REVIEW_DATE_KEYS:
+        value = meta.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if _parse_date(value) is None:
+            return True
+    return False
+
+
 def derive_freshness(
-    meta: Mapping[str, Any], config: MemoryCareConfig, *, fallback_reviewed: date | None = None
+    meta: Mapping[str, Any],
+    config: MemoryCareConfig,
+    *,
+    fallback_reviewed: date | None = None,
+    strict: bool = False,
 ) -> tuple[str | None, str | None]:
-    reviewed = _parse_date(_frontmatter_value(meta, *REVIEW_DATE_KEYS))
+    if strict and has_malformed_review_date(meta):
+        return None, None
+    reviewed = first_review_date(meta)
     if reviewed is not None:
         return derived_fresh_until(reviewed, config.stale_after_days), FRESHNESS_DERIVATION
-    if not any(key in meta for key in REVIEW_DATE_KEYS):
-        created = _parse_date(meta.get("created"))
-        if created is not None:
-            return derived_fresh_until(created, config.created_only_fresh_days), CREATED_ONLY_DERIVATION
+    created = _parse_date(meta.get("created"))
+    if created is not None:
+        fresh = derived_fresh_until(created, config.created_only_fresh_days)
+        if fresh is not None or fallback_reviewed is None:
+            return fresh, CREATED_ONLY_DERIVATION
     if fallback_reviewed is not None:
         return derived_fresh_until(fallback_reviewed, config.stale_after_days), FRESHNESS_DERIVATION
     return None, None

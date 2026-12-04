@@ -10,7 +10,14 @@ from typing import Any
 
 from . import memory_archive, memory_cmd as care, memory_care_journal as journal
 
-from .memory_care_dates import FRESHNESS_KEYS, REVIEW_DATE_KEYS, derive_freshness, freshness_blocker
+from .memory_care_dates import (
+    FRESHNESS_KEYS,
+    LEGACY_REVIEW_DATE_KEYS,
+    derive_freshness,
+    first_review_date,
+    freshness_blocker,
+    has_malformed_review_date,
+)
 
 # Every scanner kind has an explicit disposition; unknown kinds also fail closed.
 FIX_POLICY = {
@@ -87,7 +94,7 @@ def plain_frontmatter(text: str) -> dict[str, str]:
     meta: dict[str, str] = {}
     seen: set[str] = set()
     aliases = (
-        set(REVIEW_DATE_KEYS),
+        set(LEGACY_REVIEW_DATE_KEYS),
         set(FRESHNESS_KEYS),
     )
     for line in lines[1 : lines.index("---", 1)]:
@@ -222,14 +229,16 @@ def prepare(
         raise FixRefused("frontmatter-refused")
     result: dict[str, Any] = {"content_digest": digest, "candidate_fields": {}, "source": "derived", "before": before}
     if kind == "missing-reviewed":
-        if any(key in meta for key in REVIEW_DATE_KEYS):
+        if has_malformed_review_date(meta):
+            raise FixRefused("requires-operator-freshness-date")
+        if first_review_date(meta) is not None or any(key in meta for key in LEGACY_REVIEW_DATE_KEYS):
             raise FixRefused("already-present")
         value, result["source"] = review_date(target, rel, today, inside_git=inside_git)
         result["candidate_fields"] = {"last_reviewed": value}
     elif kind == "missing-freshness":
         if any(key in meta for key in FRESHNESS_KEYS):
             raise FixRefused("already-present")
-        fresh, source = derive_freshness(meta, config)
+        fresh, source = derive_freshness(meta, config, strict=True)
         if fresh is None:
             raise FixRefused(freshness_blocker(fresh, source))
         result["candidate_fields"] = {"fresh_until": fresh}
@@ -297,6 +306,14 @@ def apply_fixes(
                 )
             before = prepared[0][1]["before"]
             fields = {k: v for _, p in prepared for k, v in p["candidate_fields"].items()}
+            if "last_reviewed" in fields and "fresh_until" in fields:
+                fresh, source = derive_freshness({"last_reviewed": fields["last_reviewed"]}, config)
+                if fresh is None:
+                    raise FixRefused(freshness_blocker(fresh, source))
+                fields["fresh_until"] = fresh
+                for item, repair in prepared:
+                    if item["issue_type"] == "missing-freshness":
+                        repair["source"] = source
             # Insert only: preserve the BOM, every existing byte, and the physical newline style.
             newline = b"\r\n" if b"\r\n" in before else b"\n"
             lines = before.split(newline)

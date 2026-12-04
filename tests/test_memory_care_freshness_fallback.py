@@ -102,9 +102,121 @@ def test_created_only_window_requires_positive_integer(tmp_path, value):
         care.load_config(tmp_path)
 
 
-def test_backfill_uses_created_only_window(tmp_path, capsys):
-    write_card(tmp_path, "example", "created: 2026-01-01\n")
+def test_backfill_uses_created_only_window(tmp_path, monkeypatch, capsys):
+    write_card(tmp_path, "example", "created: 2020-01-01\n")
+    monkeypatch.setattr(care, "_git_last_commit_date", lambda *args: date(2026, 1, 1))
     assert care.backfill(target=tmp_path, json_output=True) == 0
     item = json.loads(capsys.readouterr().out)["candidates"][0]
-    assert item["fresh_until"] == "2026-01-31"
+    assert item["last_reviewed"] == "2026-01-01"
+    assert item["fresh_until"] == "2026-04-01"
+    assert item["derivation"] == "last_reviewed+stale_after_days"
+
+
+def test_scan_derives_created_only_freshness_without_writing_review(tmp_path, monkeypatch):
+    monkeypatch.setattr(care, "_today", lambda: TODAY)
+    path = write_card(tmp_path, "example", "created: 2020-01-01\n")
+    before = path.read_bytes()
+    scan = care._scan_payload(tmp_path, care.MemoryCareConfig(created_only_fresh_days=45))
+    row = scan["cards"][0]
+    assert row["last_reviewed"] is None
+    assert row["derived_fresh_until"] == "2020-02-15"
+    assert row["freshness_derivation"] == "created+created_only_fresh_days"
+    assert path.read_bytes() == before
+
+
+def test_apply_derives_freshness_from_the_review_it_writes(tmp_path, monkeypatch):
+    monkeypatch.setattr(care, "_today", lambda: TODAY)
+    path = write_card(tmp_path, "example", "created: 2020-01-01\n")
+    stamp = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+    os.utime(path, (stamp, stamp))
+    config = care._config_or_default(tmp_path)
+    plan = planner.plan_payload(tmp_path, config, care._scan_payload(tmp_path, config))
+    planned = {item["issue_type"]: item for item in plan["items"]}
+    assert planned["missing-reviewed"]["candidate_fields"] == {"last_reviewed": "2026-01-01"}
+    assert planned["missing-freshness"]["candidate_fields"] == {"fresh_until": "2026-04-01"}
+    result = fixes.apply_fixes(tmp_path, config, today=TODAY, plan=plan)
+    assert result["applied"] == 1
+    meta = fixes.plain_frontmatter(path.read_text(encoding="utf-8"))
+    assert meta["last_reviewed"] == "2026-01-01"
+    assert meta["fresh_until"] == "2026-04-01"
+    assert (
+        "missing-freshness:last_reviewed+stale_after_days" in journal.load(tmp_path, result["decision_ids"][0]).reason
+    )
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_scan_skips_junk_review_date_but_repair_refuses(tmp_path, monkeypatch, enabled):
+    monkeypatch.setattr(care, "_today", lambda: TODAY)
+    path = write_card(tmp_path, "example", "last_reviewed: junk\nlast_verified: 2026-01-01\n")
+    before = path.read_bytes()
+    config_file = care.config_path(tmp_path)
+    config_file.parent.mkdir()
+    config_file.write_text(f"[tend]\nenabled = {str(enabled).lower()}\n", encoding="utf-8")
+    config = care._config_or_default(tmp_path)
+
+    scan = care._scan_payload(tmp_path, config)
+    assert scan["cards"][0]["last_reviewed"] == "2026-01-01"
+    assert scan["cards"][0]["derived_fresh_until"] == "2026-04-01"
+    plan = planner.plan_payload(tmp_path, config, scan)
+    item = next(item for item in plan["items"] if item["issue_type"] == "missing-freshness")
+    assert item["blockers"] == ["requires-operator-freshness-date"]
+    with pytest.raises(fixes.FixRefused, match="^requires-operator-freshness-date$"):
+        fixes.prepare(tmp_path, config, item, TODAY)
+    assert path.read_bytes() == before
+
+
+def test_empty_review_date_allows_created_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(care, "_today", lambda: TODAY)
+    path = write_card(tmp_path, "example", "last_reviewed:\ncreated: 2020-01-01\n")
+    config = care._config_or_default(tmp_path)
+    scan = care._scan_payload(tmp_path, config)
+    assert scan["cards"][0]["derived_fresh_until"] == "2020-01-31"
+    plan = planner.plan_payload(tmp_path, config, scan)
+    item = next(item for item in plan["items"] if item["issue_type"] == "missing-freshness")
+    assert item["candidate_fields"] == {"fresh_until": "2020-01-31"}
     assert item["derivation"] == "created+created_only_fresh_days"
+    assert fixes.apply_fixes(tmp_path, config, today=TODAY, plan=plan)["applied"] == 1
+    assert path.read_text(encoding="utf-8").count("last_reviewed:") == 1
+
+
+@pytest.mark.parametrize(
+    "fallback,expected",
+    [
+        (date(2026, 1, 1), ("2026-04-01", "last_reviewed+stale_after_days")),
+        (None, (None, "created+created_only_fresh_days")),
+    ],
+)
+def test_created_freshness_overflow_uses_available_review_fallback(fallback, expected):
+    from brigade.memory_care_dates import derive_freshness
+
+    assert derive_freshness({"created": "9999-12-31"}, care.MemoryCareConfig(), fallback_reviewed=fallback) == expected
+
+
+def test_freshness_until_is_expired_and_preserved_by_backfill(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(care, "_today", lambda: TODAY)
+    path = write_card(tmp_path, "example", "freshness_until: 2020-02-01\n")
+    scan = care._scan_payload(tmp_path, care._config_or_default(tmp_path))
+    assert scan["cards"][0]["fresh_until"] == "2020-02-01"
+    assert "expired" in {issue["issue_type"] for issue in scan["issues"]}
+    assert care.backfill(target=tmp_path, apply=True, json_output=True) == 0
+    item = json.loads(capsys.readouterr().out)["candidates"][0]
+    assert "fresh_until" not in item["fields"]
+    assert "fresh_until" not in fixes.plain_frontmatter(path.read_text(encoding="utf-8"))
+
+
+def test_dual_review_keys_use_last_reviewed_for_scan_plan_and_repair(tmp_path, monkeypatch):
+    monkeypatch.setattr(care, "_today", lambda: TODAY)
+    path = write_card(tmp_path, "example", "last_reviewed: 2026-01-01\nlast_verified: 2026-02-01\n")
+    config = care._config_or_default(tmp_path)
+    scan = care._scan_payload(tmp_path, config)
+    assert scan["cards"][0]["last_reviewed"] == "2026-01-01"
+    assert scan["cards"][0]["derived_fresh_until"] == "2026-04-01"
+    plan = planner.plan_payload(tmp_path, config, scan)
+    item = next(item for item in plan["items"] if item["issue_type"] == "missing-freshness")
+    assert item["candidate_fields"] == {"fresh_until": "2026-04-01"}
+    assert not item["blockers"]
+    assert fixes.apply_fixes(tmp_path, config, today=TODAY, plan=plan)["applied"] == 1
+    meta = fixes.plain_frontmatter(path.read_text(encoding="utf-8"))
+    assert meta["last_reviewed"] == "2026-01-01"
+    assert meta["last_verified"] == "2026-02-01"
+    assert meta["fresh_until"] == "2026-04-01"

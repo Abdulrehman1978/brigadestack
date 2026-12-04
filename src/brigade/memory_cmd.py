@@ -40,10 +40,12 @@ from .templates import template_root
 from .memory_evidence_log import EvidenceLog
 from .memory_care_dates import (
     FRESHNESS_KEYS,
-    REVIEW_DATE_KEYS,
+    LEGACY_REVIEW_DATE_KEYS,
     _frontmatter_value as _frontmatter_value,
     _parse_date as _parse_date,
     derive_freshness,
+    first_review_date,
+    has_malformed_review_date,
     past_due_freshness,
     print_scan_summary,
 )
@@ -679,7 +681,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
                     action="Add reviewed frontmatter with topic, confidence, evidence, and review metadata.",
                 )
             )
-        reviewed = _parse_date(_frontmatter_value(meta, *REVIEW_DATE_KEYS))
+        reviewed = first_review_date(meta)
         row["last_reviewed"] = reviewed.isoformat() if reviewed else None
         issues.extend(evidence_log.findings(target, config, rel, identity, meta))
         if has_frontmatter and "missing-reviewed" in enabled and reviewed is None:
@@ -725,7 +727,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
                     summary=f"{rel} has no freshness date metadata.",
                     evidence=["fresh_until missing"],
                     action="Add a freshness date or document why the card should not expire.",
-                    freshness=(derived, source),
+                    freshness=(None, None) if has_malformed_review_date(meta) else (derived, source),
                 )
             )
         if "expired" in enabled and expiry is not None and (expiry - today).days <= config.expiry_warning_days:
@@ -1272,7 +1274,7 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
             pending.append((path, rel, text, meta))
 
     for path, rel, text, meta in pending:
-        reviewed = _parse_date(_frontmatter_value(meta, *REVIEW_DATE_KEYS))
+        reviewed = first_review_date(meta)
         expiry = _parse_date(_frontmatter_value(meta, *FRESHNESS_KEYS))
         has_fingerprint = bool(str(meta.get("fingerprint") or "").strip())
         identity = card_identity(meta, rel)
@@ -1293,11 +1295,16 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
                 derived = _dt.fromtimestamp(path.stat().st_mtime, tz=_tz.utc).date()
                 source = "file-mtime"
             candidate["source"] = source
-            if reviewed is None:
+            if (
+                reviewed is None
+                and not has_malformed_review_date(meta)
+                and not any(key in meta for key in LEGACY_REVIEW_DATE_KEYS)
+            ):
                 candidate["last_reviewed"] = derived.isoformat()
                 candidate["fields"].append("last_reviewed")
             if expiry is None:
-                fresh, derivation = derive_freshness(meta, config, fallback_reviewed=derived)
+                dates = meta | {"last_reviewed": candidate["last_reviewed"]} if "last_reviewed" in candidate else meta
+                fresh, derivation = derive_freshness(dates, config, strict=True)
                 if fresh is not None:
                     candidate.update(fresh_until=fresh, derivation=derivation)
                     candidate["fields"].append("fresh_until")

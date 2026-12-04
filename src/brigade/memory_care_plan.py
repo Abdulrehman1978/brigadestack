@@ -13,6 +13,7 @@ from .memory_care_dates import (
     derive_freshness,
     derived_fresh_until as derived_fresh_until,
     freshness_blocker,
+    has_malformed_review_date,
 )
 
 if TYPE_CHECKING:
@@ -92,7 +93,9 @@ def plan_item(
             if not has_frontmatter:
                 blockers.append("card-frontmatter-missing")
             elif issue_type == "missing-freshness":
-                fresh, derivation = derive_freshness(meta, config)
+                fresh, derivation = derive_freshness(meta, config, strict=True)
+            elif issue_type == "missing-reviewed" and has_malformed_review_date(meta):
+                blockers.append("requires-operator-freshness-date")
     if issue_type == "missing-reviewed":
         candidate_fields["last_reviewed"] = scan_date
     elif issue_type == "missing-freshness":
@@ -202,6 +205,27 @@ def plan_payload(target: Path, config: MemoryCareConfig, scan_payload: dict[str,
         and care.read_only_pattern(str(issue.get("file") or issue.get("card_file") or ""), config.read_only_paths)
         is None
     ]
+    reviews_to_write = {
+        item["card_file"]: item["candidate_fields"]["last_reviewed"]
+        for item in items
+        if item["issue_type"] == "missing-reviewed" and item["safe_to_apply_automatically"]
+    }
+    for item in items:
+        reviewed = reviews_to_write.get(item["card_file"])
+        if reviewed is None or item["issue_type"] != "missing-freshness" or not item["safe_to_apply_automatically"]:
+            continue
+        fresh, source = derive_freshness({"last_reviewed": reviewed}, config)
+        if fresh is None:
+            item.update(
+                candidate_fields={},
+                blockers=[freshness_blocker(fresh, source)],
+                status="blocked",
+                safe_to_apply_automatically=False,
+                suggested_next_command="brigade memory care import-issues",
+            )
+            item.pop("derivation", None)
+        else:
+            item.update(candidate_fields={"fresh_until": fresh}, derivation=source)
     blocked = [item for item in items if item.get("blockers")]
     unblocked = [item for item in items if not item.get("blockers")]
     if unblocked:
