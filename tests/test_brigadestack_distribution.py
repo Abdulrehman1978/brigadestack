@@ -461,7 +461,7 @@ def test_npm_compat_launcher_resolves_brigadestack_not_itself():
     assert "@escoffier-labs/brigade/launcher.cjs" not in launcher
 
 
-def test_first_run_npm_version_pin_matches_expected_output():
+def test_npm_launcher_first_run_pin_matches_expected_output():
     walkthrough = (ROOT / "docs/first-10-minutes.md").read_text()
     install_version = re.search(r"npm install --global brigadestack@([^\s`]+)", walkthrough)
     output_version = re.search(r"Expected version: `brigade ([^`]+)`", walkthrough)
