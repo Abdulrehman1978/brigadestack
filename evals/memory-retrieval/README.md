@@ -33,7 +33,13 @@ python -m brigade.memory_retrieval_eval \
 
 Add `bm25-split` to `--adapters` to compare BM25 with and without identifier
 parts. This opt-in eval adapter keeps whole tokens and adds parts split at
-underscores and case transitions. Production search uses the baseline tokenizer.
+`_` and at case transitions. Production search uses the baseline tokenizer.
+
+Treat the adapter as a measuring tool. On the default
+32-query set it lowers cross_tag MRR from 0.857 to 0.786: a card that names a
+tool in identifier form gains part matches and passes the gold card. On the
+identifier set it wins mostly by construction, because those split words appear
+only inside the joined identifiers.
 
 ## Corpus
 
