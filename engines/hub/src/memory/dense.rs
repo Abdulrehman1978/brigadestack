@@ -61,9 +61,10 @@ impl Matrix {
         })
     }
 
-    /// Whether `hash` is stored and live. Unlike [`Matrix::has_row`], it is
-    /// also correct for a hash with no stored row. Outside tests only the
-    /// refresh path uses it, to decide whether a removed hash was live.
+    /// The old live-set answer: with no tombstones it is true for any hash,
+    /// stored or not; with tombstones it is true only for a stored hash that
+    /// is not tombstoned. Outside tests only the refresh path uses it, after
+    /// checking for tombstones, to decide whether a removed hash was live.
     fn has(&self, hash: &str) -> bool {
         self.has_row(hash) && (self.dead.is_none() || self.contains_row(hash))
     }
@@ -163,6 +164,7 @@ impl Matrix {
         }
         let mut hashes: Vec<_> = latest.keys().cloned().collect();
         hashes.sort();
+        debug_assert!(hashes.is_sorted(), "dense segment hashes must be sorted");
         let mut matrix = Vec::with_capacity(hashes.len() * self.dimensions);
         for hash in &hashes {
             matrix.extend_from_slice(latest[hash]);
@@ -293,6 +295,10 @@ impl Index {
                 .extend(Self::decode(row.get(1)?, dimensions)?);
         }
         let rows = segment.hashes.len();
+        debug_assert!(
+            segment.hashes.is_sorted(),
+            "dense segment hashes must be sorted"
+        );
         Ok(Matrix {
             dimensions,
             segments: if rows == 0 {
@@ -376,6 +382,11 @@ impl Index {
                 next.dead_mut().insert(hash);
             }
         }
+        debug_assert!(
+            segment.hashes.is_sorted(),
+            "dense segment hashes must be sorted"
+        );
+        // `base` is the row set before this delta; the new segment is not in it yet.
         for hash in &segment.hashes {
             next.duplicate_rows += usize::from(base.contains_row(hash));
             if !next.has_row(hash) {
@@ -646,6 +657,7 @@ mod tests {
     }
 
     fn segment(hashes: &[&str], matrix: Vec<f32>) -> Arc<Segment> {
+        assert!(hashes.is_sorted(), "dense segment hashes must be sorted");
         Arc::new(Segment {
             hashes: hashes.iter().map(|hash| (*hash).into()).collect(),
             matrix,
@@ -654,9 +666,15 @@ mod tests {
 
     fn mixed_scopes() -> (Matrix, Arc<Snapshot>, Vec<f32>) {
         let query = vec![1.0; 7];
+        // Rows of one sample block, reordered so the hashes are sorted while
+        // each hash keeps its own row.
+        let block: Vec<f32> = samples(101).take(28).collect();
         let main = segment(
-            &["overlap", "retired", "deleted", "other"],
-            samples(101).take(28).collect(),
+            &["deleted", "other", "overlap", "retired"],
+            [2, 3, 0, 1]
+                .iter()
+                .flat_map(|&row| block[row * 7..row * 7 + 7].iter().copied())
+                .collect(),
         );
         let delta = segment(&["overlap", "visible"], samples(103).take(14).collect());
         let hidden = segment(&["best"], query.clone());
