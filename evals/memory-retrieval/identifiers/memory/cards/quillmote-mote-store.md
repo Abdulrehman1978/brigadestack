@@ -1,6 +1,6 @@
 ---
-title: Mote thumbnail store
-tags: [quillmote, thumbnail, mote]
+title: Thumbnail store
+tags: [thumbnail, sketches]
 description: Selects the storage folder for thumbnail sketches.
 ---
 

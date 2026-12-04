@@ -1,11 +1,15 @@
 # Identifier queries
 
-This fixture measures identifier tokenization and field weighting on 34
-synthetic cards about Quillmote, a fictional ribbon and swatch workshop. Its
-28 queries cover snake case, camel case, flags, environment variables, error
-codes, dotted names, and title or tag matches. Joined forms serve as controls
-for split forms. Longer workshop notes mention title or tag terms in their
-bodies to give those queries competing results.
+This fixture measures identifier tokenization and field weighting on 50
+synthetic cards about Quillmote, a fictional ribbon and swatch workshop.
+The 44 queries use the existing categories for separate measurements.
+
+| Category | Queries | Compare in ranking changes |
+| --- | --- | --- |
+| `paraphrase` | Split snake case, camel case, and uppercase snake case environment variables. Component words appear on the gold card only inside the joined identifier. Some queries also carry task context. | Hit@5 and mean first-gold rank for identifier tokenization |
+| `cross_tag` | A title or tag names the sought item. Longer work notes mention it in their bodies. | Mean first-gold rank for field weighting |
+| `exact` | Joined identifiers and the literal and plain forms of flags and dotted names, plus error codes with context. | Hold the baseline values |
+| `abbreviation` | Error codes queried by themselves. | Hold the baseline values |
 
 This fixture gates nothing. Run it from a checkout with Brigade installed.
 

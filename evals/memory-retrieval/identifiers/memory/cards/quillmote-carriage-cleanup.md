@@ -1,9 +1,11 @@
 ---
 title: Carriage cleanup
 tags: [quillmote, carriage, cleanup]
-description: Lists the cleaning steps after a crease exercise.
+description: Records the state of the crease bench after the paper exercise.
 ---
 
-Lift the unused ribbon from the carriage and place it on a clean tray. Draw a dry cloth across the rail, working from the middle toward each end. Turn the handwheel twice to uncover the channel behind the carriage. Keep the cloth clear of the teeth while the wheel is moving.
+The cloth snagged under the velvet detent on the narrow carriage. We parked the velvet detent before wiping that rail and drew a fresh cloth from the middle toward each end. The wide carriage was already clean, so it went to the drying table without a second wipe.
 
-The velvet detent may be left in its parked position during cleaning. Rehang the cloth after the channel is clear. The next exercise starts with an empty carriage and a fresh crease sample.
+Two creased strips had slipped behind the velvet detent. We moved them to the sample tray and kept the fold labels with them. Before putting the handwheel cover back, we turned the wheel twice and checked that nothing remained in the channel behind the carriage.
+
+On the closing sheet, mark the velvet detent as parked. Leave the spare velvet detent in its sleeve under the tally board. The next group can begin with an empty carriage and the dry cloth on the lower hook.

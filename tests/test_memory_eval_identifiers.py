@@ -14,8 +14,8 @@ def test_identifier_fixture_counts_and_gold():
     cards = load_cards(IDENTIFIERS_ROOT)
     _, queries = load_queries(IDENTIFIERS_ROOT / "queries.json")
 
-    assert 30 <= len(cards) <= 40
-    assert 24 <= len(queries) <= 32
+    assert 40 <= len(cards) <= 50
+    assert 34 <= len(queries) <= 44
     assert validate_gold(cards, queries) == []
 
 
@@ -23,7 +23,7 @@ def test_identifier_fixture_uses_synthetic_content():
     card_paths = sorted((IDENTIFIERS_ROOT / "memory" / "cards").glob("*.md"))
     for path in card_paths:
         assert path.stem.startswith("quillmote-"), path
-        assert "quillmote" in path.read_text(encoding="utf-8"), path
+        assert "quillmote" in path.read_text(encoding="utf-8").casefold(), path
 
     for path in [*card_paths, IDENTIFIERS_ROOT / "queries.json", IDENTIFIERS_ROOT / "README.md"]:
         text = path.read_text(encoding="utf-8")

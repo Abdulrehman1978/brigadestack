@@ -1,6 +1,6 @@
 ---
-title: Spool preparation
-tags: [quillmote, spool, sequence]
+title: Winding preparation
+tags: [quillmote, sequence]
 description: Prepares empty spindles for the first winding pass.
 ---
 

@@ -3,7 +3,7 @@
   "queries": [
     {
       "id": "q-snake-ribbon-reader-split",
-      "query": "parse ribbon extras",
+      "query": "intake parse ribbon extras",
       "gold": [
         "quillmote-ribbon-reader"
       ],
@@ -51,7 +51,7 @@
     },
     {
       "id": "q-camel-spool-warming-split",
-      "query": "warm spool batch",
+      "query": "tray warm spool batch",
       "gold": [
         "quillmote-spool-warming"
       ],
@@ -79,7 +79,7 @@
       "gold": [
         "quillmote-flake-preview"
       ],
-      "category": "cross_tag"
+      "category": "exact"
     },
     {
       "id": "q-flag-tuft-stamp-literal",
@@ -95,7 +95,7 @@
       "gold": [
         "quillmote-tuft-stamp"
       ],
-      "category": "cross_tag"
+      "category": "exact"
     },
     {
       "id": "q-envvar-mote-store-split",
@@ -115,7 +115,7 @@
     },
     {
       "id": "q-envvar-mist-window-split",
-      "query": "quillmote mist pause ticks",
+      "query": "sprayer quillmote mist pause ticks",
       "gold": [
         "quillmote-mist-window"
       ],
@@ -175,7 +175,7 @@
       "gold": [
         "quillmote-shuttle-backoff"
       ],
-      "category": "cross_tag"
+      "category": "exact"
     },
     {
       "id": "q-dotted-petal-drain-literal",
@@ -191,19 +191,11 @@
       "gold": [
         "quillmote-petal-drain"
       ],
-      "category": "cross_tag"
+      "category": "exact"
     },
     {
       "id": "q-title-velvet-detent-phrase",
       "query": "velvet detent",
-      "gold": [
-        "quillmote-velvet-detent"
-      ],
-      "category": "exact"
-    },
-    {
-      "id": "q-title-velvet-detent-term",
-      "query": "detent",
       "gold": [
         "quillmote-velvet-detent"
       ],
@@ -215,13 +207,149 @@
       "gold": [
         "quillmote-pearl-index"
       ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-snake-crease-alignment-split",
+      "query": "square perch crease",
+      "gold": [
+        "quillmote-crease-alignment"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-snake-crease-alignment-joined",
+      "query": "_square_perch_crease",
+      "gold": [
+        "quillmote-crease-alignment"
+      ],
       "category": "exact"
     },
     {
-      "id": "q-title-pearl-index-term",
-      "query": "gauge",
+      "id": "q-snake-coating-settle-split",
+      "query": "settle lichen coat",
       "gold": [
-        "quillmote-pearl-index"
+        "quillmote-coating-settle"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-snake-coating-settle-joined",
+      "query": "_settle_lichen_coat",
+      "gold": [
+        "quillmote-coating-settle"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-camel-sleeve-tally-split",
+      "query": "rehearsal freeze pouch count",
+      "gold": [
+        "quillmote-sleeve-tally"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-camel-sleeve-tally-joined",
+      "query": "freezePouchCount",
+      "gold": [
+        "quillmote-sleeve-tally"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-camel-rail-check-split",
+      "query": "seat loom pointer",
+      "gold": [
+        "quillmote-rail-check"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-camel-rail-check-joined",
+      "query": "seatLoomPointer",
+      "gold": [
+        "quillmote-rail-check"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-camel-stamp-recovery-split",
+      "query": "restore tassel imprint",
+      "gold": [
+        "quillmote-stamp-recovery"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-camel-stamp-recovery-joined",
+      "query": "restoreTasselImprint",
+      "gold": [
+        "quillmote-stamp-recovery"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-envvar-cord-spacing-split",
+      "query": "calibration quillmote cord trim gap",
+      "gold": [
+        "quillmote-cord-spacing"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-envvar-cord-spacing-joined",
+      "query": "QUILLMOTE_CORD_TRIM_GAP",
+      "gold": [
+        "quillmote-cord-spacing"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-envvar-tray-marking-split",
+      "query": "quillmote swatch tab offset",
+      "gold": [
+        "quillmote-tray-marking"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-envvar-tray-marking-joined",
+      "query": "QUILLMOTE_SWATCH_TAB_OFFSET",
+      "gold": [
+        "quillmote-tray-marking"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-title-saffron-setting-phrase",
+      "query": "saffron latch",
+      "gold": [
+        "quillmote-saffron-setting"
+      ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-title-comb-spacing-phrase",
+      "query": "cinder comb",
+      "gold": [
+        "quillmote-comb-spacing"
+      ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-title-pawl-position-phrase",
+      "query": "satin pawl",
+      "gold": [
+        "quillmote-pawl-position"
+      ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-title-rail-position-phrase",
+      "query": "thimble rail",
+      "gold": [
+        "quillmote-rail-position"
       ],
       "category": "cross_tag"
     }
