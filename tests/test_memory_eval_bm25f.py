@@ -27,7 +27,7 @@ def test_unit_weights_match_bm25_ranking_order_on_body_matches():
     cards = [
         _card("single", "notes", "quill paper"),
         _card("double", "notes", "quill quill"),
-        _card("other", "notes", "ink paper"),
+        _card("other", "unrelated notebook notes", "ink paper"),
     ]
 
     expected_order = [card_id for card_id, _ in bm25_adapter(cards)("quill paper", 3)]
