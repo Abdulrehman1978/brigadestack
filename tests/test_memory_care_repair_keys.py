@@ -184,3 +184,14 @@ def test_a_non_empty_freshness_value_that_is_not_a_date_is_refused_and_left_byte
     item = {"card_file": "memory/cards/a.md", "issue_type": "missing-freshness"}
     with pytest.raises(fixes.FixRefused, match="^requires-operator-freshness-date$"):
         fixes.prepare(tmp_path, care._config_or_default(tmp_path), item, TODAY)
+
+
+def test_a_non_date_freshness_line_stays_while_a_missing_review_date_on_the_same_card_is_written(tmp_path):
+    # Repair works per issue, so only the freshness item is refused. Backfill is different: it skips the whole card.
+    path = write_card(tmp_path, "fresh_until: junk\n")
+    assert repair(tmp_path)["applied"] == 1
+    assert path.read_bytes() == expected_bytes(f"fresh_until: junk\nlast_reviewed: {REVIEWED}\n")
+    again = repair(tmp_path)
+    assert again["applied"] == 0 and path.read_bytes() == expected_bytes(
+        f"fresh_until: junk\nlast_reviewed: {REVIEWED}\n"
+    )

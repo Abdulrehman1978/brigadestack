@@ -515,3 +515,58 @@ def test_a_closing_fence_after_a_lone_carriage_return_is_skipped_not_a_crash(tmp
         assert payload["written_count"] == 0
         assert payload["skipped_unsafe_frontmatter"] == 1
         assert path.read_bytes() == before
+
+
+def test_scan_reads_a_commented_review_and_freshness_date_as_present(tmp_path):
+    # Pins the scan call site: the default parse reads these dates as malformed, so it would
+    # report both dates missing.
+    path = write_card(tmp_path, "last_reviewed: 2026-01-01 # ok\nfresh_until: 2027-01-01 # ok\n")
+    payload = memory_cmd._scan_payload(tmp_path, memory_cmd._config_or_default(tmp_path))
+    rel = path.relative_to(tmp_path).as_posix()
+    kinds = {issue["issue_type"] for issue in payload["issues"] if issue["file"] == rel}
+    assert "missing-reviewed" not in kinds and "missing-freshness" not in kinds
+    row = next(row for row in payload["cards"] if row["file"] == rel)
+    assert row["last_reviewed"] == "2026-01-01" and row["fresh_until"] == "2027-01-01"
+
+
+def test_backfill_write_reads_a_commented_date_that_appeared_after_the_candidate_pass(tmp_path):
+    # Pins the _backfill_write call site. The candidate pass saw empty keys, then the dates arrived
+    # with comments. Read the way scan reads them they are valid, so both lines stay as they are
+    # and only the fingerprint is written. The default parse would see a malformed freshness
+    # value, drop the whole write as unsafe and leave the fingerprint out.
+    path = write_card(tmp_path, "last_reviewed:\nfresh_until:\n")
+    candidate = candidate_pass(tmp_path)
+    assert {"last_reviewed", "fresh_until", "fingerprint"} <= set(candidate["fields"])
+    path.write_bytes(
+        path.read_bytes()
+        .replace(b"last_reviewed:\n", b"last_reviewed: 2026-01-01 # ok\n")
+        .replace(b"fresh_until:\n", b"fresh_until: 2026-06-01 # ok\n")
+    )
+    before = lines_of(path)
+    assert memory_cmd._backfill_write(tmp_path, candidate) is True
+    after = lines_of(path)
+    assert "last_reviewed: 2026-01-01 # ok" in after and "fresh_until: 2026-06-01 # ok" in after
+    keys = [line.split(":", 1)[0] for line in after]
+    assert keys.count("last_reviewed") == 1 and keys.count("fresh_until") == 1
+    assert [line for line in after if not line.startswith("fingerprint:")] == before
+    assert len(next(line for line in after if line.startswith("fingerprint:")).split(": ")[1]) == 64
+
+
+def test_plan_reads_a_commented_review_date_as_valid(tmp_path):
+    # Pins the plan call site. With automatic repair on, plan_item defers to the repair parser, so
+    # this runs planning-only. The default parse reads the date as malformed, which would block the
+    # missing-reviewed item for the operator and give the missing-freshness item no derived date.
+    (tmp_path / ".brigade").mkdir()
+    (tmp_path / ".brigade" / "memory-care.toml").write_text("[tend]\nenabled = false\n", encoding="utf-8")
+    path = write_card(tmp_path, "last_reviewed: 2026-01-01 # ok\n")
+    config = memory_cmd._config_or_default(tmp_path)
+    rel = path.relative_to(tmp_path).as_posix()
+    from brigade.memory_care_plan import plan_item
+
+    def item(kind):
+        return plan_item({"file": rel, "issue_type": kind}, target=tmp_path, scan_date="2026-11-13", config=config)
+
+    assert item("missing-reviewed")["blockers"] == ["requires-current-evidence-review"]
+    freshness = item("missing-freshness")
+    assert freshness["candidate_fields"] == {"fresh_until": "2026-04-01"}
+    assert freshness["blockers"] == []
