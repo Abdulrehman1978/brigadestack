@@ -1,6 +1,6 @@
 # Run the Python Fleet Hub with Windows Task Scheduler
 
-Task Scheduler runs the native Python Fleet Hub as a background task on a dedicated Windows host with local NTFS storage. It can start the task during boot and retry a failed process. WinSW can host a console program under the Windows Service Control Manager and offers service controls and rolling logs, with a separate wrapper binary and configuration to review and maintain. Register the Python Hub with Task Scheduler. The Service Control Manager expects a service entry point that the Hub's console CLI does not implement. [WinSW](https://github.com/winsw/winsw) · [Windows service entry point](https://learn.microsoft.com/en-us/windows/win32/services/service-entry-point)
+Task Scheduler runs the native Python Fleet Hub as a background task on a dedicated Windows host with local NTFS storage. It starts the task at boot and relaunches the Hub after it exits. WinSW can host a console program under the Windows Service Control Manager and offers service controls and rolling logs, with a separate wrapper binary and configuration to review and maintain. Register the Python Hub with Task Scheduler. The Service Control Manager expects a service entry point that the Hub's console CLI does not implement. [WinSW](https://github.com/winsw/winsw) · [Windows service entry point](https://learn.microsoft.com/en-us/windows/win32/services/service-entry-point)
 
 The `windows-native-acceptance` job contains a probe for this setup on a disposable GitHub-hosted `windows-latest` runner. Use its passing step for the checkout reported in the log. A pull request run can exercise a GitHub test merge. The log records that exact Brigade SHA, the Windows build and image revision, the Python version, and the SQLite version and source ID loaded by Python. The probe registers a boot trigger and starts the task on demand. It exercises authenticated ingestion and dashboard enrollment, kills the Hub process and waits for Scheduler to restart it, checks NTFS access, and starts a second Hub from an online backup. A machine restart, startup before operator sign-in after an actual boot, and sleep, hibernate, and wake behavior need separate testing on the intended hardware. Sleep suspends the Hub and its clients may need to catch up after wake. Wake timers and power policy are managed separately.
 
@@ -95,8 +95,10 @@ $principal = New-ScheduledTaskPrincipal -UserId 'LOCALSERVICE' -LogonType Servic
 $settings = New-ScheduledTaskSettingsSet -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 1) `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$startup = New-ScheduledTaskTrigger -AtStartup
+$relaunch = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(-30) -RepetitionInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal `
-    -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $settings
+    -Trigger @($startup, $relaunch) -Settings $settings
 Start-ScheduledTask -TaskName $taskName
 ```
 
@@ -118,9 +120,9 @@ try {
 
 ## Restart, logs and removal
 
-After a process failure, Task Scheduler can retry twice at one-minute intervals. Check the task history in Event Viewer under **Microsoft > Windows > TaskScheduler > Operational** and the private Hub log for the exit and another startup. Confirm health and the existing node and run projection. If retries are exhausted, inspect the error, correct its cause and start the task on demand.
+The task's `RestartOnFailure` policy covers launch failures. If the Hub exits, the repeating trigger relaunches it on the next one-minute tick. The trigger has no end date, and `IgnoreNew` skips ticks while the task is running. Check the task history in Event Viewer under **Microsoft > Windows > TaskScheduler > Operational** and the private Hub log for the exit and another startup. Confirm health and the existing node and run projection.
 
-For planned maintenance, disable the task to suppress any startup or retry, then stop it and confirm the listener has closed before touching state. If the listener remains, determine its owning process and confirm it belongs to this Hub before stopping that process. Re-enable and start the task to resume operation. Rotate the private append log while the task is stopped and keep archives under the same restricted ACLs. Check free space and log growth during routine maintenance.
+For planned maintenance, disable the task before stopping it. If you only stop the task, the next tick relaunches the Hub. Confirm the listener has closed before touching state. If the listener remains, determine its owning process and confirm it belongs to this Hub before stopping that process. Re-enable and start the task to resume operation. Rotate the private append log while the task is stopped and keep archives under the same restricted ACLs. Check free space and log growth during routine maintenance.
 
 For removal, disable and stop the task, verify the port is closed, and run `Unregister-ScheduledTask -TaskName $taskName -Confirm:$false`. Check that the task has disappeared. Preserve any required backup and recovery ledgers before retiring the environment, state and logs. Revoke retired credentials and remove the token files.
 

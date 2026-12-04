@@ -1521,14 +1521,21 @@ function Register-HubQualificationTask {
     $settings = New-ScheduledTaskSettingsSet -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 1) `
         -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
         -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $startup = New-ScheduledTaskTrigger -AtStartup
+    # A past start enables repetition without a reboot. Omit the duration to repeat indefinitely.
+    $relaunch = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(-30) -RepetitionInterval (New-TimeSpan -Minutes 1)
     $null = Register-ScheduledTask -TaskName $Name -Action $action -Principal $principal `
-        -Settings $settings -Trigger (New-ScheduledTaskTrigger -AtStartup)
+        -Settings $settings -Trigger @($startup, $relaunch)
     $definition = [xml](Export-ScheduledTask -TaskName $Name)
+    $repetition = $definition.Task.Triggers.TimeTrigger.Repetition
     if ($null -eq $definition.Task.Triggers.BootTrigger -or
+        $repetition.Interval -cne 'PT1M' -or
+        $null -ne $repetition.Duration -or
+        $null -ne $repetition.StopAtDurationEnd -or
         $definition.Task.Actions.Exec.WorkingDirectory -ne $root -or
         $definition.Task.Settings.RestartOnFailure.Count -ne '2' -or
         [Xml.XmlConvert]::ToTimeSpan($definition.Task.Settings.RestartOnFailure.Interval) -ne (New-TimeSpan -Minutes 1)) {
-        throw 'Task registration did not preserve the startup trigger, working directory or restart policy'
+        throw 'Task registration did not preserve the startup trigger, indefinite one-minute repetition, working directory or restart policy'
     }
     Start-ScheduledTask -TaskName $Name
     try {
@@ -1786,6 +1793,9 @@ Add-Content -LiteralPath $log -Value "Qualification exit code=$code" -Encoding U
 exit $code
 '@ | Set-Content -LiteralPath $launcher -Encoding UTF8
 
+        & wevtutil.exe set-log 'Microsoft-Windows-TaskScheduler/Operational' /enabled:true
+        if ($LASTEXITCODE -ne 0) { throw 'Could not enable the Task Scheduler Operational event channel' }
+
         $port = New-HubQualificationPort
         $firstPid = Register-HubQualificationTask $hubTask $port 'Live State'
         $null = Invoke-HubQualificationRequest -Port $port -Route '/nodes' -Status 401
@@ -1888,7 +1898,7 @@ $pending = Join-Path $PWD.Path 'ACL Result\result.tmp'
         Write-Host $result
         Remove-HubQualificationTask $aclTask
 
-        # Stop only the validated Hub child. Scheduler sees the launcher's nonzero exit and retries.
+        # Stop only the validated Hub child. The launcher records the nonzero exit and the next trigger relaunches it.
         if ((Get-HubQualificationListener $port) -ne $firstPid) { throw 'Hub process changed before the crash test' }
         $restartStarted = Get-Date
         Stop-Process -Id $firstPid -Force
