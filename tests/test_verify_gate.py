@@ -334,6 +334,21 @@ def test_manifest_receipt_can_satisfy_required_check(repo, monkeypatch, capsys):
     _verdict(receipt, "required_check", True, "manifest_run")
 
 
+def test_written_receipt_provenance_is_optional_for_gate(repo, monkeypatch, capsys):
+    (repo / DECLARATION).write_bytes(_declaration())
+    _commit(repo)
+    _start(repo, monkeypatch)
+    receipt = _run(repo, monkeypatch, capsys, PREFIX + [SELECTOR], stdout="1 passed in 0.01s\n")
+    stored = json.loads((Path(receipt["path"]) / "receipt.json").read_text(encoding="utf-8"))
+
+    assert set(stored["brigade_install"]) == {"version", "source_commit", "source"}
+    policy = verify_gate._load_policy(repo)
+    tree = stored["tree_fingerprint"]
+    assert verify_gate.evaluate_receipt(policy, stored, tree) == (True, "passed_required_check")
+    del stored["brigade_install"]
+    assert verify_gate.evaluate_receipt(policy, stored, tree) == (True, "passed_required_check")
+
+
 @pytest.mark.parametrize("eligible", [True, False])
 def test_reused_receipt_inherits_source_verdict(repo, monkeypatch, capsys, eligible):
     (repo / DECLARATION).write_bytes(_declaration())
@@ -345,6 +360,7 @@ def test_reused_receipt_inherits_source_verdict(repo, monkeypatch, capsys, eligi
 
     assert reused["reused_from"] == first["run_id"]
     assert reused["gating"] == first["gating"]
+    assert reused["brigade_install"] == first["brigade_install"]
     _verdict(reused, "required_check", eligible, "passed_required_check" if eligible else "not_the_required_check")
 
 
