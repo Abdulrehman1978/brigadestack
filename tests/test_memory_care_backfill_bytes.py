@@ -50,7 +50,6 @@ def assert_refused_in_both_modes(tmp_path, capsys, path):
 
 
 # An LF card in gives LF bytes out. On Windows the old writer translated each LF to CRLF.
-@pytest.mark.xfail(ON_WINDOWS, strict=True, reason="the writer translates LF to CRLF on Windows (#3306)")
 def test_an_lf_card_comes_back_lf_with_only_added_lines(tmp_path, capsys):
     before = b"---\n" + HEAD + b"---\nUseful fact.\n"
     path = write_card(tmp_path, before)
@@ -65,7 +64,6 @@ def test_an_lf_card_comes_back_lf_with_only_added_lines(tmp_path, capsys):
 
 
 # A card that is not valid UTF-8 is refused. It is never rewritten with replacement characters.
-@pytest.mark.xfail(strict=True, reason="invalid UTF-8 is rewritten with U+FFFD (#3306)")
 def test_a_card_that_is_not_valid_utf8_is_refused_and_left_alone(tmp_path, capsys):
     path = write_card(tmp_path, b"---\n" + HEAD + b"---\nUseful \xff fact.\n")
     assert_refused_in_both_modes(tmp_path, capsys, path)
@@ -84,7 +82,6 @@ def test_a_card_that_is_not_valid_utf8_but_needs_nothing_is_not_counted(tmp_path
 
 # A closing fence after a bare CR, with a later "---" line in the body, once took the body line
 # for the fence and wrote the new keys into the body.
-@pytest.mark.xfail(strict=True, reason="a later --- line is taken for the closing fence (#3306)")
 def test_a_closing_fence_after_a_bare_cr_with_a_later_rule_line_is_skipped(tmp_path, capsys):
     path = write_card(
         tmp_path,
@@ -93,19 +90,16 @@ def test_a_closing_fence_after_a_bare_cr_with_a_later_rule_line_is_skipped(tmp_p
     assert_refused_in_both_modes(tmp_path, capsys, path)
 
 
-@pytest.mark.xfail(strict=True, reason="a bare CR before the closing fence is not refused (#3306)")
 def test_a_bare_cr_inside_the_frontmatter_is_skipped(tmp_path, capsys):
     path = write_card(tmp_path, b"---\n" + HEAD + b"summary: one\rtwo\n---\nBody.\n")
     assert_refused_in_both_modes(tmp_path, capsys, path)
 
 
-@pytest.mark.xfail(strict=True, reason="a CR at the end of the file is not a line ending (#3306)")
 def test_a_bare_cr_on_the_closing_fence_at_the_end_of_the_file_is_skipped(tmp_path, capsys):
     path = write_card(tmp_path, b"---\n" + HEAD + b"---\r")
     assert_refused_in_both_modes(tmp_path, capsys, path)
 
 
-@pytest.mark.xfail(strict=True, reason="other Unicode line boundaries are not refused (#3306)")
 @pytest.mark.parametrize("char", BOUNDARIES, ids=BOUNDARY_IDS)
 def test_an_unusual_line_boundary_before_the_closing_fence_is_skipped(tmp_path, capsys, char):
     path = write_card(tmp_path, b"---\n" + HEAD + f"summary: one{char}two\n---\nBody.\n".encode())
@@ -129,7 +123,6 @@ def test_an_unusual_line_boundary_after_the_closing_fence_changes_nothing_about_
 # A CRLF card on Windows. On the other platforms the scan needs a "---\n" first line, so a card whose
 # first fence is CRLF is counted as having no frontmatter and never reaches the writer.
 @pytest.mark.skipif(not ON_WINDOWS, reason="only Windows reads a CRLF card as frontmatter")
-@pytest.mark.xfail(strict=True, reason="the writer doubles CR and adds LF-only lines (#3306)")
 def test_a_crlf_card_comes_back_crlf_with_only_added_lines(tmp_path, capsys):
     before = (b"---\n" + HEAD + b"---\nUseful fact.\n").replace(b"\n", b"\r\n")
     path = write_card(tmp_path, before)
@@ -156,7 +149,6 @@ def test_a_crlf_card_is_still_skipped_as_having_no_frontmatter(tmp_path, capsys)
 
 # A card whose first fence is LF and whose other lines are CRLF is a mixed card. Backfill keeps every
 # byte outside the lines it changes, and an added line takes the ending of the line it follows.
-@pytest.mark.xfail(strict=True, reason="added lines are LF-only after a CRLF line (#3306)")
 def test_a_mixed_card_keeps_its_bytes_and_added_lines_follow_the_line_above(tmp_path, capsys):
     before = b"---\n" + HEAD.replace(b"\n", b"\r\n") + b"---\r\nUseful fact.\r\n"
     path = write_card(tmp_path, before)
@@ -181,3 +173,30 @@ def test_an_added_line_takes_the_ending_of_the_line_above_it(tmp_path, capsys):
     assert payload["written_count"] == 1
     assert without_added_lines(after) == before
     assert all(ending == b"\n" for _, ending in ADDED.findall(after)) and len(ADDED.findall(after)) == 3
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="symlinks and FIFOs need POSIX")
+def test_the_byte_reader_and_writer_refuse_a_symlink_and_a_fifo(tmp_path):
+    from brigade.memory_care_card_bytes import read_card_bytes, write_card_atomic
+
+    real = tmp_path / "real.md"
+    real.write_bytes(b"---\n---\n")
+    link = tmp_path / "link.md"
+    link.symlink_to(real)
+    fifo = tmp_path / "fifo.md"
+    os.mkfifo(fifo)
+    for path in (link, fifo):
+        with pytest.raises(OSError):
+            read_card_bytes(path)
+    with pytest.raises(OSError, match="symlink"):
+        write_card_atomic(link, "changed")
+    assert real.read_bytes() == b"---\n---\n"
+    assert not list(tmp_path.glob(".link.md.*"))
+
+
+@pytest.mark.skipif(ON_WINDOWS, reason="POSIX file modes")
+def test_apply_keeps_the_file_mode(tmp_path, capsys):
+    path = write_card(tmp_path, b"---\n" + HEAD + b"---\nUseful fact.\n")
+    path.chmod(0o640)
+    assert backfill(tmp_path, capsys, apply=True)["written_count"] == 1
+    assert path.stat().st_mode & 0o777 == 0o640

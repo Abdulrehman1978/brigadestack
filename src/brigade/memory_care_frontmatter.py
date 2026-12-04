@@ -124,12 +124,13 @@ def has_duplicate_keys(body: list[str]) -> bool:
     return False
 
 
-def write_fields(lines: list[str], closing: int | None, fields: dict[str, str]) -> list[str] | None:
+def write_fields(lines: list[str], closing: int | None, fields: dict[str, str], *, eol: str = "") -> list[str] | None:
     """Lines with ``fields`` written, or None when the write would be ambiguous.
 
     A field whose key already has a line gets that line replaced in place, so an
     empty or malformed value never leaves a duplicate. A field with no line is
-    inserted before the closing fence. Every other line stays as it was. None
+    inserted before the closing fence, followed by ``eol`` when the card's lines end in a CR
+    that ``split("\\n")`` left on them. Every other line stays as it was. None
     means the card has no closing fence line, already holds duplicate keys, the line to replace is nested,
     continued onto later lines or spelled in another case, or an ``id`` or
     ``fingerprint`` or ``fresh_until`` line already holds a value.
@@ -143,7 +144,7 @@ def write_fields(lines: list[str], closing: int | None, fields: dict[str, str]) 
         lowered = {key.lower() for key in keys}
         hits = [i for i in range(1, closing) if _key(lines[i]).lower() in lowered]
         if not hits:
-            appended.append(f"{field}: {value}")
+            appended.append(f"{field}: {value}{eol}")
             continue
         if any(lines[i][:1].isspace() or _key(lines[i]) not in keys for i in hits):
             return None
