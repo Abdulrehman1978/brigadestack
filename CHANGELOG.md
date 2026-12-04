@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Verify receipts and push-gate logs now record the installed Brigade build's source and commit when available.
 - Put first-run commands in a Start group in top-level help and move fleet, orchestration and governance commands to Advanced.
 - Add opt-in `bm25f` and `bm25f-split` memory retrieval eval adapters to measure field weighting with either tokenizer.
+- Add flow diagrams for the workflow guard approval and for how `brigade run` proceeds, plus an at-a-glance table for explicit task batches.
 
 ### Compatibility
 
