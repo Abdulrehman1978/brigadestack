@@ -58,6 +58,8 @@ __all__ = [
     "get_required_checks",
     "record_required_checks",
     "compare_required_checks",
+    "get_merge_completion",
+    "record_merge_completion",
     "ownership_action",
     "new_ownership_nonce",
     "import_batch",
@@ -391,6 +393,24 @@ def compare_required_checks(work_id: str, comparison: Mapping[str, Any], *, admi
         _item_path(work_id, "required-checks", "compare"),
         token=_token(admin=admin),
         body=comparison,
+    )
+
+
+def get_merge_completion(work_id: str) -> dict[str, Any]:
+    """Read the current revision-fenced actual-merge observation binding."""
+    return _request("GET", _item_path(work_id, "merge-completion"), token=_token())
+
+
+def record_merge_completion(
+    work_id: str, observation: Mapping[str, Any], *, idempotency_key: str, admin: bool = False
+) -> dict[str, Any]:
+    """Submit actual-merge evidence through the existing operator authority."""
+    return _request(
+        "POST",
+        _item_path(work_id, "merge-completion"),
+        token=_token(admin=admin),
+        body=observation,
+        idempotency_key=idempotency_key,
     )
 
 

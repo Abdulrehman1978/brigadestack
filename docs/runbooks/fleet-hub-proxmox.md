@@ -594,6 +594,20 @@ Fourteen days is a starting horizon, not a required policy. Keep at least the de
 
 ## Upgrade and rollback
 
+### Staging roster schema compatibility
+
+The signed compatibility-only Rust Hub build ships first. Install it and
+restart every Rust Hub process that opens the database before installing a
+Python upgrade that creates `fleet_master_roster_revisions`. Keep the existing
+Python package during the Rust upgrade and check `/health`, `/ready`, and
+`/status` before upgrading Python. Both layouts use schema 51.
+
+Once the roster table exists, the oldest supported rollback pair is the
+first signed released roster-aware Rust Hub binary and the Python package
+from that same release. Record the exact release and artifact SHA after
+publication. Take an offline backup of the current database before rolling
+back and keep the roster table and its rows in place.
+
 ### Deploying the v51 latest-status projection
 
 For an installation with a Rust front, upgrade the Rust hub binary first
@@ -606,9 +620,10 @@ opens the shared database on the updated binary before starting updated Python.
 To roll back both components, stop the hub, its managed Python upstream, and
 any other processes using the database. Take an offline backup of the **current**
 database. Run the rollback script from the upgraded source checkout against
-the hub database, then start the previous Rust and Python versions. Keep updated
-Python stopped until you are ready to roll forward, since it recreates the
-projection on startup.
+the hub database, then start the previous Rust and Python versions. If the
+roster table exists, use a rollback pair at or above the roster compatibility
+floor described above. Keep updated Python stopped until you are ready to roll
+forward, since it recreates the projection on startup.
 
 ```bash
 sqlite3 -bail /var/lib/brigade/fleet-hub.db < engines/hub/schema/drop-status-projection.sql

@@ -1,1 +1,0 @@
-- Show CI promotion, rollback, and hold history in Center Outcomes with the attested receipts from each committed decision.

@@ -13,6 +13,17 @@ brigade roadmap commands --write
 Commands marked `(extras)` register only when the extras surface is
 enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 
+## Help groups
+
+These groups follow the order in `brigade --help`.
+
+- **Start**: `version`, `init`, `doctor`, `status`, `work`, `handoff`, `ingest`, `memory`
+- **Memory and receipts**: `handoff-template`, `receipts`
+- **Daily operator loop**: `operator`, `daily`, `care`, `friction`, `workflow`, `center`, `runbook`, `budgets`, `notifications`
+- **Components and tools**: `add`, `setup`, `update`, `profiles`, `components`, `skills`, `harness`, `tools`, `mcp`, `projection`, `evidence`, `code`, `search`, `tokens`, `pantry`
+- **Review, security, and research**: `bug`, `security`, `guard`, `scrub`, `untrusted`, `research`, `learn`, `chat`, `context`, `projects`
+- **Advanced**: `fleet`, `node`, `hub`, `roster`, `run`, `route`, `runs`, `t3`, `orca`, `model`, `governance`, `outcome`, `dogfood`, `release`, `roadmap`, `repos`, `reconfigure`, `completions`, `extras`
+
 ## Command Groups
 
 - `brigade add`: 1 command path(s)
@@ -30,7 +41,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade dogfood` (extras): 1 command path(s)
 - `brigade evidence`: 12 command path(s)
 - `brigade extras`: 3 command path(s)
-- `brigade fleet`: 107 command path(s)
+- `brigade fleet`: 108 command path(s)
 - `brigade friction` (extras): 3 command path(s)
 - `brigade governance`: 1 command path(s)
 - `brigade guard`: 1 command path(s)
@@ -283,6 +294,7 @@ enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 - `brigade fleet preference set`
 - `brigade fleet projects sync`
 - `brigade fleet restore`
+- `brigade fleet roster preview`
 - `brigade fleet roster validate`
 - `brigade fleet serve`
 - `brigade fleet sessions`

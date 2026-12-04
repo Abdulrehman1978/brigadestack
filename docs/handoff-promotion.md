@@ -4,6 +4,8 @@
 
 ![Reviewed imports promote into memory handoff drafts](assets/handoff-promotion-flow.svg)
 
+For the whole loop from session start to memory care, see [the memory loop](memory-care.md#the-memory-loop).
+
 ## Commands
 
 ```bash
@@ -74,6 +76,14 @@ Write handoffs with `brigade handoff draft`, not by hand. Before it writes anyth
 `brigade ingest` applies the same check to a `create-card` handoff. A card that would share an id is routed to the review inbox as `card-id-collision` and never written. A card with no valid `id` is written with a freshly minted `card-<uuid4>` id, so only an explicit id can collide there. Lint is stricter: it flags the id-less topic case too, because other ingesters may write the card as is.
 
 A refused draft prints one `error: draft refused, nothing written:` line per problem and exits 2. `--workspace` points at the memory workspace when it is not `--target`. `--expected-sha` supplies the SHA when the workspace is not reachable, and `draft` says so by name if it needs one of the two. `brigade handoff lint` applies the same rules to files written another way, and `--workspace` works there too.
+
+A handoff that says it supersedes, replaces, or corrects a claim in a named card needs an `update-card` targeting that card, either in the handoff itself or in the same inbox. Lint fails and names the card when the update is missing.
+
+For a `no-card` handoff, Brigade searches existing cards using its title and durable facts. The first-ranked card must share at least 60% of the title's non-stopword terms and three distinctive terms. Lint warns about overlaps and `create-card` near-duplicates and suggests `update-card`. The near-duplicate check uses the configured reflection policy.
+
+After normal routing, ingest flags eligible `no-card` overlaps for review by shortening the matched card's freshness date to the ingest date. It edits the existing date key in place and adds one frontmatter comment per handoff filename. A card whose recorded or derived expiry has already arrived stays byte-identical. A successful batch update for the same card takes precedence, and a malformed date leaves the card untouched. Freshness edits require the handoff to pass ingest's origin checks.
+
+Create-card near-duplicate review and supersedes references produce match records. Native ingest writes matching handoffs, relative card paths, match kinds, and outcomes to `.brigade/handoffs/card-match-runs/`.
 
 ### Publish atomically
 

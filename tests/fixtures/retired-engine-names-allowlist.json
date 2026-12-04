@@ -70,14 +70,6 @@
     }
   },
   {
-    "path": "docs/design/evidence-eligibility-sanitizer.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "miseledger": 1
-    }
-  },
-  {
     "path": "docs/memory-care.md",
     "kind": "frozen",
     "reason": "Frozen source filename in the canonical wiring guide.",
@@ -92,18 +84,6 @@
     "literals": {
       "graphtrail": 2,
       "miseledger": 1
-    }
-  },
-  {
-    "path": "docs/phase-355-pinned-component-setup.md",
-    "kind": "history",
-    "reason": "Historical plan, changelog or captured research; original identities remain unchanged.",
-    "literals": {
-      "GRAPHTRAIL": 3,
-      "GraphTrail": 4,
-      "MiseLedger": 2,
-      "graphtrail": 52,
-      "miseledger": 19
     }
   },
   {

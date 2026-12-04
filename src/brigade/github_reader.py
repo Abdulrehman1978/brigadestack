@@ -18,13 +18,13 @@ import re
 import sqlite3
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal, Protocol
 from urllib.parse import quote, unquote, urlencode
 
-from brigade.claude_review_import import GetResponse
+from brigade.claude_review_import import GetResponse, decode_evidence_json
 from brigade.github_read_ledger import BudgetLedger
 
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
@@ -66,6 +66,7 @@ _STATS = {
 }
 _CACHE_STATS = {"total_entries", "fresh_entries", "expired_entries", "body_bytes"}
 _ENVELOPE_OVERHEAD = 65536
+_MAX_HEADER_VALUE = 8192
 _CACHE_MAX_ENTRIES = 128
 _CACHE_MAX_BYTES = 16 * 1024 * 1024
 
@@ -141,18 +142,26 @@ def _integer(value: object) -> int | None:
     return None
 
 
-def _headers(value: object) -> dict[str, str]:
-    if not isinstance(value, dict):
-        return {}
-    return {
-        key.lower(): item
-        for key, item in value.items()
-        if isinstance(key, str)
-        and key.lower() in _HEADERS
-        and isinstance(item, str)
-        and len(item) <= 8192
-        and not any(c in item for c in "\r\n\x00")
-    }
+def _headers(fields: Iterable[tuple[object, object]]) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for name, value in fields:
+        if not isinstance(name, str) or (key := name.lower()) not in _HEADERS:
+            continue
+        valid = isinstance(value, str) and len(value) <= _MAX_HEADER_VALUE and not any(c in value for c in "\r\n\x00")
+        if key == "link":
+            # An empty Link is the invalid-field marker. Keep it distinct
+            # from an absent field so callers cannot infer a last page.
+            previous = headers.get(key)
+            if not valid or not isinstance(value, str) or not value.strip() or previous == "":
+                headers[key] = ""
+                continue
+            combined = value if previous is None else f"{previous}, {value}"
+            headers[key] = combined if len(combined) <= _MAX_HEADER_VALUE else ""
+        elif valid and isinstance(value, str):
+            headers[key] = value
+        else:
+            headers.pop(key, None)
+    return headers
 
 
 def _stats_summary(value: object) -> dict[str, Any]:
@@ -184,18 +193,18 @@ def _http(output: bytes) -> tuple[int, dict[str, str], bytes]:
     match = re.fullmatch(r"HTTP/[0-9.]+ ([1-5][0-9]{2})(?: .*)?", lines[0])
     if match is None:
         raise ValueError("missing HTTP status")
-    headers = {}
+    headers = []
     for line in lines[1:]:
         key, colon, value = line.partition(":")
         if not colon:
             raise ValueError("malformed HTTP headers")
-        headers[key.lower()] = value.strip()
+        headers.append((key, value.strip()))
     return int(match[1]), _headers(headers), body
 
 
 def _octopool(output: bytes) -> tuple[int, dict[str, str], bytes, bool]:
     # Response envelope and encodings: https://docs.octopool.dev/relay.html#response-envelope
-    envelope = json.loads(output)
+    envelope = decode_evidence_json(output)
     status = envelope.get("status")
     if type(status) is not int or not 100 <= status <= 599:
         raise ValueError("missing relay status")
@@ -213,7 +222,8 @@ def _octopool(output: bytes) -> tuple[int, dict[str, str], bytes, bool]:
     if not isinstance(relay, dict):
         raise ValueError("invalid relay metadata")
     inconclusive = bool(relay.get("stale_ok") or relay.get("fallback_local") or envelope.get("fallback_local"))
-    return status, _headers(envelope.get("headers")), data, inconclusive
+    headers = envelope.get("headers")
+    return status, _headers(headers.items() if isinstance(headers, dict) else ()), data, inconclusive
 
 
 class GitHubReader:

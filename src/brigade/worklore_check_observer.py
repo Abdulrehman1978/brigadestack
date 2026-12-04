@@ -131,7 +131,7 @@ class _Lookup:
             not isinstance(rows, list)
             or len(rows) >= 100
             or any(not isinstance(row, dict) for row in rows)
-            or headers.get("link")
+            or headers.get("link") is not None
         ):
             raise _Unknown("lookup-incomplete")
         if key and (type(_obj(raw).get("total_count")) is not int or raw["total_count"] != len(rows)):

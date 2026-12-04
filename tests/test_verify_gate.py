@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from brigade import code_graph_delta, localio, verify_manifest_git
+from brigade import code_graph_delta, install_provenance, localio, verify_manifest_git
 from brigade.claude_hooks import runtime
 from brigade.work_cmd import verification, verify_gate, verify_runtime
 
@@ -334,17 +334,38 @@ def test_manifest_receipt_can_satisfy_required_check(repo, monkeypatch, capsys):
     _verdict(receipt, "required_check", True, "manifest_run")
 
 
+def test_written_receipt_provenance_is_optional_for_gate(repo, monkeypatch, capsys):
+    (repo / DECLARATION).write_bytes(_declaration())
+    _commit(repo)
+    _start(repo, monkeypatch)
+    receipt = _run(repo, monkeypatch, capsys, PREFIX + [SELECTOR], stdout="1 passed in 0.01s\n")
+    stored = json.loads((Path(receipt["path"]) / "receipt.json").read_text(encoding="utf-8"))
+
+    assert set(stored["brigade_install"]) == {"version", "source_commit", "source"}
+    policy = verify_gate._load_policy(repo)
+    tree = stored["tree_fingerprint"]
+    assert verify_gate.evaluate_receipt(policy, stored, tree) == (True, "passed_required_check")
+    del stored["brigade_install"]
+    assert verify_gate.evaluate_receipt(policy, stored, tree) == (True, "passed_required_check")
+
+
 @pytest.mark.parametrize("eligible", [True, False])
 def test_reused_receipt_inherits_source_verdict(repo, monkeypatch, capsys, eligible):
     (repo / DECLARATION).write_bytes(_declaration())
     _commit(repo)
     _start(repo, monkeypatch)
     argv = PREFIX + [SELECTOR] if eligible else ["true"]
+    original = {"version": "0.0.1", "source": "vcs", "source_commit": "a" * 40}
+    reusing = {"version": "0.0.2", "source": "vcs", "source_commit": "b" * 40}
+    monkeypatch.setattr(install_provenance, "_provenance", original)
     first = _run(repo, monkeypatch, capsys, argv, stdout="1 passed in 0.01s\n")
+    monkeypatch.setattr(install_provenance, "_provenance", reusing)
     reused = _run(repo, monkeypatch, capsys, argv)
 
     assert reused["reused_from"] == first["run_id"]
     assert reused["gating"] == first["gating"]
+    assert first["brigade_install"] == original
+    assert reused["brigade_install"] == original
     _verdict(reused, "required_check", eligible, "passed_required_check" if eligible else "not_the_required_check")
 
 

@@ -4,38 +4,33 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .memory_care_frontmatter import care_frontmatter
+from .memory_care_dates import (
+    FRESHNESS_KEYS,
+    REVIEW_DATE_KEYS,
+    derive_freshness,
+    derived_fresh_until as derived_fresh_until,
+    freshness_blocker,
+    has_malformed_review_date,
+)
 
 if TYPE_CHECKING:
     from .memory_cmd import MemoryCareConfig
     from .memory_care_fixes import UndoneFixIndex
 
 PLANABLE_METADATA_FIXES = {"missing-reviewed", "missing-freshness"}
-FRESHNESS_DERIVATION = "last_reviewed+stale_after_days"
 
 
-def metadata_plan_blockers(issue_type: str, *, reviewed: date | None) -> list[str]:
+def metadata_plan_blockers(issue_type: str, *, freshness: tuple[str | None, str | None]) -> list[str]:
     if issue_type == "missing-reviewed":
         return ["requires-current-evidence-review"]
     if issue_type == "missing-freshness":
-        return [] if reviewed is not None else ["requires-operator-freshness-date"]
+        blocker = freshness_blocker(*freshness)
+        return [blocker] if blocker else []
     return ["issue-type-not-supported-for-metadata-plan"]
-
-
-def derived_fresh_until(reviewed: date, stale_after_days: int) -> str | None:
-    """Derive the freshness date, or None when it falls outside ``date``'s range.
-
-    A card may carry a near-limit ``last_reviewed`` such as ``9999-12-31``, and
-    ``stale_after_days`` is operator-configured. Either can push the sum past
-    ``date.max`` or below ``date.min``, so the caller treats a non-representable
-    derivation as a blocker instead of letting the arithmetic escape.
-    """
-    try:
-        return (reviewed + timedelta(days=stale_after_days)).isoformat()
-    except (OverflowError, ValueError):
-        return None
 
 
 def block_reason_counts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -83,7 +78,7 @@ def plan_item(
     path = target / card_file if card_file else target
     blockers: list[str] = []
     candidate_fields: dict[str, str] = {}
-    reviewed: date | None = None
+    fresh = derivation = None
     if not card_file:
         blockers.append("missing-card-path")
     elif not path.is_file():
@@ -95,25 +90,21 @@ def plan_item(
         except OSError:
             blockers.append("card-file-unreadable")
         else:
-            meta, has_frontmatter = care._parse_frontmatter(text.replace("\r\n", "\n"))
+            meta, has_frontmatter = care_frontmatter(text.replace("\r\n", "\n"))
             if not has_frontmatter:
                 blockers.append("card-frontmatter-missing")
-            else:
-                reviewed = care._parse_date(
-                    care._frontmatter_value(meta, "last_reviewed", "last_reviewed_at", "reviewed_at")
-                )
+            elif issue_type == "missing-freshness":
+                fresh, derivation = derive_freshness(meta, config, strict=True)
+            elif issue_type == "missing-reviewed" and has_malformed_review_date(meta):
+                blockers.append("requires-operator-freshness-date")
     if issue_type == "missing-reviewed":
         candidate_fields["last_reviewed"] = scan_date
     elif issue_type == "missing-freshness":
-        if reviewed is not None:
-            derived = derived_fresh_until(reviewed, config.stale_after_days)
-            if derived is None:
-                blockers.append("freshness-date-not-representable")
-            else:
-                candidate_fields["fresh_until"] = derived
-        else:
+        if fresh is not None:
+            candidate_fields["fresh_until"] = fresh
+        elif derivation is None:
             candidate_fields["fresh_until"] = "<operator-selected-date>"
-    blockers.extend(metadata_plan_blockers(issue_type, reviewed=reviewed))
+    blockers.extend(metadata_plan_blockers(issue_type, freshness=(fresh, derivation)))
     from .memory_care_tend import load_config
     from .memory_care_fixes import AUTO_FIXES, prepare, FixRefused
 
@@ -130,6 +121,8 @@ def plan_item(
                 undone_index=undone_index,
             )
             candidate_fields = derived_auto["candidate_fields"]
+            if issue_type == "missing-freshness":
+                derivation = derived_auto["source"]
             blockers = []
         except (FixRefused, OSError, ValueError) as exc:
             candidate_fields = {}
@@ -152,8 +145,8 @@ def plan_item(
             "brigade memory care backfill" if unblocked else "brigade memory care import-issues"
         ),
     }
-    if issue_type == "missing-freshness" and reviewed is not None and "fresh_until" in candidate_fields:
-        item["derivation"] = FRESHNESS_DERIVATION
+    if issue_type == "missing-freshness" and derivation is not None and "fresh_until" in candidate_fields:
+        item["derivation"] = derivation
     return item
 
 
@@ -186,8 +179,8 @@ def plan_payload(target: Path, config: MemoryCareConfig, scan_payload: dict[str,
         except (FixRefused, OSError, ValueError):
             continue
         for kind, keys in (
-            ("missing-reviewed", ("last_reviewed", "last_reviewed_at", "reviewed_at")),
-            ("missing-freshness", ("fresh_until", "freshness_until", "expires", "expires_at")),
+            ("missing-reviewed", REVIEW_DATE_KEYS),
+            ("missing-freshness", FRESHNESS_KEYS),
         ):
             if kind in config.enabled_checks and not any(key in meta for key in keys):
                 issues.append({**issue, "issue_type": kind})
@@ -213,6 +206,27 @@ def plan_payload(target: Path, config: MemoryCareConfig, scan_payload: dict[str,
         and care.read_only_pattern(str(issue.get("file") or issue.get("card_file") or ""), config.read_only_paths)
         is None
     ]
+    reviews_to_write = {
+        item["card_file"]: item["candidate_fields"]["last_reviewed"]
+        for item in items
+        if item["issue_type"] == "missing-reviewed" and item["safe_to_apply_automatically"]
+    }
+    for item in items:
+        reviewed = reviews_to_write.get(item["card_file"])
+        if reviewed is None or item["issue_type"] != "missing-freshness" or not item["safe_to_apply_automatically"]:
+            continue
+        fresh, source = derive_freshness({"last_reviewed": reviewed}, config)
+        if fresh is None:
+            item.update(
+                candidate_fields={},
+                blockers=[freshness_blocker(fresh, source)],
+                status="blocked",
+                safe_to_apply_automatically=False,
+                suggested_next_command="brigade memory care import-issues",
+            )
+            item.pop("derivation", None)
+        else:
+            item.update(candidate_fields={"fresh_until": fresh}, derivation=source)
     blocked = [item for item in items if item.get("blockers")]
     unblocked = [item for item in items if not item.get("blockers")]
     if unblocked:

@@ -9,6 +9,19 @@ For the shortest path, see [`first-10-minutes.md`](first-10-minutes.md). This pa
 Running interactive agents in Rex on Linux? See [Running Brigade with Rex](brigade-in-rex.md).
 For Herdr and Agent Deck, see [Shared memory tested](shared-memory-hosts.md).
 
+## The steps at a glance
+
+The flow below shows the main steps on this page, from install to committing the repo-shareable files.
+
+```mermaid
+flowchart LR
+    A["Install"] --> B["Preview:<br/>brigade operator quickstart<br/>--dry-run"]
+    B --> C["Apply:<br/>brigade operator quickstart"]
+    C --> D["Check:<br/>brigade operator doctor"]
+    D --> E["Commit the<br/>repo-shareable files"]
+    C -.->|"if it fails"| F["Collect the report:<br/>brigade operator quickstart<br/>--json"]
+```
+
 ## Install
 
 Brigade supports Linux, macOS, and Windows with Python 3.11 or newer. Follow the [per-OS install steps](../QUICKSTART.md#1-install) if `pipx` is not already available.
@@ -119,7 +132,7 @@ Usually safe to commit after review:
 - `rules/`
 - `tools/`
 - public docs
-- the managed handoff template for each selected writer harness — for Claude Code, `.claude/memory-handoffs/TEMPLATE.md` (required for Claude onboarding; `verify-harness` fails readiness when a global exclude hides it); for other writers, the matching `<inbox>/TEMPLATE.md`
+- the managed handoff template for each selected writer harness. Claude Code requires `.claude/memory-handoffs/TEMPLATE.md`, and `verify-harness` fails readiness when a global exclude hides it. Other writers use the matching `<inbox>/TEMPLATE.md`.
 
 Handoff inboxes stay local except each inbox's managed `TEMPLATE.md`, which Brigade deliberately un-ignores so the handoff format travels with the repository. Session handoff files in those folders stay ignored. A `?? .claude/` or `?? .codex/` in `git status` is usually just that template file.
 
@@ -137,56 +150,7 @@ Usually local-only:
 - `.mcp/`
 - generated `scripts/` projections
 
-## Try the Fleet Hub on Linux
-
-For a persistent loopback-only systemd installation, see [Fleet Hub on
-standalone Linux](runbooks/fleet-hub-linux.md). The [Proxmox
-LXC](runbooks/fleet-hub-proxmox.md) and preview [container hosting
-recipes](runbooks/fleet-hub-containers.md) cover the other hosting shapes.
-
-Use Bash, Python 3 and curl to try the default Python Hub as your regular
-user. Use `brigadestack` for the pipx bridge. If your installation exposes
-`brigade`, set `hub_cli=brigade` in the block below.
-
-```bash
-(
-  umask 077
-  hub_cli=brigadestack
-  hub_dir="$(mktemp -d /tmp/brigade-hub.XXXXXXXX)" || exit 1
-  trap 'rm -rf -- "$hub_dir"' EXIT
-  cd "$hub_dir" || exit 1
-  token_file="$hub_dir/admin.token"
-  python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$token_file" || exit 1
-  hub_env=(env -i PATH="$PATH" HOME="$hub_dir" BRIGADE_NO_UPDATE_CHECK=1)
-  "${hub_env[@]}" "$hub_cli" fleet serve --help || exit 1
-  printf 'Token file: %s\n' "$token_file"
-  "${hub_env[@]}" "$hub_cli" fleet serve --host 127.0.0.1 --port 0 \
-    --db "$hub_dir/fleet-hub.db" --token-file "$token_file"
-)
-```
-
-The OS picks a free port. In a second terminal, use the port from the Hub's
-listening message and the printed token file path. The status command pipes
-the authorization header to curl over stdin.
-
-```bash
-(
-  set -o pipefail
-  hub_url='http://127.0.0.1:PORT'
-  token_file='/tmp/brigade-hub.REPLACE_ME/admin.token'
-  curl -q --noproxy '*' --fail --silent --show-error "$hub_url/health" || exit 1
-  python3 -c 'from pathlib import Path; import sys; sys.stdout.write("Authorization: Bearer " + Path(sys.argv[1]).read_text().strip() + "\n")' "$token_file" |
-    curl -q --noproxy '*' --fail --silent --show-error --header @- "$hub_url/status"
-)
-```
-
-Health should return `{"ok": true, "service": "brigade-fleet-hub"}`. Status
-should return an empty `runs` list on this fresh database. The Hub requires
-node tokens for event and claim writes by default.
-
-Press Ctrl+C in the first terminal to stop the Hub and remove its temporary
-database and token file. See the [Fleet trust model](fleet-sync.md#trust-model)
-for how admin and node identities work.
+To run a local Hub, see [Try the Fleet Hub on Linux](fleet-hub-linux-quickstart.md).
 
 ## If Quickstart Fails
 

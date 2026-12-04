@@ -38,6 +38,17 @@ from .card_identity import (
 )
 from .templates import template_root
 from .memory_evidence_log import EvidenceLog
+from .memory_care_dates import (
+    FRESHNESS_KEYS,
+    _frontmatter_value as _frontmatter_value,
+    _parse_date as _parse_date,
+    derive_freshness,
+    first_review_date,
+    has_malformed_review_date,
+    past_due_freshness,
+    print_scan_summary,
+)
+from .memory_care_frontmatter import care_frontmatter, fields_still_needed
 from .memory_care_plan import (
     PLANABLE_METADATA_FIXES,
     metadata_plan_blockers,
@@ -82,6 +93,7 @@ class MemoryCareConfig:
     card_roots: tuple[str, ...] = ("memory/cards",)
     index_paths: tuple[str, ...] = ("MEMORY.md",)
     stale_after_days: int = 90
+    created_only_fresh_days: int = 30
     expiry_warning_days: int = 0
     minimum_confidence: str = "medium"
     require_evidence: bool = True
@@ -159,6 +171,7 @@ def _format_config(config: MemoryCareConfig | None = None) -> str:
             f"card_roots = {_toml_value(list(config.card_roots))}",
             f"index_paths = {_toml_value(list(config.index_paths))}",
             f"stale_after_days = {config.stale_after_days}",
+            f"created_only_fresh_days = {config.created_only_fresh_days}",
             f"expiry_warning_days = {config.expiry_warning_days}",
             f"minimum_confidence = {_toml_value(config.minimum_confidence)}",
             f"require_evidence = {_toml_value(config.require_evidence)}",
@@ -244,6 +257,9 @@ def config_from_mapping(data: object) -> MemoryCareConfig:
         card_roots=card_roots,
         index_paths=index_paths,
         stale_after_days=_positive_int(data.get("stale_after_days"), field="stale_after_days", default=90),
+        created_only_fresh_days=_positive_int(
+            data.get("created_only_fresh_days"), field="created_only_fresh_days", default=30, minimum=1
+        ),
         expiry_warning_days=_positive_int(data.get("expiry_warning_days"), field="expiry_warning_days", default=0),
         minimum_confidence=minimum_confidence,
         require_evidence=require_evidence,
@@ -394,18 +410,6 @@ def card_identity_from_text(text: str, rel: str) -> str:
     return card_identity(scalars, rel).card_id
 
 
-def _parse_date(value: object) -> date | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    if "T" in text:
-        text = text.split("T", 1)[0]
-    try:
-        return date.fromisoformat(text)
-    except ValueError:
-        return None
-
-
 def _path_matches(path: str, patterns: tuple[str, ...]) -> bool:
     normalized = path.replace("\\", "/")
     for pattern in patterns:
@@ -420,7 +424,11 @@ def _is_read_only(config: MemoryCareConfig, rel: str) -> bool:
 
 
 def _iter_cards(target: Path, config: MemoryCareConfig) -> list[Path]:
-    paths: list[Path] = []
+    return sorted(_card_paths(target, config))
+
+
+def _card_paths(target: Path, config: MemoryCareConfig) -> dict[Path, str]:
+    paths: dict[Path, str] = {}
     for root_text in config.card_roots:
         if Path(root_text).as_posix() == ".":
             raise UnsafeCardRoot("card_roots cannot include the repository root")
@@ -439,8 +447,8 @@ def _iter_cards(target: Path, config: MemoryCareConfig) -> list[Path]:
                 continue
             if config.exclude_paths and _path_matches(rel, config.exclude_paths):
                 continue
-            paths.append(path)
-    return sorted(set(paths))
+            paths.setdefault(path, rel)
+    return paths
 
 
 def _index_links(target: Path, config: MemoryCareConfig) -> set[str]:
@@ -463,14 +471,6 @@ def _moved_instructions(meta: dict[str, Any]) -> bool:
     tags = meta.get("tags")
     items = tags if isinstance(tags, (list, tuple)) else re.split(r"[\s,\[\]]+", str(tags or ""))
     return "moved-instructions" in {str(item).strip().strip("'\"") for item in items}
-
-
-def _frontmatter_value(meta: dict[str, Any], *keys: str) -> Any:
-    for key in keys:
-        value = meta.get(key)
-        if value not in (None, ""):
-            return value
-    return None
 
 
 def _has_evidence(meta: dict[str, Any]) -> bool:
@@ -562,7 +562,7 @@ def _issue(
     summary: str,
     evidence: list[str],
     action: str,
-    reviewed: date | None = None,
+    freshness: tuple[str | None, str | None] = (None, None),
 ) -> dict[str, Any]:
     fingerprint = _stable_hash(
         {
@@ -621,7 +621,7 @@ def _issue(
         "source_item_key": f"memory-care:{card_id}:{issue_type}",
     }
     if issue_type in PLANABLE_METADATA_FIXES:
-        blockers = metadata_plan_blockers(issue_type, reviewed=reviewed)
+        blockers = metadata_plan_blockers(issue_type, freshness=freshness)
         record["safe_autofix_plan"] = {
             "mode": "metadata-only",
             "safe_to_apply_automatically": False,
@@ -652,7 +652,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
     for path in cards:
         rel = path.relative_to(target).as_posix()
         text = path.read_text(encoding="utf-8", errors="replace")
-        meta, has_frontmatter = _parse_frontmatter(text)
+        meta, has_frontmatter = care_frontmatter(text)
         identity = card_identity(meta, rel)
         card_id = identity.card_id
         by_id.setdefault(card_id, []).append(rel)
@@ -681,7 +681,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
                     action="Add reviewed frontmatter with topic, confidence, evidence, and review metadata.",
                 )
             )
-        reviewed = _parse_date(_frontmatter_value(meta, "last_reviewed", "last_reviewed_at", "reviewed_at"))
+        reviewed = first_review_date(meta)
         row["last_reviewed"] = reviewed.isoformat() if reviewed else None
         issues.extend(evidence_log.findings(target, config, rel, identity, meta))
         if has_frontmatter and "missing-reviewed" in enabled and reviewed is None:
@@ -710,8 +710,12 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
                     action="Check current sources and refresh the card or extend its review date with evidence.",
                 )
             )
-        expiry = _parse_date(_frontmatter_value(meta, "fresh_until", "expires_at", "expires"))
+        expiry = _parse_date(_frontmatter_value(meta, *FRESHNESS_KEYS))
         row["fresh_until"] = expiry.isoformat() if expiry else None
+        derived, source = derive_freshness(meta, config) if expiry is None else (None, None)
+        if derived is not None and not any(key in meta for key in FRESHNESS_KEYS):
+            row["derived_fresh_until"] = derived
+            row["freshness_derivation"] = source
         if has_frontmatter and "missing-freshness" in enabled and expiry is None:
             issues.append(
                 _issue(
@@ -723,7 +727,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
                     summary=f"{rel} has no freshness date metadata.",
                     evidence=["fresh_until missing"],
                     action="Add a freshness date or document why the card should not expire.",
-                    reviewed=reviewed,
+                    freshness=(None, None) if has_malformed_review_date(meta) else (derived, source),
                 )
             )
         if "expired" in enabled and expiry is not None and (expiry - today).days <= config.expiry_warning_days:
@@ -910,6 +914,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
         "identity_collisions": identity_collision_aliases(identities),
         "evidence_log": evidence_log.summary,
         "cards": card_rows,
+        "past_due_freshness": past_due_freshness(card_rows, today),
         "issues": issues,
     }
 
@@ -966,16 +971,7 @@ def scan(*, target: Path, json_output: bool = False) -> int:
     if json_output:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
-    print(f"memory care scan: {target}")
-    print(f"scan_path: {scan_path}")
-    print(f"queue_path: {queue_path}")
-    print(f"cards: {payload['card_count']}")
-    print(f"issues: {payload['issue_count']}")
-    for issue_type, count in payload["counts"].items():
-        print(f"{issue_type}: {count}")
-    if payload["issues"]:
-        top = payload["issues"][0]
-        print(f"top_issue: {top['issue_type']} {top['card_file']} {top['safe_summary']}")
+    print_scan_summary(payload)
     return 0
 
 
@@ -1242,7 +1238,7 @@ def _git_last_commit_date(target: Path, rel: str) -> date | None:
     return _parse_date(value) if value else None
 
 
-def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[dict[str, Any]], int]:
+def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[dict[str, Any]], int, int]:
     """Cards with frontmatter but missing review/freshness/fingerprint/id metadata.
 
     The derived `last_reviewed` is the card file's last git commit date (the
@@ -1253,21 +1249,20 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
     valid explicit ID is still a candidate so coverage can reach 100 percent.
     """
     from .card_fingerprint import content_fingerprint
+    from .memory_care_card_bytes import card_view, read_card_text, rewrite_card
 
     candidates: list[dict[str, Any]] = []
-    skipped_no_frontmatter = 0
-    from .card_fingerprint import read_text_nofollow
-
+    skipped_no_frontmatter = skipped_unsafe = 0
     claimed_ids: IdentityIndex[str] = IdentityIndex()
-    pending: list[tuple[Path, str, str, dict[str, Any]]] = []
+    pending: list[tuple[Path, str, str, bool, dict[str, Any]]] = []
     # Every card claims its explicit ID so minting never reuses a read-only card's ID.
     for path in _iter_cards(target, config):
         rel = path.relative_to(target).as_posix()
         try:
-            text = read_text_nofollow(path)
+            text, exact = read_card_text(path)
         except OSError:
             continue
-        meta, has_frontmatter = _parse_frontmatter(text)
+        meta, has_frontmatter = care_frontmatter(card_view(text))
         if not has_frontmatter:
             skipped_no_frontmatter += 1
             continue
@@ -1275,11 +1270,11 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
         if identity.explicit:
             claimed_ids.claim(identity.card_id, rel)
         if not _is_read_only(config, rel):
-            pending.append((path, rel, text, meta))
+            pending.append((path, rel, text, exact, meta))
 
-    for path, rel, text, meta in pending:
-        reviewed = _parse_date(_frontmatter_value(meta, "last_reviewed", "last_reviewed_at", "reviewed_at"))
-        expiry = _parse_date(_frontmatter_value(meta, "fresh_until", "expires_at", "expires"))
+    for path, rel, text, exact, meta in pending:
+        reviewed = first_review_date(meta)
+        expiry = _parse_date(_frontmatter_value(meta, *FRESHNESS_KEYS))
         has_fingerprint = bool(str(meta.get("fingerprint") or "").strip())
         identity = card_identity(meta, rel)
         care_complete = reviewed is not None and expiry is not None and has_fingerprint
@@ -1298,16 +1293,17 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
 
                 derived = _dt.fromtimestamp(path.stat().st_mtime, tz=_tz.utc).date()
                 source = "file-mtime"
-            base_reviewed = reviewed or derived
-            from datetime import timedelta as _td
-
             candidate["source"] = source
-            if reviewed is None:
+            # An empty review key counts as absent, and the writer fills its line in place.
+            if reviewed is None and not has_malformed_review_date(meta):
                 candidate["last_reviewed"] = derived.isoformat()
                 candidate["fields"].append("last_reviewed")
             if expiry is None:
-                candidate["fresh_until"] = (base_reviewed + _td(days=config.stale_after_days)).isoformat()
-                candidate["fields"].append("fresh_until")
+                dates = meta | {"last_reviewed": candidate["last_reviewed"]} if "last_reviewed" in candidate else meta
+                fresh, derivation = derive_freshness(dates, config, strict=True)
+                if fresh is not None:
+                    candidate.update(fresh_until=fresh, derivation=derivation)
+                    candidate["fields"].append("fresh_until")
             if not has_fingerprint:
                 candidate["fingerprint"] = content_fingerprint(text)
                 candidate["fields"].append("fingerprint")
@@ -1317,24 +1313,29 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
             candidate["id"] = mint_claimed_card_id(claimed_ids, rel, seed=f"path:{rel}")
             candidate["fields"].append("id")
             candidate["old_id"] = mapping_old_id(identity, rel)
+        # A card that is not exact UTF-8 or has an unusual line boundary is refused here, as apply refuses it.
+        if rewrite_card(text, exact, {f: candidate[f] for f in candidate["fields"]}) is None:
+            skipped_unsafe += 1
+            continue
         candidates.append(candidate)
-    return candidates, skipped_no_frontmatter
+    return candidates, skipped_no_frontmatter, skipped_unsafe
 
 
-def _backfill_write(target: Path, candidate: dict[str, Any]) -> None:
-    from .card_fingerprint import read_text_nofollow, write_text_nofollow_atomic
+def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
+    from .memory_care_card_bytes import card_view, read_card_text, rewrite_card, write_card_atomic
 
     path = target / candidate["file"]
-    text = read_text_nofollow(path)
-    lines = text.split("\n")
-    # _parse_frontmatter guarantees a leading `---` block; insert the new keys
-    # just before its closing fence, leaving every other byte untouched.
-    closing = next(i for i, line in enumerate(lines[1:], start=1) if line.strip() == "---")
-    additions = [f"{field}: {candidate[field]}" for field in candidate["fields"]]
-    write_text_nofollow_atomic(
-        path,
-        "\n".join(lines[:closing] + additions + lines[closing:]),
-    )
+    text, exact = read_card_text(path)
+    meta, has_frontmatter = care_frontmatter(card_view(text))
+    # The card may have changed since the candidate pass, so decide each field again.
+    fields = fields_still_needed(meta, candidate["file"], candidate, text) if has_frontmatter else {}
+    # An existing empty or malformed key line is replaced in place. A new key goes just before the
+    # closing fence. Every other byte stays as it was, and a card that is not exact is left alone.
+    updated = rewrite_card(text, exact, fields) if fields else None
+    if updated is None:
+        return False
+    write_card_atomic(path, updated)
+    return True
 
 
 def _identity_coverage(target: Path, identity_collisions: dict[str, tuple[str, ...]]) -> dict[str, int]:
@@ -1361,6 +1362,7 @@ def _identity_mapping_receipt(
     written_count: int,
     skipped_no_frontmatter: int,
     stale_after_days: int,
+    skipped_unsafe_frontmatter: int = 0,
 ) -> dict[str, Any]:
     mappings = [
         {
@@ -1377,6 +1379,7 @@ def _identity_mapping_receipt(
         "generated_at": _utc_iso(),
         "written_count": written_count,
         "skipped_no_frontmatter": skipped_no_frontmatter,
+        "skipped_unsafe_frontmatter": skipped_unsafe_frontmatter,
         "stale_after_days": stale_after_days,
         "coverage": coverage,
         "alias_collisions": {key: list(paths) for key, paths in identity_collisions.items()},
@@ -1422,7 +1425,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         else:
             print(f"error: {collision_payload['error']}", file=sys.stderr)
         return 2
-    candidates, skipped_no_frontmatter = _backfill_candidates(target, config)
+    candidates, skipped_no_frontmatter, skipped_unsafe = _backfill_candidates(target, config)
     written = 0
     receipt_path: Path | None = None
     receipts_dir = target / ".brigade" / "memory-care" / "backfills"
@@ -1434,11 +1437,11 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         written_count=0,
         skipped_no_frontmatter=skipped_no_frontmatter,
         stale_after_days=config.stale_after_days,
+        skipped_unsafe_frontmatter=skipped_unsafe,
     )
     if apply and candidates:
         for candidate in candidates:
-            _backfill_write(target, candidate)
-            written += 1
+            written += _backfill_write(target, candidate)
         identity_receipt["dry_run"] = False
         identity_receipt["written_count"] = written
         receipts_dir.mkdir(parents=True, exist_ok=True)
@@ -1459,6 +1462,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         "candidate_count": len(candidates),
         "written_count": written,
         "skipped_no_frontmatter": skipped_no_frontmatter,
+        "skipped_unsafe_frontmatter": skipped_unsafe,
         "stale_after_days": config.stale_after_days,
         "receipt_path": str(receipt_path) if receipt_path else None,
         "candidates": candidates,
@@ -1475,6 +1479,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
     print(f"candidates: {len(candidates)}")
     print(f"written: {written}")
     print(f"skipped_no_frontmatter: {skipped_no_frontmatter}")
+    print(f"skipped_unsafe_frontmatter: {skipped_unsafe}")
     for candidate in candidates[:10]:
         rendered = ", ".join(f"{field}={candidate[field]}" for field in candidate["fields"])
         print(f"- {candidate['file']} [{candidate['source']}] {rendered}")
@@ -1766,12 +1771,12 @@ def _append_search_log_entry(target: Path, entry: dict[str, Any]) -> None:
         return
 
 
-def _card_search_fields(path: Path, target: Path) -> dict[str, Any]:
+def _card_search_fields(path: Path, target: Path, *, rel: str | None = None) -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {}
-    return card_fields_from_text(text, path.relative_to(target).as_posix(), stem=path.stem)
+    return card_fields_from_text(text, path.relative_to(target).as_posix() if rel is None else rel, stem=path.stem)
 
 
 def card_fields_from_text(text: str, rel: str, *, stem: str) -> dict[str, Any]:
@@ -1808,44 +1813,37 @@ def search_card_fields(
     """Searchable fields for every card under a resolved ``target``; ``keep`` filters paths before any read."""
     if config is None:
         config = load_config(target) or MemoryCareConfig()
-    paths = [path for path in _iter_cards(target, config) if keep is None or keep(path)]
+    paths = [(path, rel) for path, rel in sorted(_card_paths(target, config).items()) if keep is None or keep(path)]
     if include_archived:
         from .memory_care_journal import safe_path
         from .memory_archive import archive_rel
 
-        def original_paths(path: Path) -> tuple[str, ...]:
-            suffix = path.relative_to(target / "memory/archive").as_posix()
+        def original_paths(rel: str) -> tuple[str, ...]:
+            suffix = rel.removeprefix("memory/archive/")
             candidates = (suffix, "memory/" + suffix)
             return tuple(
-                rel
-                for rel in candidates
-                if any(_path_matches(rel, (root,)) for root in config.card_roots)
-                and archive_rel(rel) == path.relative_to(target).as_posix()
+                original
+                for original in candidates
+                if any(_path_matches(original, (root,)) for root in config.card_roots) and archive_rel(original) == rel
             )
 
         root = safe_path(target, "memory/archive")
         if root.is_dir():
-            paths.extend(
-                p
-                for p in sorted(root.rglob("*.md"))
-                if not p.is_symlink()
-                and (keep is None or keep(p))
-                and original_paths(p)
-                and (
-                    not config.include_paths
-                    or any(_path_matches(rel, config.include_paths) for rel in original_paths(p))
-                    or _path_matches(p.relative_to(target).as_posix(), config.include_paths)
-                )
-                and (
-                    not config.exclude_paths
-                    or not (
-                        any(_path_matches(rel, config.exclude_paths) for rel in original_paths(p))
-                        or _path_matches(p.relative_to(target).as_posix(), config.exclude_paths)
-                    )
-                )
-                and safe_path(target, p.relative_to(target).as_posix()).is_file()
-            )
-    return [fields for path in paths if (fields := _card_search_fields(path, target))]
+            for path in sorted(root.rglob("*.md")):
+                if path.is_symlink() or (keep is not None and not keep(path)):
+                    continue
+                rel = path.relative_to(target).as_posix()
+                originals = original_paths(rel)
+                if not originals:
+                    continue
+                candidates = (*originals, rel)
+                if config.include_paths and not any(_path_matches(p, config.include_paths) for p in candidates):
+                    continue
+                if config.exclude_paths and any(_path_matches(p, config.exclude_paths) for p in candidates):
+                    continue
+                if safe_path(target, rel).is_file():
+                    paths.append((path, rel))
+    return [fields for path, rel in paths if (fields := _card_search_fields(path, target, rel=rel))]
 
 
 def card_search_match(fields: dict[str, Any], score: float) -> dict[str, Any]:
@@ -1855,7 +1853,13 @@ def card_search_match(fields: dict[str, Any], score: float) -> dict[str, Any]:
 
 
 def search_cards_payload(
-    target: Path, query: str, *, limit: int = 20, config: MemoryCareConfig | None = None, include_archived: bool = False
+    target: Path,
+    query: str,
+    *,
+    limit: int = 20,
+    config: MemoryCareConfig | None = None,
+    include_archived: bool = False,
+    repair_citations: Path | None = None,
 ) -> dict[str, Any]:
     target = target.expanduser().resolve()
     # BM25 over one field per card, rebuilt per call (no cache, no index file).
@@ -1864,19 +1868,37 @@ def search_cards_payload(
     ranked = memory_bm25.rank([memory_bm25.card_text(fields) for fields in cards], query)
     matches = [card_search_match(cards[index], score) for index, score in ranked]
     matches.sort(key=lambda item: (-item["score"], item["path"]))
+    returned = matches[:limit]
+    if repair_citations is not None:
+        from . import memory_citations
+
+        memory_citations.repair(target, repair_citations, returned, (card["card_id"] for card in cards))
     return {
         "target": str(target),
         "query": query,
         "match_count": len(matches),
-        "matches": matches[:limit],
+        "matches": returned,
     }
 
 
 def search(
-    *, target: Path, query: str, limit: int = 20, json_output: bool = False, include_archived: bool = False
+    *,
+    target: Path,
+    query: str,
+    limit: int = 20,
+    json_output: bool = False,
+    include_archived: bool = False,
+    repair_citations: Path | None = None,
 ) -> int:
+    if limit < 0:
+        # A negative limit is a Python slice from the end, so `--limit -1`
+        # returned one match and still exited 0 (issue #3172).
+        print("error: --limit must be zero or a positive integer", file=sys.stderr)
+        return 2
     try:
-        payload = search_cards_payload(target, query, limit=limit, include_archived=include_archived)
+        payload = search_cards_payload(
+            target, query, limit=limit, include_archived=include_archived, repair_citations=repair_citations
+        )
     except ValueError as exc:
         print(f"error: invalid memory-care config: {exc}", file=sys.stderr)
         return 2
@@ -1892,6 +1914,8 @@ def search(
     print(f"memory search: {payload['query']} ({payload['match_count']} match(es))")
     for match in payload["matches"]:
         print(f"- {match['path']}  [{match['score']:.2f}]  {match['title']}")
+        if citation := match.get("citation"):
+            print(f"  {citation['revision']}:{citation['path']}:{citation['line']} ({citation['symbol']})")
     return 0
 
 
