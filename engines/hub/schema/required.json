@@ -222,28 +222,6 @@
         ],
         "foreign_keys": [],
         "indexes": {
-          "fleet_latest_status_active": {
-            "columns": [
-              [
-                0,
-                null,
-                0,
-                "BINARY",
-                1
-              ],
-              [
-                1,
-                null,
-                0,
-                "BINARY",
-                0
-              ]
-            ],
-            "origin": "c",
-            "partial": 0,
-            "sql": "CREATE INDEX fleet_latest_status_active ON fleet_latest_status (CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END)",
-            "unique": 0
-          },
           "fleet_latest_status_page": {
             "columns": [
               [
@@ -20016,6 +19994,166 @@
       }
     ],
     "fleet_latest_status": [
+      {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "scope_key",
+          "node_id",
+          "run_id",
+          "sequence",
+          "digest",
+          "received_at"
+        ],
+        "columns": [
+          [
+            "digest",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "received_at",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "run_id",
+            "TEXT",
+            1,
+            null,
+            2,
+            0
+          ],
+          [
+            "scope_key",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "sequence",
+            "INTEGER",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "fleet_latest_status_page": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_page ON fleet_latest_status (node_id, run_id, CASE WHEN scope_key = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest)",
+            "unique": 0
+          },
+          "fleet_latest_status_received": {
+            "columns": [
+              [
+                0,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX fleet_latest_status_received ON fleet_latest_status (received_at DESC)",
+            "unique": 0
+          },
+          "sqlite_autoindex_fleet_latest_status_1": {
+            "columns": [
+              [
+                0,
+                "scope_key",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE fleet_latest_status (scope_key TEXT NOT NULL, node_id TEXT NOT NULL, run_id TEXT NOT NULL, sequence INTEGER NOT NULL, digest TEXT NOT NULL, received_at TEXT, PRIMARY KEY (scope_key, run_id))"
+      },
       {
         "autoincrement": false,
         "checks": [],

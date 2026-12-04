@@ -20,6 +20,13 @@ fn python_lockstep_and_both_sqlite_builds() {
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
+    for name in ["fresh.db", "status-before-active-index-removal.db"] {
+        let conn = Connection::open(dir.join(name)).unwrap();
+        assert!(
+            schema::status_projection_ready(&brigade_hub::claims::ReadConnection(&conn)).unwrap(),
+            "{name}: status projection should be ready"
+        );
+    }
     assert_projection_trigger_plans(&Connection::open(dir.join("fresh.db")).unwrap());
     let lazy = Connection::open(dir.join("lazy.db")).unwrap();
     // Python's lazy fixture exercises the current package. Add the future v51
