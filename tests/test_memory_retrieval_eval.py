@@ -684,3 +684,9 @@ def test_reviewed_proposal_actual_current_retrieval(tmp_path, workflow):
             api.apply_payload(target=tmp_path, proposal_id=proposal["id"], digest=proposal["digest"])
     assert search("juniper maple cedar", 10) == before
     assert {p: (tmp_path / p).read_bytes() for p in raw_before} == raw_before
+
+
+def test_bm25f_adapters_are_opt_in():
+    names = {"bm25f", "bm25f-split"}
+    assert names <= KNOWN_ADAPTERS
+    assert names.isdisjoint(DEFAULT_ADAPTERS)
