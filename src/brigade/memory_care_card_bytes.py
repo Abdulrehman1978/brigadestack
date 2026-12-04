@@ -26,7 +26,7 @@ from .card_fingerprint import (
 from .memory_care_frontmatter import closing_index, write_fields
 
 # What ``str.splitlines`` breaks on besides LF. A CR is allowed only as the first half of CRLF.
-_UNSAFE_BOUNDARIES = frozenset("\r\x0b\x0c\x1c\x1d\x1e\x85  ")
+_UNSAFE_BOUNDARIES = frozenset("\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
 
 
 def read_card_bytes(path: Path) -> bytes:

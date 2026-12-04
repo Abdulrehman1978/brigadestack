@@ -18,7 +18,7 @@ ON_WINDOWS = sys.platform == "win32"
 MTIME = 1793491200
 HEAD = b"topic: case\nconfidence: high\nevidence: [README.md]\nid: card-11111111-1111-4111-8111-111111111111\n"
 ADDED = re.compile(rb"^(last_reviewed|fresh_until|fingerprint): [^\r\n]*(\r?\n)", re.MULTILINE)
-BOUNDARIES = [" ", " ", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85"]
+BOUNDARIES = ["\u2028", "\u2029", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85"]
 BOUNDARY_IDS = [f"u{ord(char):04x}" for char in BOUNDARIES]
 
 
