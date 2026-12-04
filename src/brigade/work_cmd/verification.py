@@ -1265,12 +1265,12 @@ def _verify_receipts(target: Path) -> list[dict[str, Any]]:
 
 
 def _resolve_verify_receipt(target: Path, run_id: str) -> tuple[dict[str, Any] | None, str | None]:
-    receipts = _verify_receipts(target)
+    receipts = _verify_receipts(target) if run_id else []
     if run_id == "latest":
         return (receipts[0], None) if receipts else (None, "verification run not found: latest")
     matches = [run for run in receipts if str(run.get("run_id") or "").startswith(run_id)]
     if not matches:
-        return None, f"verification run not found: {run_id}"
+        return None, f"verification run not found: {run_id}" if run_id else "verification run id cannot be empty"
     if len(matches) > 1:
         return None, f"verification run id is ambiguous: {run_id}"
     return matches[0], None
