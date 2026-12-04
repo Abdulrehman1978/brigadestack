@@ -1,0 +1,1 @@
+- Let the workflow guard admit pull requests into any `release/x.y` maintenance branch.
