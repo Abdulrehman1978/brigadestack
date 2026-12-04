@@ -22,6 +22,10 @@ fn python_lockstep_and_both_sqlite_builds() {
     }
     assert_projection_trigger_plans(&Connection::open(dir.join("fresh.db")).unwrap());
     let lazy = Connection::open(dir.join("lazy.db")).unwrap();
+    // Python's lazy fixture exercises the current package. Add the future v51
+    // shape here so the optional-object checks below cover every accepted table.
+    lazy.execute_batch(include_str!("../schema/roster-compat-v51.sql"))
+        .unwrap();
     let required: serde_json::Value = serde_json::from_str(schema::REQUIRED).unwrap();
     let legacy = Connection::open(dir.join("ci-before-local-gates.db")).unwrap();
     for event in ["insert", "update", "delete"] {
@@ -76,7 +80,7 @@ fn python_lockstep_and_both_sqlite_builds() {
     schema::check(&conn).unwrap();
     let required: serde_json::Value = serde_json::from_str(schema::REQUIRED).unwrap();
     for (table, structure) in required["optional"]["tables"].as_object().unwrap() {
-        // Every optional table is present in the Python-generated fixture.
+        // Every optional table is present in the test database.
         conn.execute_batch(&format!(
             "BEGIN; ALTER TABLE {table} ADD COLUMN unexpected TEXT"
         ))
