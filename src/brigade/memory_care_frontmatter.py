@@ -98,9 +98,13 @@ def care_frontmatter(text: str) -> tuple[dict[str, Any], bool]:
     return _parse_frontmatter(text)
 
 
-def closing_index(lines: list[str]) -> int:
-    """Index of the line that closes the leading frontmatter block."""
-    return next(i for i, line in enumerate(lines[1:], start=1) if line.strip() == "---")
+def closing_index(lines: list[str]) -> int | None:
+    """Index of the line that closes the leading frontmatter block, or None when no line does.
+
+    The scan parser also splits on a bare carriage return, so a fence that follows one is
+    a fence there and not here.
+    """
+    return next((i for i, line in enumerate(lines[1:], start=1) if line.strip() == "---"), None)
 
 
 def _key(line: str) -> str:
@@ -120,17 +124,17 @@ def has_duplicate_keys(body: list[str]) -> bool:
     return False
 
 
-def write_fields(lines: list[str], closing: int, fields: dict[str, str]) -> list[str] | None:
+def write_fields(lines: list[str], closing: int | None, fields: dict[str, str]) -> list[str] | None:
     """Lines with ``fields`` written, or None when the write would be ambiguous.
 
     A field whose key already has a line gets that line replaced in place, so an
     empty or malformed value never leaves a duplicate. A field with no line is
     inserted before the closing fence. Every other line stays as it was. None
-    means the card already holds duplicate keys, the line to replace is nested,
+    means the card has no closing fence line, already holds duplicate keys, the line to replace is nested,
     continued onto later lines or spelled in another case, or an ``id`` or
     ``fingerprint`` or ``fresh_until`` line already holds a value.
     """
-    if has_duplicate_keys(lines[1:closing]):
+    if closing is None or has_duplicate_keys(lines[1:closing]):
         return None
     out = list(lines)
     appended: list[str] = []

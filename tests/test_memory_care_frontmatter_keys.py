@@ -501,3 +501,17 @@ def test_a_non_empty_freshness_value_that_is_not_a_date_is_refused_and_left_byte
     assert path.read_bytes() == before
     # The dry run reports the same card as unsafe, so the plan matches what apply does.
     assert backfill(tmp_path, capsys, apply=False)["skipped_unsafe_frontmatter"] == 1
+
+
+def test_a_closing_fence_after_a_lone_carriage_return_is_skipped_not_a_crash(tmp_path, capsys):
+    # The scan parser splits on a bare CR, so it sees this fence. The writer splits on LF only and
+    # finds none, so the card is unsafe to write. A dry run and an apply both leave it alone.
+    path = tmp_path / "memory" / "cards" / "case.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"---\ntopic: case\nconfidence: high\nevidence: [README.md]\r---\nUseful fact.\n")
+    before = path.read_bytes()
+    for apply in (False, True):
+        payload = backfill(tmp_path, capsys, apply=apply)
+        assert payload["written_count"] == 0
+        assert payload["skipped_unsafe_frontmatter"] == 1
+        assert path.read_bytes() == before
