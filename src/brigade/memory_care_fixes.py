@@ -10,9 +10,12 @@ from typing import Any
 
 from . import memory_archive, memory_cmd as care, memory_care_journal as journal
 
+from .memory_care_frontmatter import is_comment_start, write_fields
 from .memory_care_dates import (
     FRESHNESS_KEYS,
     LEGACY_REVIEW_DATE_KEYS,
+    _frontmatter_value,
+    _parse_date,
     derive_freshness,
     first_review_date,
     freshness_blocker,
@@ -125,7 +128,7 @@ def plain_frontmatter(text: str) -> dict[str, str]:
                         index += 2
                         continue
                     quote = ""
-            elif char == "#" and (index == 0 or value[index - 1].isspace()):
+            elif char == "#" and is_comment_start(value, index):
                 value = value[:index].rstrip()
                 break
             elif char in "\"'" and (index == 0 or (stack and value[:index].rstrip()[-1:] in "[,{:")):
@@ -146,6 +149,19 @@ def plain_frontmatter(text: str) -> dict[str, str]:
             raise FixRefused("frontmatter-refused")
         meta[lowered] = value.strip().strip("'\"")
     return meta
+
+
+def rewrite(text: str, fields: dict[str, str]) -> str | None:
+    """The card text with ``fields`` written, keeping its BOM and newline style.
+
+    An existing empty or malformed key line is replaced in place and a new key is
+    inserted before the closing fence. None means the card cannot take the write
+    without a second line for a key it already has.
+    """
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(newline)
+    updated = write_fields(lines, lines.index("---", 1), fields)
+    return None if updated is None else newline.join(updated)
 
 
 def plan_context(target: Path, config: care.MemoryCareConfig) -> tuple[set[str], bool | None]:
@@ -231,18 +247,25 @@ def prepare(
     if kind == "missing-reviewed":
         if has_malformed_review_date(meta):
             raise FixRefused("requires-operator-freshness-date")
-        if first_review_date(meta) is not None or any(key in meta for key in LEGACY_REVIEW_DATE_KEYS):
+        if first_review_date(meta) is not None:
             raise FixRefused("already-present")
         value, result["source"] = review_date(target, rel, today, inside_git=inside_git)
         result["candidate_fields"] = {"last_reviewed": value}
     elif kind == "missing-freshness":
-        if any(key in meta for key in FRESHNESS_KEYS):
-            raise FixRefused("already-present")
+        present = _frontmatter_value(meta, *FRESHNESS_KEYS)
+        if present is not None:
+            # A date is already there. Anything else is the operator's own text, so it is never replaced.
+            raise FixRefused(
+                "already-present" if _parse_date(present) is not None else "requires-operator-freshness-date"
+            )
         fresh, source = derive_freshness(meta, config, strict=True)
         if fresh is None:
             raise FixRefused(freshness_blocker(fresh, source))
         result["candidate_fields"] = {"fresh_until": fresh}
         result["source"] = source
+    # An empty key is filled in place. A key spelled in another case cannot be.
+    if rewrite(text, result["candidate_fields"]) is None:
+        raise FixRefused("already-present")
     return result
 
 
@@ -314,12 +337,12 @@ def apply_fixes(
                 for item, repair in prepared:
                     if item["issue_type"] == "missing-freshness":
                         repair["source"] = source
-            # Insert only: preserve the BOM, every existing byte, and the physical newline style.
-            newline = b"\r\n" if b"\r\n" in before else b"\n"
-            lines = before.split(newline)
-            closing = lines.index(b"---", 1)
-            additions = [f"{key}: {value}".encode("utf-8") for key, value in fields.items()]
-            after = newline.join(lines[:closing] + additions + lines[closing:])
+            # Replace an empty or malformed key line in place, or insert a new key before the closing
+            # fence. Keep the BOM, every other byte, and the physical newline style.
+            rewritten = rewrite(before.decode("utf-8"), fields)
+            if rewritten is None:
+                raise FixRefused("already-present")
+            after = rewritten.encode("utf-8")
             changes = [journal.Change(rel, before, after)]
             reason = ",".join(i["issue_type"] + ":" + p["source"] for i, p in prepared)
             if not dry_run:
