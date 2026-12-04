@@ -12,7 +12,8 @@ Their failure messages say how to fix them. These rules have no check:
   Run its `run_argv` (`./scripts/verify-focused -- <selectors>`) through
   `brigade work verify run --target . --argv-json '<run_argv>' --capture brigade-work`.
   Required `ci-gate` on the head commit is the suite evidence. Run the full
-  `./scripts/verify` only when the operator asks.
+  `./scripts/verify` only when the operator asks, never in a review lane or on
+  `main`. Exit 75 means another full gate holds the slot: do not retry.
 - **Failing tests:** fix the code. Never weaken, skip or delete a test to get
   green; if the test is wrong, say why and get agreement first.
 - **Pushing and hooks:** push a feature branch and open a PR. Never push to
@@ -26,5 +27,7 @@ Their failure messages say how to fix them. These rules have no check:
 - **Memory handoff:** write one with `brigade handoff draft` only for durable
   knowledge the repo, git history and cards lack. Otherwise end with
   `Nothing durable: <reason>`.
-- **Protected CI paths:** the author never applies `workflow-change-approved`
+- **Protected CI paths:** the author never applies `workflow-change-approved`.
+  The conductor applies it only after an independent review of the protected
+  diff at the current head, and a new head needs it again
   ([docs/workflow-guard.md](docs/workflow-guard.md)).
