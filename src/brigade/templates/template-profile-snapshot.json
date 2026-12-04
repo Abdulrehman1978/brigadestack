@@ -1,5 +1,5 @@
 {
-  "brigade_version": "0.34.0",
+  "brigade_version": "0.34.1",
   "profiles": {
     "repo-claude": {
       "description": "Minimal repo install with Claude Code bridge.",
@@ -564,13 +564,13 @@
         "byte_size": 872,
         "dst": ".brigade/policies/personal.json",
         "rendered": false,
-        "sha256": "3444393bafa6fe2c36b1a420f37d33a1d09eb65d12ba0113709f9b7060b854c5"
+        "sha256": "57aecb75b487e43da77e796cc3a7a61dfabcf3919de9381deb29c40d0d63bb96"
       },
       {
         "byte_size": 754,
         "dst": ".brigade/policies/public-repo.json",
         "rendered": false,
-        "sha256": "6e03f47790dc3975aad8f0fc2ab7c44044aaebfa6252fa842ca9f8bc41f2d949"
+        "sha256": "1a8cbcfd78cfb7593b120bad1d953f01eeb604fadd3e203016a7cb891f6fc927"
       },
       {
         "byte_size": 1660,
@@ -608,13 +608,13 @@
         "byte_size": 872,
         "dst": ".brigade/policies/personal.json",
         "rendered": false,
-        "sha256": "3444393bafa6fe2c36b1a420f37d33a1d09eb65d12ba0113709f9b7060b854c5"
+        "sha256": "57aecb75b487e43da77e796cc3a7a61dfabcf3919de9381deb29c40d0d63bb96"
       },
       {
         "byte_size": 754,
         "dst": ".brigade/policies/public-repo.json",
         "rendered": false,
-        "sha256": "6e03f47790dc3975aad8f0fc2ab7c44044aaebfa6252fa842ca9f8bc41f2d949"
+        "sha256": "1a8cbcfd78cfb7593b120bad1d953f01eeb604fadd3e203016a7cb891f6fc927"
       },
       {
         "byte_size": 1660,
@@ -670,7 +670,7 @@
         "byte_size": 3414,
         "dst": ".brigade/chat-memory-sweep.example.json",
         "rendered": false,
-        "sha256": "af973afb04ac93b837b0174df5268d3303ed351578993c489a5efbffb32cfcaf"
+        "sha256": "06b985ea6d2ada50d52441fe79d8840dd7b4ce2495bc844ab02650bcba590066"
       },
       {
         "byte_size": 1125,
@@ -682,19 +682,19 @@
         "byte_size": 511,
         "dst": ".brigade/memory-care.example.json",
         "rendered": false,
-        "sha256": "f46b69974f0b7445ac4be32d82440e1913bb4732adce1270f3d7f90833b0d29a"
+        "sha256": "31d097d891b5cc1d3893b7fa634dbca42461f16a6c1947d649c4daa50f4ebf04"
       },
       {
         "byte_size": 872,
         "dst": ".brigade/policies/personal.json",
         "rendered": false,
-        "sha256": "3444393bafa6fe2c36b1a420f37d33a1d09eb65d12ba0113709f9b7060b854c5"
+        "sha256": "57aecb75b487e43da77e796cc3a7a61dfabcf3919de9381deb29c40d0d63bb96"
       },
       {
         "byte_size": 754,
         "dst": ".brigade/policies/public-repo.json",
         "rendered": false,
-        "sha256": "6e03f47790dc3975aad8f0fc2ab7c44044aaebfa6252fa842ca9f8bc41f2d949"
+        "sha256": "1a8cbcfd78cfb7593b120bad1d953f01eeb604fadd3e203016a7cb891f6fc927"
       },
       {
         "byte_size": 1660,
