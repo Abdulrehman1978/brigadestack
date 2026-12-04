@@ -145,7 +145,7 @@ def test_stamp_copies_the_reused_receipts_build_not_the_current_one(monkeypatch)
     ("stored", "copied"),
     [
         (
-            {"version": "1", "source": "vcs", "source_commit": "a" * 40, "path": "/home/someone", "extra": 1},
+            {"version": "1", "source": "vcs", "source_commit": "a" * 40, "path": "<install-path>", "extra": 1},
             {"version": "1", "source": "vcs", "source_commit": "a" * 40},
         ),
         (
