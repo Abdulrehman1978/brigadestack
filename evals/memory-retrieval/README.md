@@ -41,6 +41,11 @@ tool in identifier form gains part matches and passes the gold card. On the
 identifier set it wins mostly by construction, because those split words appear
 only inside the joined identifiers.
 
+Add `bm25f` or `bm25f-split` to `--adapters` to test field weighting with
+the baseline tokenizer or with identifier parts, respectively. Both opt-in
+eval adapters weight title 3.0, tags 2.0, summary 1.5, and body 1.0.
+Production search does not use these adapters.
+
 ## Corpus
 
 | Piece | Count | Notes |

@@ -13,6 +13,7 @@ from typing import Any
 from brigade import memory_bm25
 from brigade.memory_cmd import search_cards_payload
 
+from .bm25f import bm25f_adapter
 from .corpus import CardDoc
 from .hub import HubAdapter, HubOptions
 from brigade.memory_hub_client import MemoryHubClient
@@ -199,6 +200,14 @@ def build_adapters(
         adapters["bm25"] = {"available": True, "reason": None, "search": bm25_adapter(cards)}
     if "bm25-split" in wanted:
         adapters["bm25-split"] = {"available": True, "reason": None, "search": bm25_split_adapter(cards)}
+    if "bm25f" in wanted:
+        adapters["bm25f"] = {"available": True, "reason": None, "search": bm25f_adapter(cards)}
+    if "bm25f-split" in wanted:
+        adapters["bm25f-split"] = {
+            "available": True,
+            "reason": None,
+            "search": bm25f_adapter(cards, tokenizer=memory_bm25.tokenize_identifiers),
+        }
     if "substring" in wanted:
         adapters["substring"] = {"available": True, "reason": None, "search": substring_adapter(cards)}
     if "grep" in wanted:
