@@ -333,7 +333,7 @@ The scanners accept a file or directory, walk relevant source files recursively,
 
 ## Built-In Crawlers
 
-`brigade-evidence crawl sessions` imports discovered local agent-session roots through the same adapter ingest path:
+`brigade-evidence crawl sessions` imports discovered local agent-session roots, including Antigravity CLI conversations, through the same adapter ingest path:
 
 ```bash
 brigade-evidence sources discover --json
@@ -459,7 +459,7 @@ Discovery reports candidate roots and supported file counts only:
 brigade-evidence sources discover --json
 ```
 
-It checks Codex sessions, OpenClaw agents, Claude projects, Pi sessions, OpenCode exports, Hermes session files, Cursor history, and Grok sessions without printing private transcript content.
+It checks Codex sessions, OpenClaw agents, Claude projects, Pi sessions, OpenCode exports, Hermes session files, Cursor history, Grok sessions, and Antigravity CLI sessions without printing private transcript content.
 
 ## Browser UI
 
