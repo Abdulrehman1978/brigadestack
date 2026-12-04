@@ -53,13 +53,8 @@ Install only one npm package globally. `brigadestack` and `@escoffier-labs/briga
 
 Start with a reserved issue and follow the [contributor guide](CONTRIBUTING.md#your-first-pr). These issues are for human contributors, including people working with coding agents. Comment on an issue to claim it or ask a question.
 
-| Good first issues | Help wanted |
-| --- | --- |
-| [Clarify quickstart scheduler behavior](https://github.com/escoffier-labs/brigadestack/issues/3169) | [Add a historical approval example](https://github.com/escoffier-labs/brigadestack/issues/1619) |
-| [Add a memory search example](https://github.com/escoffier-labs/brigadestack/issues/3170) | [Refresh the npm first-run walkthrough](https://github.com/escoffier-labs/brigadestack/issues/3174) |
-| [Validate context pack limits](https://github.com/escoffier-labs/brigadestack/issues/3171) | |
-| [Validate memory search limits](https://github.com/escoffier-labs/brigadestack/issues/3172) | |
-| [Reject an empty receipt selector](https://github.com/escoffier-labs/brigadestack/issues/3173) | |
+- [Good first issues](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-humans%20label%3A%22good%20first%20issue%22)
+- [Help wanted](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-humans%20label%3A%22help%20wanted%22)
 
 ## Quick start with a shared handoff
 

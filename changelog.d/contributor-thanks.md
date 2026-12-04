@@ -1,0 +1,1 @@
+- Thank you to [Jay (@jay23606)](https://github.com/jay23606) for updating the npm walkthrough and its version check, and to [Yash Bhise (@yashbhise459)](https://github.com/yashbhise459) for fixing empty verification run IDs and adding regression coverage.
