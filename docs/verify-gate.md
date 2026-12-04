@@ -310,7 +310,9 @@ commit, tree, verdict, reason code, check duration, Brigade version, worktree,
 and mode. Enforce entries record whether the push was blocked. When a push
 updates several refs, each row records the same push outcome.
 Verify receipts and push-gate rows record the installed Brigade build and its
-source commit. The commit is `null` when the install metadata cannot identify it.
+source commit, for information only: no verdict depends on them. The build is
+read from the package metadata next to the running `brigade` package, with a
+size limit, and the commit is `null` when that metadata does not name one.
 A reused receipt carries the build of the run it reuses, not the build that
 wrote the reuse.
 
