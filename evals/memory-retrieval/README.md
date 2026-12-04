@@ -31,6 +31,10 @@ python -m brigade.memory_retrieval_eval \
   --fixture-root evals/memory-retrieval/identifiers --adapters current,bm25,substring,grep
 ```
 
+Add `bm25-split` to `--adapters` to compare BM25 with and without identifier
+parts. This opt-in eval adapter keeps whole tokens and adds parts split at
+underscores and case transitions. Production search uses the baseline tokenizer.
+
 ## Corpus
 
 | Piece | Count | Notes |

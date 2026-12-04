@@ -20,7 +20,9 @@ from .metrics import aggregate_scores, ceiling_for_queries, score_query
 
 DEFAULT_FIXTURE_ROOT = default_fixture_root()
 DEFAULT_K = 5
-KNOWN_ADAPTERS = frozenset({"current", "bm25", "substring", "grep", "semantic", "hub-lexical", "hub-hybrid"})
+KNOWN_ADAPTERS = frozenset(
+    {"current", "bm25", "bm25-split", "substring", "grep", "semantic", "hub-lexical", "hub-hybrid"}
+)
 DEFAULT_ADAPTERS = ("current", "bm25", "substring", "grep", "semantic")
 
 
