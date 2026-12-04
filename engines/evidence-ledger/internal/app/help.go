@@ -22,7 +22,7 @@ func usageLine(body string) string { return program + " " + body }
 
 const (
 	filterFlags    = "[--source KIND] [--collection ID] [--kind KIND] [--actor-type TYPE] [--project NAME] [--tags LIST] [--from DATE] [--to DATE]"
-	nativeHarness  = "codex|openclaw|claude|pi|hermes|opencode|cursor|grok"
+	nativeHarness  = "codex|openclaw|claude|pi|hermes|opencode|cursor|grok|antigravity"
 	harvestOptions = "<path> [--source KIND] [--collection ID] [--json] [--dry-run] [sourceharvest options]"
 )
 

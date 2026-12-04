@@ -28,6 +28,7 @@ import (
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/ingest"
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/security"
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/sources"
+	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/sources/antigravity"
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/sources/claude"
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/sources/codex"
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/sources/cursor"
@@ -648,6 +649,7 @@ func discoverSources() []map[string]any {
 		{"opencode", opencode.DefaultRoot(), "native-json"},
 		{"cursor", cursor.DefaultRoot(), "native-cursor"},
 		{"grok", grok.DefaultRoot(), "native-jsonl"},
+		{"antigravity", antigravity.DefaultRoot(), "native-jsonl"},
 	}
 	out := make([]map[string]any, 0, len(candidates))
 	for _, c := range candidates {
@@ -660,6 +662,8 @@ func discoverSources() []map[string]any {
 					count, _ = cursor.CountSessions(c.root)
 				} else if c.kind == "grok" {
 					count, _ = grok.CountSessions(c.root)
+				} else if c.kind == "antigravity" {
+					count, _ = antigravity.CountSessions(c.root)
 				} else if c.kind == "opencode" {
 					count = countOpenCodeExports(c.root)
 				} else {
@@ -1195,7 +1199,7 @@ func checkPrivate(path string) bool {
 
 func cmdImport(args []string, out, errw io.Writer) int {
 	if len(args) == 0 {
-		return fatalf(errw, "usage: "+program+" import adapter|stationtrail|codex|openclaw|claude|pi|hermes|opencode|cursor|grok|chatgpt-export|claude-export <path>")
+		return fatalf(errw, "usage: "+program+" import adapter|stationtrail|codex|openclaw|claude|pi|hermes|opencode|cursor|grok|antigravity|chatgpt-export|claude-export <path>")
 	}
 	switch args[0] {
 	case "adapter":
@@ -1222,12 +1226,14 @@ func cmdImport(args []string, out, errw io.Writer) int {
 		return cmdImportNative("cursor", cursor.Generate, args[1:], out, errw)
 	case "grok":
 		return cmdImportNative("grok", grok.Generate, args[1:], out, errw)
+	case "antigravity":
+		return cmdImportNative("antigravity", antigravity.Generate, args[1:], out, errw)
 	case "chatgpt-export":
 		return cmdImportNative("chatgpt", providerexports.GenerateChatGPT, args[1:], out, errw)
 	case "claude-export":
 		return cmdImportNative("claude-export", providerexports.GenerateClaude, args[1:], out, errw)
 	default:
-		return fatalf(errw, "usage: "+program+" import adapter|discovered|stationtrail|sourceharvest|codex|openclaw|claude|pi|hermes|opencode|cursor|grok|chatgpt-export|claude-export <path>")
+		return fatalf(errw, "usage: "+program+" import adapter|discovered|stationtrail|sourceharvest|codex|openclaw|claude|pi|hermes|opencode|cursor|grok|antigravity|chatgpt-export|claude-export <path>")
 	}
 }
 
@@ -1653,7 +1659,7 @@ func runStationTrailImport(db *sql.DB, sourceKind, sourcePath string, values map
 
 func cmdAdapter(args []string, out, errw io.Writer) int {
 	if len(args) == 0 {
-		return fatalf(errw, "usage: "+program+" adapter codex|openclaw|claude|pi|hermes|opencode|cursor|grok <path-or-dir> --out <file|->")
+		return fatalf(errw, "usage: "+program+" adapter codex|openclaw|claude|pi|hermes|opencode|cursor|grok|antigravity <path-or-dir> --out <file|->")
 	}
 	switch args[0] {
 	case "codex":
@@ -1672,8 +1678,10 @@ func cmdAdapter(args []string, out, errw io.Writer) int {
 		return cmdAdapterGenerate("cursor", cursor.Generate, args[1:], out, errw)
 	case "grok":
 		return cmdAdapterGenerate("grok", grok.Generate, args[1:], out, errw)
+	case "antigravity":
+		return cmdAdapterGenerate("antigravity", antigravity.Generate, args[1:], out, errw)
 	default:
-		return fatalf(errw, "usage: "+program+" adapter codex|openclaw|claude|pi|hermes|opencode|cursor|grok <path-or-dir> --out <file|->")
+		return fatalf(errw, "usage: "+program+" adapter codex|openclaw|claude|pi|hermes|opencode|cursor|grok|antigravity <path-or-dir> --out <file|->")
 	}
 }
 
@@ -1879,6 +1887,8 @@ func nativeFastPathOptions(db *sql.DB, name string, opts sources.Options) (sourc
 	return opts, nil
 }
 
+// Antigravity collection metadata depends on subagent descriptors in other
+// directories, so transcript hashes alone cannot establish an unchanged import.
 func supportsNativeFastPath(name string) bool {
 	switch name {
 	case "codex", "openclaw", "claude", "pi", "hermes", "opencode", "cursor", "grok":
