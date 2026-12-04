@@ -1954,6 +1954,30 @@ $pending = Join-Path $PWD.Path 'ACL Result\result.tmp'
         $restorePort = New-HubQualificationPort
         $null = Register-HubQualificationTask $restoreTask $restorePort 'Restored State'
         Assert-HubQualificationProjection $restorePort $event.run_id $admin $later.run_id
+        foreach ($diagnostic in @(@{ Label = 'Restored'; Path = $restoredDb }, @{ Label = 'Live'; Path = $db })) {
+            $label = $diagnostic.Label
+            try {
+                Write-Host "$label state directory entries (name and bytes):"
+                Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($diagnostic.Path)) -Force -ErrorAction Stop |
+                    ForEach-Object { Write-Host ('{0} {1}' -f $_.Name, $_.Length) }
+
+                $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+                $stream = [IO.File]::Open($diagnostic.Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+                try {
+                    $reader = [IO.BinaryReader]::new($stream)
+                    $header = $reader.ReadBytes(20)
+                } finally {
+                    $stream.Dispose()
+                }
+                if ($header.Length -lt 20) {
+                    throw [IO.EndOfStreamException]::new()
+                }
+                Write-Host ('{0} DB header write/read version: {1}/{2}' -f $label, $header[18], $header[19])
+            } catch {
+                # Exception messages can include paths. Report only the error type.
+                Write-Host ('{0} DB diagnostics failed ({1})' -f $label, $_.Exception.GetType().Name)
+            }
+        }
         foreach ($path in @($restoredDb, "$restoredDb-wal", "$restoredDb-shm", $restoreLog)) {
             Assert-HubQualificationAcl $path Modify
         }
