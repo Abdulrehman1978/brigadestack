@@ -1,0 +1,1 @@
+- Add a library projector for observed GitHub review thread disposition, with exact comment and head matching and explicit incomplete coverage.
