@@ -1,1 +1,0 @@
-- Add a start-here chooser to the docs index and a steps diagram to the new user quickstart.

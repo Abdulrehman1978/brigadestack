@@ -1,1 +1,0 @@
-- Report when the legacy Codex Cloud CLI lane is unavailable before dispatch, registration recovery, collection, or lease maintenance. Keep provider status and Work Brief available and retain task IDs when worker diff collection fails.

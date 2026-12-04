@@ -1,1 +1,0 @@
-- Add a state diagram for Worklore item ownership.

@@ -1,1 +1,0 @@
-- Speed up the hub’s lexical tokenizer on ASCII card text and search queries.

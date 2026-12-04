@@ -1,1 +1,0 @@
-- Show up to ten repository statuses per Worklore campaign in Deck Work, with a count of additional repositories.

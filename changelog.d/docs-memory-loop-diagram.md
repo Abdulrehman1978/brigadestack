@@ -1,1 +1,0 @@
-- Add a memory loop diagram to the memory care guide, and remove a Hermes smoke example that duplicated the Hermes handoffs guide.
