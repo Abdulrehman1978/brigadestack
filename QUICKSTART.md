@@ -65,9 +65,9 @@ brigadestack operator quickstart --target .\my-repo --harnesses codex --dry-run
 
 Keep your working install. Existing `brigade` commands, `brigade` Python imports, `.brigade/` data, and stored evidence remain compatible. You can follow the walkthrough using `brigade` wherever it says `brigadestack`. No uninstall or service migration is required to keep using it.
 
-If you choose the new bridge, install it with one route above and check `brigadestack --version`. Avoid mixing commands from different versions on PATH. Update a bridge through its package manager. The npm-managed CLI refuses `brigade update`. This walkthrough does not change existing services or schedulers.
+If you choose the new bridge, install it with one route above and check `brigadestack --version`. Avoid mixing commands from different versions on PATH. The npm-managed CLI refuses `brigade update`, so update an npm install through npm. This walkthrough does not change existing services or schedulers.
 
-On pipx or uv bridge installs, do not use `brigadestack update`: the stable updater targets a separate `brigade-cli` pipx app rather than updating the bridge. Manage the bridge through the package manager you used. The [update-channel guide](docs/update-channels.md) describes the legacy CLI's updater.
+On a pipx install, run `brigade update`. It reinstalls the `brigadestack` pipx app at the verified release, then runs `brigade setup` to install the pinned native components. If the app is an older `brigade-cli` install, the update installs `brigadestack` and removes `brigade-cli` (on Windows it prints the removal command to run after it exits). On a uv install, update through uv and then run `brigade setup`, because `brigade update` installs through pipx and would add a separate pipx app. The [update-channel guide](docs/update-channels.md) describes both channels.
 
 ## 2. Configure a repository
 

@@ -37,7 +37,7 @@ dependencies, extras and `brigade` package files, and only the distribution name
 console scripts differ (`brigade`, `brigade-cli` and `brigade-hook` for `brigade-cli`).
 It does not depend on `brigadestack`, so `pipx upgrade brigade-cli` is an ordinary in-place
 upgrade, and the publish job refuses to upload until an installed previous `brigade-cli`
-release upgrades to the built wheel and still runs. After 0.33 the last `brigade-cli`
+release upgrades to the built wheel and still runs. After 0.35.0 the last `brigade-cli`
 release becomes a stub that prints the migration command.
 `brigade update` installs `brigadestack` on both channels, so it moves an install off
 `brigade-cli`: the last `brigade-cli` release becomes a stub, and an update must never install
