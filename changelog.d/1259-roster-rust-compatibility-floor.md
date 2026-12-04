@@ -1,0 +1,1 @@
+- Stage Hub schema compatibility so a Rust Hub upgrade can accept the optional roster table before a Python upgrade creates it.
