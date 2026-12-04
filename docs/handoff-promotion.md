@@ -75,6 +75,14 @@ Write handoffs with `brigade handoff draft`, not by hand. Before it writes anyth
 
 A refused draft prints one `error: draft refused, nothing written:` line per problem and exits 2. `--workspace` points at the memory workspace when it is not `--target`. `--expected-sha` supplies the SHA when the workspace is not reachable, and `draft` says so by name if it needs one of the two. `brigade handoff lint` applies the same rules to files written another way, and `--workspace` works there too.
 
+A handoff that says it supersedes, replaces, or corrects a claim in a named card needs an `update-card` targeting that card, either in the handoff itself or in the same inbox. Lint fails and names the card when the update is missing.
+
+For a `no-card` handoff, Brigade searches existing cards using its title and durable facts. The first-ranked card must share at least 60% of the title's non-stopword terms and three distinctive terms. Lint warns about overlaps and `create-card` near-duplicates and suggests `update-card`. The near-duplicate check uses the configured reflection policy.
+
+After normal routing, ingest flags eligible `no-card` overlaps for review by shortening the matched card's freshness date to the ingest date. It edits the existing date key in place and adds one frontmatter comment per handoff filename. A card whose recorded or derived expiry has already arrived stays byte-identical. A successful batch update for the same card takes precedence, and a malformed date leaves the card untouched. Freshness edits require the handoff to pass ingest's origin checks.
+
+Create-card near-duplicate review and supersedes references produce match records. Native ingest writes matching handoffs, relative card paths, match kinds, and outcomes to `.brigade/handoffs/card-match-runs/`.
+
 ### Publish atomically
 
 A handoff inbox is read while it is written: `brigade ingest`, the draft queue and worktree cleanup all list `<inbox>/*.md`, and cleanup may move or remove files. A writer that opens `<inbox>/<name>.md` and writes into it lets a reader see a half-written file, and a descriptor the writer keeps can write to a file a reader has already moved. So every writer publishes in three steps:
