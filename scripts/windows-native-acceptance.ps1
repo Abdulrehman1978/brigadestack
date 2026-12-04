@@ -1524,6 +1524,7 @@ function Register-HubQualificationTask {
     $startup = New-ScheduledTaskTrigger -AtStartup
     # A past start enables repetition without a reboot. Omit the duration to repeat indefinitely.
     $relaunch = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(-30) -RepetitionInterval (New-TimeSpan -Minutes 1)
+    $relaunch.Repetition.StopAtDurationEnd = $false
     $null = Register-ScheduledTask -TaskName $Name -Action $action -Principal $principal `
         -Settings $settings -Trigger @($startup, $relaunch)
     $definition = [xml](Export-ScheduledTask -TaskName $Name)

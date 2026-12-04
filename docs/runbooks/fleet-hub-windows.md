@@ -97,6 +97,7 @@ $settings = New-ScheduledTaskSettingsSet -RestartCount 2 -RestartInterval (New-T
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $startup = New-ScheduledTaskTrigger -AtStartup
 $relaunch = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(-30) -RepetitionInterval (New-TimeSpan -Minutes 1)
+$relaunch.Repetition.StopAtDurationEnd = $false
 Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal `
     -Trigger @($startup, $relaunch) -Settings $settings
 Start-ScheduledTask -TaskName $taskName
