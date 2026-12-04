@@ -78,7 +78,7 @@ assert runtime.handle_payload("PostToolUse", {
     "tool_input": {"file_path": "api.py"},
 }) is None
 assert runtime.read_session_state(target, session)["read_files"] == ["api.py"]
-advisory_modules = {"brigade.context_eval", "brigade.code_graph_delta"}
+advisory_modules = {"brigade.context_eval", "brigade.engine_paths", "brigade.code_graph_delta"}
 assert not advisory_modules.intersection(sys.modules), advisory_modules.intersection(sys.modules)
 """,
             str(target),
