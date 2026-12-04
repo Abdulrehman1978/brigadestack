@@ -1420,7 +1420,9 @@ def test_run_cloud_task_command_timeout_is_terminal_timeout(monkeypatch, timed_o
     )
 
     assert result.ok is False
-    assert result.status == "timeout"
+    assert result.status == ("completed" if timed_out_stage == "diff" else "timeout")
+    if timed_out_stage == "diff":
+        assert result.thread_id == "task_timeout1"
     assert result.timed_out is True
     assert result.failure_kind == "timeout"
     assert timed_out_stage in result.detail
@@ -1456,7 +1458,7 @@ def test_run_cloud_task_surfaces_diff_failure(monkeypatch):
         {
             "exec": [_result(stdout="task_dferr1")],
             "status": [_result(stdout="Status: completed")],
-            "diff": [_result(code=1, stderr="network unreachable")],
+            "diff": [_result(code=1, stdout="unexpected error output", stderr="network unreachable")],
         }
     )
     monkeypatch.setattr(codex_cloud.proc, "run", fake)
@@ -1468,9 +1470,13 @@ def test_run_cloud_task_surfaces_diff_failure(monkeypatch):
         sleep=lambda s: None,
         clock=lambda: 0,
     )
-    assert result.ok
-    assert "WARNING: cloud diff failed" in result.text
-    assert "network unreachable" not in result.text
+    assert not result.ok
+    assert result.failure_kind == "diff-failed"
+    assert result.failure_phase == "postflight"
+    assert result.thread_id == "task_dferr1"
+    assert result.status == "completed"
+    assert result.detail == "cloud diff failed"
+    assert result.text == ""
 
 
 def test_run_cloud_task_caps_poll_timeout_to_remaining(monkeypatch):

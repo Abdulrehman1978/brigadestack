@@ -18,13 +18,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any, TypedDict
 from uuid import uuid4
 
-from . import cloud_tracker, codex_cloud, isolated_exec, proc
+from . import cloud_tracker, codex_cloud, codex_cloud_capability, isolated_exec, proc
 from .guard.policy import default_policy
 from .inbox_lock import InboxLockTimeout, held_file_lock
 
 
 class LandError(ValueError):
     """A safe named refusal, without provider output or diff content."""
+
+    def __init__(self, detail: str, *, reason: str | None = None):
+        super().__init__(detail)
+        self.reason = reason
 
 
 # A pushed landing whose branch is gone is never rebuilt: publishing again could
@@ -164,6 +168,8 @@ class _LandingGit:
         self.tools = {}
         for name in ("git", "gh", "codex", "brigade", "vale"):
             resolved = shutil.which(name, path=os.pathsep.join(directories))
+            if name == "codex" and not resolved:
+                continue
             if not resolved or any(Path(resolved).resolve().is_relative_to(proposal) for proposal in roots):
                 raise LandError("trusted-tool-unavailable")
             self.tools[name] = str(Path(resolved).resolve())
@@ -400,6 +406,14 @@ class _LandingGit:
             environment={**self.env(), "GIT_LITERAL_PATHSPECS": "1"},
             optional=optional,
         )
+
+    def check_cloud_capability(self) -> None:
+        if reason := codex_cloud_capability.probe(
+            executable=self.tools.get("codex"),
+            cwd=self.repository,
+            env=self.env("codex"),
+        ):
+            raise LandError(codex_cloud_capability.failure_detail(reason), reason=reason)
 
     def tool(self, name: str, args: list[str], cwd: Path, reason: str) -> str:
         if not cwd.resolve().is_relative_to(self.repository.parent):
@@ -886,16 +900,16 @@ def land(
             root = _private_root(None if resumed else entry.get("landing_workspace"), target)
             try:
                 publication = None
+                git = _LandingGit(target, root, staging=staging_fork is not None)
+                if not entry.get("landing_commit"):
+                    git.check_cloud_capability()
                 if staging_fork is not None:
-                    git = _LandingGit(target, root, staging=True)
                     publication = _validate_staging_fork(git, repo, staging_fork, saved_fork)
                 # A resumed workspace is recorded only once it holds the recorded commit,
                 # so a failed resume never leaves an empty workspace behind for a retry.
                 if not resumed:
                     updates = {"landing_staging_fork": publication} if publication is not None else {}
                     _update(target, entry, landing_workspace=str(root), **updates)
-                if staging_fork is None:
-                    git = _LandingGit(target, root)
                 result = _land_locked(
                     target, entry, issue, closes, git, root, repo, canonical, resumed=resumed, publication=publication
                 )
@@ -905,10 +919,11 @@ def land(
                 # the refusal that is already propagating.
                 if not entry.get("landing_commit") or entry.get("landing_workspace") != str(root):
                     shutil.rmtree(root, ignore_errors=True)
-                    try:
-                        _update(target, entry, landing_workspace=None)
-                    except LandError:
-                        pass
+                    if entry.get("landing_workspace") is not None:
+                        try:
+                            _update(target, entry, landing_workspace=None)
+                        except LandError:
+                            pass
                 raise
             # The landing is published, so workspace cleanup cannot turn it into an error.
             shutil.rmtree(root, ignore_errors=True)
@@ -1247,6 +1262,8 @@ def _land_locked(
             # The fresh workspace is durable only once it holds the recorded commit.
             _update(target, entry, landing_workspace=str(root))
         if not local and not remote_sha:
+            # A missing unpublished commit can only be rebuilt from provider artifacts.
+            git.check_cloud_capability()
             _update(target, entry, landing_commit=None, landing_state=None)
             commit = None
             checkout = None

@@ -14,7 +14,7 @@ from typing import Any, ContextManager
 from uuid import uuid4
 
 from . import localio
-from . import claude_cloud_routine, cloud_observation
+from . import claude_cloud_routine, cloud_observation, codex_cloud_capability
 from .claude_cloud_identity import normalize_claude_cloud_identity
 from .cloud_observation import ProviderObservation as ProviderObservation
 from .inbox_lock import held_file_lock
@@ -952,7 +952,11 @@ def status_payload(
             if provider == "claude-cloud":
                 source["detail"] = claude_cloud_routine.SOURCE_DETAIL
             elif observation.reason is not None:
-                source["detail"] = observation.reason
+                source["detail"] = (
+                    codex_cloud_capability.UNAVAILABLE_DETAIL
+                    if observation.reason == codex_cloud_capability.UNAVAILABLE
+                    else observation.reason
+                )
             elif "detail" in source:
                 source["detail"] = None
 
@@ -1010,6 +1014,8 @@ def _record_inventory(
                 entry["last_seen_at"] = timestamp
                 entry.pop("missing_since", None)
                 entry.pop("missing_confirmed", None)
+            elif observation.reason == codex_cloud_capability.UNAVAILABLE:
+                continue
             elif previous is None and dispatched is not None and dispatched > observed:
                 continue
             elif previous is not None and previous > observed:
@@ -1084,7 +1090,11 @@ def sync_payload(
     renewed: list[dict[str, Any]] = []
     released: list[dict[str, Any]] = []
     needs_you: list[dict[str, Any]] = []
+    codex_observation = (provider_observations or {}).get("codex-cloud")
+    codex_reachable = codex_observation is None or codex_observation.reachable
     for row in active:
+        if row.get("provider") == "codex-cloud" and not codex_reachable:
+            continue
         task_id = row.get("task_id")
         if not isinstance(task_id, str):
             continue
@@ -1102,6 +1112,8 @@ def sync_payload(
             except Exception as exc:  # noqa: BLE001 - sync must stay bounded
                 needs_you.append({"id": row.get("id"), "detail": f"hub lease renewal failed: {type(exc).__name__}"})
     for row in terminal:
+        if row.get("provider") == "codex-cloud" and not codex_reachable:
+            continue
         # Release a matching hub lease when a terminal observation is known and a
         # lease id is present. Failures are recorded, not rethrown; no Needs You row
         # is invented merely because a local registry entry has no matching lease.
@@ -1164,7 +1176,7 @@ def stale_entries_for_brief(target: Path, *, now: datetime | None = None) -> dic
     from . import codex_cloud
 
     try:
-        provider_tasks, github, cursor_wired = observe_providers(
+        observations, github = observe_provider_details(
             target,
             codex_max_items=codex_cloud.MAX_LIST_LIMIT,
             github_budget_seconds=BRIEF_GITHUB_BUDGET_SECONDS,
@@ -1173,9 +1185,9 @@ def stale_entries_for_brief(target: Path, *, now: datetime | None = None) -> dic
         payload = status_payload(
             target,
             now=now,
-            provider_tasks=provider_tasks,
             github=github,
-            cursor_wired=cursor_wired,
+            cursor_wired=observations["cursor-cloud"].configured,
+            provider_observations=observations,
         )
     except Exception as exc:  # noqa: BLE001 - brief must stay available
         return {
@@ -1187,6 +1199,7 @@ def stale_entries_for_brief(target: Path, *, now: datetime | None = None) -> dic
     stale = [e for e in payload.get("entries", []) if e.get("classification") == "stale"]
     return {
         "stale_count": len(stale),
+        "sources": payload["sources"],
         "stale_entries": stale[:10],
         "stale_ready_hours": payload.get("stale_ready_hours"),
         "suggested_command": "brigade run cloud status --json",
@@ -1477,17 +1490,12 @@ def _codex_cloud_observation(
         tasks = _codex_tasks(inventory.tasks)
     except Exception:  # noqa: BLE001 - observation must stay bounded
         return ProviderObservation(True, False, "transport-failure", {})
-    if codex_max_items is not None or not tasks:
+    reason = inventory.reason
+    unavailable = reason in {codex_cloud_capability.UNAVAILABLE, "provider-missing", "provider-unavailable"}
+    if not unavailable and not inventory.capability_failed and (codex_max_items is not None or not tasks):
         _observe_missing_codex_tasks(target, tasks, bounded=codex_max_items is not None, deadline=deadline)
     if not inventory.ok:
-        reason = inventory.reason or "provider-error"
-        if reason in {"provider-missing", "provider-unavailable"}:
-            return ProviderObservation(False, False, reason, tasks)
-        if reason == "provider-timeout":
-            return ProviderObservation(True, False, "transport-failure", tasks)
-        if reason == "auth-failure":
-            return ProviderObservation(True, False, reason, tasks)
-        return ProviderObservation(True, True, reason, tasks)
+        return ProviderObservation(not unavailable, False, reason or "provider-error", tasks)
     return ProviderObservation(True, True, None, tasks, inventory.complete)
 
 
@@ -1708,7 +1716,7 @@ def observe_provider_details(
         lambda deadline, publish: observe_provider(
             "codex-cloud", target, codex_max_items=codex_max_items, deadline=deadline, publish=publish
         ),
-        lambda reason, progress: cloud_observation.provider_failure(reason, progress, True),
+        lambda reason, progress: ProviderObservation(True, False, reason, progress.tasks if progress else {}),
     )
     cursor = cloud_observation.start_observation(
         "cursor",

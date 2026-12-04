@@ -1,0 +1,284 @@
+"""Offline coverage for the legacy Codex Cloud capability boundary."""
+
+import json
+
+import pytest
+
+from brigade import cli, cloud_tracker, codex_cloud, codex_cloud_capability, fleet_client, proc
+from brigade.seat_health import SeatHealthProbe
+
+
+@pytest.mark.parametrize(
+    "help_result",
+    [
+        proc.Result(127, "", "", launch_failed=True),
+        # The pinned rust-v0.175.0-alpha.2 CLI's Subcommand enum still
+        # advertises Exec and Login, and omits Cloud and Apply.
+        proc.Result(
+            0,
+            "Usage: codex [OPTIONS] [PROMPT]\n\nCommands:\n  exec   Run Codex\n  login  Manage login\n\nOptions:\n",
+            "",
+        ),
+    ],
+    ids=["missing-executable", "retired-command"],
+)
+def test_unavailable_lane_stops_dispatch_and_timer_before_side_effects(
+    monkeypatch,
+    tmp_path,
+    capsys,
+    help_result,
+    codex_cloud_probe,
+):
+    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert argv == ["codex", "--help"]
+        assert 0 < kwargs["timeout"] <= 3
+        return help_result
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unavailable lane reached a side effect")
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(codex_cloud, "require_hub_lease_storage", unexpected)
+    monkeypatch.setattr(codex_cloud, "_hub_configured", unexpected)
+    monkeypatch.setattr(codex_cloud, "_persist_lease_holder", unexpected)
+    monkeypatch.setattr(cloud_tracker, "register", unexpected)
+    for name in ("fetch_cloud", "admit_cloud", "renew_cloud", "release_cloud"):
+        monkeypatch.setattr(fleet_client, name, unexpected)
+
+    launch = codex_cloud.launch_task("test", target=tmp_path, repo="example/repo", label="test")
+    worker = codex_cloud.run_cloud_task("test", cwd=tmp_path, env_id="example", timeout=20)
+    assert launch["reason"] == worker.failure_kind == "codex-cloud-unavailable"
+    assert launch["detail"] == worker.detail == "Codex Cloud lane unavailable"
+    assert not launch["ok"] and not worker.ok
+
+    timer = ["run", "cloud", "sync", "--target", str(tmp_path), "--codex-leases-only"]
+    assert cli.main([*timer, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "codex-cloud-unavailable"
+    monkeypatch.setattr(
+        cloud_tracker,
+        "load_registry",
+        lambda _: {"entries": [{"provider": "codex-cloud", "task_id": "task_example", "lease_holder": "fixture"}]},
+    )
+    assert cli.main(timer) == 1
+    assert "Codex Cloud lane unavailable" in capsys.readouterr().out
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize(
+    ("help_result", "reason"),
+    [
+        (proc.Result(0, "Commands:\n  exec  Run Codex\n  cloud  Browse tasks\n  login  Manage login\n", ""), None),
+        (
+            proc.Result(2, "", "error: unrecognized subcommand 'cloud'\n\nUsage: codex [OPTIONS] [PROMPT]\n"),
+            "codex-cloud-unavailable",
+        ),
+        (proc.Result(124, "", "", timed_out=True), "provider-timeout"),
+        (proc.Result(1, "", "Not logged in"), "auth-failure"),
+        (proc.Result(1, "", "Provider error"), "provider-error"),
+        (proc.Result(0, "partial output", "", output_limit_exceeded=True), "provider-error"),
+    ],
+)
+def test_capability_classifies_help_separately(monkeypatch, help_result, reason, codex_cloud_probe):
+    monkeypatch.setattr(proc, "run", lambda *args, **kwargs: help_result)
+    assert codex_cloud_probe() == reason
+
+
+@pytest.fixture
+def retired_cli(monkeypatch, codex_cloud_probe):
+    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
+
+    def run(argv, **kwargs):
+        if argv[:2] == ["git", "rev-parse"]:
+            return proc.Result(1, "", "test workspace has no Git metadata")
+        assert argv == ["codex", "--help"]
+        return proc.Result(0, "Commands:\n  exec  Run Codex\n  login  Manage login\n\nOptions:\n", "")
+
+    monkeypatch.setattr(proc, "run", run)
+
+
+@pytest.mark.real_codex_cloud
+def test_unavailable_lane_is_visible_to_doctor_canary_and_seat_health(retired_cli, tmp_path, capsys):
+    from brigade import roster, roster_cmd
+
+    for command in ("doctor", "canary"):
+        argv = ["run", "cloud", command, "--provider", "codex-cloud", "--target", str(tmp_path)]
+        assert cli.main([*argv, "--selector", "example", "--json"]) == 1
+        assert json.loads(capsys.readouterr().out)["reason"] == "codex-cloud-unavailable"
+        assert cli.main(argv) == 1
+        assert "Codex Cloud lane unavailable" in capsys.readouterr().out
+
+    path = tmp_path / "roster.toml"
+    path.write_text(
+        'orchestrator = "local"\n[agents.local]\ncli = "codex"\nrole = "orchestrator"\n'
+        '[agents.cloud]\ncli = "codex-cloud:configured"\nrole = "worker"\n'
+    )
+    loaded = roster.load_roster(path)
+    health_probe = SeatHealthProbe()
+    health = health_probe.probe(loaded.agents["cloud"], loaded, workspace=tmp_path)
+    assert health.status == "unhealthy"
+    assert health.failure.cause_code == "codex-cloud-unavailable"
+    assert health.failure.detail == "Codex Cloud lane unavailable"
+
+    assert (
+        roster_cmd.ready(
+            tmp_path, workers=("cloud",), roster_path=path, json_output=True, health_probe=SeatHealthProbe()
+        )
+        == 2
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["limiting_reason"] == "codex-cloud-unavailable"
+
+
+@pytest.mark.real_codex_cloud
+def test_tracker_and_brief_keep_cursor_available(retired_cli, monkeypatch, tmp_path, capsys):
+    from brigade import cloud_codex_probes
+    from brigade.work_cmd.session import briefing
+
+    cloud_tracker.register(
+        tmp_path, provider="codex-cloud", task_id="task_codex", label="Codex", lease_holder="fixture"
+    )
+    cloud_tracker.register(tmp_path, provider="cursor-cloud", task_id="cursor_example", label="Cursor")
+    monkeypatch.setattr(
+        cloud_tracker,
+        "_cursor_cloud_observation",
+        lambda *args, **kwargs: cloud_tracker.ProviderObservation(
+            True, True, None, {"cursor_example": {"state": "running"}}, True
+        ),
+    )
+    monkeypatch.setattr(cloud_tracker, "observe_github", lambda *args, **kwargs: {})
+
+    def no_mutation(*args, **kwargs):
+        pytest.fail("unavailable inventory advanced a lease or launch")
+
+    monkeypatch.setattr(codex_cloud, "reconcile_launches", no_mutation)
+    monkeypatch.setattr(
+        fleet_client,
+        "fetch_cloud",
+        lambda: {
+            "leases": [
+                {"provider": "codex", "provider_task_id": "task_codex", "lease_id": "fixture"},
+            ]
+        },
+    )
+    monkeypatch.setattr(fleet_client, "renew_cloud", no_mutation)
+    monkeypatch.setattr(fleet_client, "release_cloud", no_mutation)
+    for command in ("status", "sync"):
+        argv = ["run", "cloud", command, "--target", str(tmp_path)]
+        assert cli.main([*argv, "--json"]) == 0
+        sources = json.loads(capsys.readouterr().out)["sources"]
+        assert sources["codex-cloud"]["reachable"] is False
+        assert sources["codex-cloud"]["complete"] is False
+        assert sources["codex-cloud"]["reason"] == "codex-cloud-unavailable"
+        assert sources["cursor-cloud"]["reachable"] is True
+        assert cli.main(argv) == 0
+        output = capsys.readouterr().out
+        assert "Codex Cloud lane unavailable" in output
+        assert "source cursor-cloud: wired" in output
+
+    seen = []
+    now = cloud_tracker.time.monotonic()
+
+    def record_probe(**kwargs):
+        seen.append(kwargs["timeout"])
+        return "codex-cloud-unavailable"
+
+    monkeypatch.setattr(codex_cloud_capability, "probe", record_probe)
+    brief = cloud_tracker.stale_entries_for_brief(tmp_path)
+    assert brief["sources"]["codex-cloud"]["reason"] == "codex-cloud-unavailable"
+    assert brief["sources"]["cursor-cloud"]["reachable"] is True
+    assert len(seen) == 1 and 0 < seen[0] < cloud_codex_probes.BRIEF_CODEX_BUDGET_SECONDS
+    assert cloud_tracker.time.monotonic() - now < cloud_codex_probes.BRIEF_CODEX_BUDGET_SECONDS
+    assert "inventory_observed_at" not in cloud_tracker.load_registry(tmp_path)["entries"][0]
+
+    monkeypatch.setattr(briefing, "_brief_payload", lambda *args, **kwargs: {"cloud_tracker": brief})
+    assert briefing.brief(target=tmp_path) == 0
+    assert "Codex Cloud lane unavailable" in capsys.readouterr().out
+    assert briefing.brief(target=tmp_path, json_output=True) == 0
+    assert json.loads(capsys.readouterr().out)["cloud_tracker"]["sources"]["codex-cloud"]["reason"] == (
+        "codex-cloud-unavailable"
+    )
+
+
+@pytest.mark.real_codex_cloud
+def test_failed_later_inventory_page_retains_rows_without_advancing_absence_or_leases(
+    monkeypatch,
+    tmp_path,
+    codex_cloud_probe,
+):
+    replies = iter(
+        [
+            proc.Result(0, "Commands:\n  exec  Run Codex\n  cloud  Browse tasks\n  login  Manage login\n", ""),
+            proc.Result(0, '{"tasks":[{"id":"task_seen","status":"running"}],"cursor":"next"}', ""),
+            proc.Result(1, "", "Provider error"),
+        ]
+    )
+    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
+    monkeypatch.setattr(proc, "run", lambda argv, **kwargs: next(replies))
+    cloud_tracker.register(tmp_path, provider="codex-cloud", task_id="task_seen", label="seen", lease_holder="fixture")
+    cloud_tracker.register(tmp_path, provider="codex-cloud", task_id="task_missing", label="missing")
+
+    def no_mutation(*args, **kwargs):
+        pytest.fail("failed inventory advanced a lease")
+
+    monkeypatch.setattr(fleet_client, "renew_cloud", no_mutation)
+    monkeypatch.setattr(fleet_client, "release_cloud", no_mutation)
+    observation = cloud_tracker.observe_provider("codex-cloud", tmp_path)
+    assert observation.reason == "provider-error"
+    assert not observation.reachable and not observation.complete
+    assert observation.tasks == {"task_seen": {"state": "running", "ready_at": None}}
+    cloud_tracker.sync_payload(
+        tmp_path,
+        github={},
+        provider_observations={"codex-cloud": observation},
+        hub_leases=[{"lease_id": "fixture", "provider_task_id": "task_seen"}],
+    )
+    entries = cloud_tracker.load_registry(tmp_path)["entries"]
+    assert entries[0]["last_seen_at"]
+    assert "missing_since" not in entries[1]
+    assert "missing_confirmed" not in entries[1]
+
+
+def test_supported_worker_checks_help_once_then_collects_empty_diff(monkeypatch, codex_cloud_probe):
+    calls = []
+    replies = {
+        "--help": proc.Result(0, "Commands:\n  exec  Run Codex\n  cloud  Browse tasks\n  login  Manage login\n", ""),
+        "exec": proc.Result(0, "task_example", ""),
+        "status": proc.Result(0, "[COMPLETED] example", ""),
+        "diff": proc.Result(0, "", ""),
+    }
+
+    def run(argv, **kwargs):
+        assert argv[0] == "codex"
+        key = argv[1] if len(argv) == 2 else argv[2]
+        calls.append(key)
+        return replies[key]
+
+    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(codex_cloud, "_hub_configured", lambda: False)
+    result = codex_cloud.run_cloud_task("test", env_id="example", timeout=20)
+    assert result.ok and result.status == "completed" and result.thread_id == "task_example"
+    assert "No diff produced" in result.text
+    assert calls == ["--help", "exec", "status", "diff"]
+
+
+@pytest.mark.real_codex_cloud
+def test_help_timeout_does_not_probe_individual_tasks(monkeypatch, tmp_path, codex_cloud_probe):
+    cloud_tracker.register(tmp_path, provider="codex-cloud", task_id="task_example", label="example")
+
+    def run(argv, **kwargs):
+        assert argv == ["codex", "--help"]
+        return proc.Result(124, "", "", timed_out=True)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("failed capability check reached a task probe")
+
+    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(cloud_tracker, "_run_text", unexpected)
+    result = cloud_tracker.observe_provider("codex-cloud", tmp_path)
+    assert (result.reason, result.reachable, result.complete) == ("provider-timeout", False, False)
