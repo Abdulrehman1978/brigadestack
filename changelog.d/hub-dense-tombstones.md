@@ -1,0 +1,1 @@
+- Speed up Hub dense index refreshes after a deletion by tracking deleted hashes.

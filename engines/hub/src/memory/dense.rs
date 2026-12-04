@@ -30,23 +30,60 @@ pub struct Matrix {
     pub indexed_seq: i64,
     /// The last `memory_vector_log` row this matrix reflects.
     pub log_seq: i64,
-    /// None means all materialized rows. Deletions copy only this metadata.
-    pub live: Option<Arc<HashSet<String>>>,
+    /// Some (even if empty) records that a deletion took effect since compaction.
+    pub(super) dead: Option<Arc<HashSet<String>>>,
+    /// Materialized rows beyond the first row for each distinct hash.
+    pub(super) duplicate_rows: usize,
 }
 impl Matrix {
+    fn contains_row(&self, hash: &str) -> bool {
+        // Full loads, deltas, and compactions all store hashes in sorted order.
+        let compare = |known: &String| {
+            #[cfg(test)]
+            tests::record_hash_touches(1);
+            known.as_str().cmp(hash)
+        };
+        self.segments.iter().any(|segment| {
+            let hashes = &segment.hashes;
+            hashes.last().is_some_and(|last| !compare(last).is_lt())
+                && hashes.binary_search_by(compare).is_ok()
+        })
+    }
+
+    fn has_row(&self, hash: &str) -> bool {
+        self.dead.as_ref().is_none_or(|dead| {
+            #[cfg(test)]
+            tests::record_hash_touches(1);
+            !dead.contains(hash)
+        })
+    }
+
     fn has(&self, hash: &str) -> bool {
-        self.live.as_ref().is_none_or(|live| live.contains(hash))
+        self.has_row(hash) && (self.dead.is_none() || self.contains_row(hash))
+    }
+
+    fn dead_mut(&mut self) -> &mut HashSet<String> {
+        let dead = self.dead.get_or_insert_with(Arc::default);
+        #[cfg(test)]
+        if Arc::strong_count(dead) > 1 {
+            tests::record_hash_touches(dead.len());
+        }
+        Arc::make_mut(dead)
     }
     /// Whether any row can still score. A matrix with no rows, or whose rows
     /// were all collected, ranks nothing until a rebuild compacts it.
     pub fn has_live_rows(&self) -> bool {
-        self.rows > 0 && self.live.as_ref().is_none_or(|live| !live.is_empty())
+        self.rows > 0
+            && self
+                .dead
+                .as_ref()
+                .is_none_or(|dead| self.rows > self.duplicate_rows + dead.len())
     }
     pub fn hashes(&self) -> HashSet<&str> {
         self.segments
             .iter()
             .flat_map(|s| s.hashes.iter().map(String::as_str))
-            .filter(|h| self.has(h))
+            .filter(|h| self.has_row(h))
             .collect()
     }
     pub fn score(&self, snapshot: &Snapshot, allowed: &[bool], query: &[f32]) -> Vec<(u32, f64)> {
@@ -77,7 +114,7 @@ impl Matrix {
                 .iter()
                 .zip(segment.matrix.chunks_exact(self.dimensions))
             {
-                if !self.has(hash) {
+                if !self.has_row(hash) {
                     continue;
                 }
                 let Some(score) = scores.get_mut(hash.as_str()) else {
@@ -105,8 +142,7 @@ impl Matrix {
             .collect()
     }
     pub fn compact(&self) -> Self {
-        // Latest append wins when a collected hash was embedded again. Rows
-        // no longer present in the captured live table are omitted.
+        // Latest append wins when a collected hash was embedded again.
         let mut latest = HashMap::new();
         for old in &self.segments {
             for (hash, row) in old
@@ -114,7 +150,7 @@ impl Matrix {
                 .iter()
                 .zip(old.matrix.chunks_exact(self.dimensions))
             {
-                if self.has(hash) {
+                if self.has_row(hash) {
                     latest.insert(hash.clone(), row);
                 }
             }
@@ -132,16 +168,17 @@ impl Matrix {
             rows,
             indexed_seq: self.indexed_seq,
             log_seq: self.log_seq,
-            live: None,
+            dead: None,
+            duplicate_rows: 0,
         }
     }
     fn needs_rebuild(&self) -> bool {
         let main = self.segments.first().map_or(0, |s| s.hashes.len());
         self.segments.len() > 1 && (self.rows - main) * 10 > main
             || self
-                .live
+                .dead
                 .as_ref()
-                .is_some_and(|live| (self.rows - live.len()) * 10 > self.rows)
+                .is_some_and(|dead| (self.duplicate_rows + dead.len()) * 10 > self.rows)
     }
 }
 pub struct Rebuilt {
@@ -260,7 +297,8 @@ impl Index {
             rows,
             indexed_seq: heads.1,
             log_seq: heads.0,
-            live: None,
+            dead: None,
+            duplicate_rows: 0,
         })
     }
     /// Replay the vector log after the base's watermark. A commit that did
@@ -320,25 +358,25 @@ impl Index {
             log_seq,
             ..base.clone()
         };
-        let known = (!removed.is_empty() || base.live.is_some()).then(|| base.hashes());
-        let removes = known
-            .as_ref()
-            .is_some_and(|k| removed.iter().any(|h| k.contains(h.as_str())));
-        if removes || base.live.is_some() {
-            // O(N) clone per commit after a deletion; `needs_rebuild` bounds how long it lasts.
-            let mut live: HashSet<String> = match &base.live {
-                Some(live) => (**live).clone(),
-                None => known
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
+        for hash in removed {
+            let was_live = if base.dead.is_some() {
+                base.has(&hash)
+            } else {
+                base.contains_row(&hash)
             };
-            for hash in &removed {
-                live.remove(hash);
+            if was_live {
+                #[cfg(test)]
+                tests::record_hash_touches(1);
+                next.dead_mut().insert(hash);
             }
-            live.extend(segment.hashes.iter().cloned());
-            next.live = Some(Arc::new(live));
+        }
+        for hash in &segment.hashes {
+            next.duplicate_rows += usize::from(base.contains_row(hash));
+            if !next.has_row(hash) {
+                #[cfg(test)]
+                tests::record_hash_touches(1);
+                next.dead_mut().remove(hash);
+            }
         }
         next.rows += segment.hashes.len();
         if !segment.hashes.is_empty() {
@@ -563,7 +601,7 @@ mod tests {
                 .iter()
                 .zip(segment.matrix.chunks_exact(matrix.dimensions))
             {
-                if matrix.has(hash) {
+                if matrix.has_row(hash) {
                     scores.insert(
                         hash.as_str(),
                         row.iter()
@@ -620,12 +658,8 @@ mod tests {
             dimensions: query.len(),
             segments: vec![main, delta, hidden],
             rows: 7,
-            live: Some(Arc::new(
-                ["overlap", "retired", "other", "visible", "best"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
-            )),
+            dead: Some(Arc::new(HashSet::from([String::from("deleted")]))),
+            duplicate_rows: 1,
             ..Matrix::default()
         };
         let snapshot = Builder::from_cards(
@@ -719,6 +753,394 @@ mod tests {
             let hits = matrix.score_rows(&snapshot, &allowed, &[0.5, -0.5], || scored += 1);
             assert_eq!(hits.len(), expected);
             assert_eq!(scored, expected);
+        }
+    }
+
+    const TEST_EMBEDDER: &str = "dense-test";
+
+    #[derive(Clone, Copy)]
+    enum VectorOp {
+        Add(u32),
+        Delete,
+        Missing,
+    }
+
+    fn vector_db() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE memory_events(seq INTEGER PRIMARY KEY);
+             CREATE TABLE memory_vectors(
+                 embedder_id TEXT, normalizer_version INTEGER, content_hash TEXT, vector BLOB,
+                 PRIMARY KEY(embedder_id, normalizer_version, content_hash)
+             );
+             CREATE TABLE memory_vector_log(
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT, embedder_id TEXT, content_hash TEXT,
+                 present INTEGER
+             );",
+        )
+        .unwrap();
+        db
+    }
+
+    fn vector_commit(db: &mut Connection, dimensions: usize, ops: &[(&str, VectorOp)]) {
+        let tx = db.transaction().unwrap();
+        for &(hash, op) in ops {
+            match op {
+                VectorOp::Add(seed) => {
+                    let bytes: Vec<_> = samples(seed)
+                        .take(dimensions)
+                        .flat_map(f32::to_le_bytes)
+                        .collect();
+                    tx.execute(
+                        "INSERT OR REPLACE INTO memory_vectors VALUES(?1, 1, ?2, ?3)",
+                        rusqlite::params![TEST_EMBEDDER, hash, bytes],
+                    )
+                    .unwrap();
+                }
+                VectorOp::Delete | VectorOp::Missing => {
+                    tx.execute(
+                        "DELETE FROM memory_vectors WHERE embedder_id=?1 AND content_hash=?2",
+                        rusqlite::params![TEST_EMBEDDER, hash],
+                    )
+                    .unwrap();
+                }
+            }
+            tx.execute(
+                "INSERT INTO memory_vector_log(embedder_id, content_hash, present) VALUES(?1, ?2, ?3)",
+                rusqlite::params![TEST_EMBEDDER, hash, !matches!(op, VectorOp::Delete)],
+            )
+            .unwrap();
+        }
+        tx.execute("INSERT INTO memory_events DEFAULT VALUES", [])
+            .unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn seed_vectors(db: &mut Connection, dimensions: usize, rows: u32) -> Vec<String> {
+        let hashes: Vec<_> = (0..rows).map(|n| format!("{n:064x}")).collect();
+        let ops: Vec<_> = hashes
+            .iter()
+            .zip(1..)
+            .map(|(hash, seed)| (hash.as_str(), VectorOp::Add(seed)))
+            .collect();
+        vector_commit(db, dimensions, &ops);
+        hashes
+    }
+
+    struct LiveModel {
+        segments: Vec<Arc<Segment>>,
+        live: Option<HashSet<String>>,
+        dimensions: usize,
+    }
+
+    impl LiveModel {
+        fn has(&self, hash: &str) -> bool {
+            self.live.as_ref().is_none_or(|live| live.contains(hash))
+        }
+
+        fn hashes(&self) -> HashSet<&str> {
+            self.segments
+                .iter()
+                .flat_map(|s| s.hashes.iter().map(String::as_str))
+                .filter(|hash| self.has(hash))
+                .collect()
+        }
+
+        fn rows(&self) -> usize {
+            self.segments.iter().map(|s| s.hashes.len()).sum()
+        }
+
+        fn needs_rebuild(&self) -> bool {
+            let rows = self.rows();
+            let main = self.segments.first().map_or(0, |s| s.hashes.len());
+            self.segments.len() > 1 && (rows - main) * 10 > main
+                || self
+                    .live
+                    .as_ref()
+                    .is_some_and(|live| (rows - live.len()) * 10 > rows)
+        }
+
+        fn delta(&mut self, ops: &[(&str, VectorOp)]) {
+            let last: BTreeMap<_, _> = ops.iter().copied().collect();
+            let mut appended = Segment {
+                hashes: Vec::new(),
+                matrix: Vec::new(),
+            };
+            let mut removed = Vec::new();
+            for (hash, op) in last {
+                if let VectorOp::Add(seed) = op {
+                    let sample: Vec<_> = samples(seed).take(self.dimensions).collect();
+                    appended
+                        .matrix
+                        .extend(normalize_vector(sample, self.dimensions).unwrap());
+                    appended.hashes.push(hash.to_owned());
+                } else {
+                    removed.push(hash);
+                }
+            }
+            let known = (!removed.is_empty() || self.live.is_some()).then(|| self.hashes());
+            let removes = known
+                .as_ref()
+                .is_some_and(|known| removed.iter().any(|hash| known.contains(hash)));
+            if removes || self.live.is_some() {
+                let mut live = self.live.clone().unwrap_or_else(|| {
+                    known
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(String::from)
+                        .collect()
+                });
+                for hash in removed {
+                    live.remove(hash);
+                }
+                live.extend(appended.hashes.iter().cloned());
+                self.live = Some(live);
+            }
+            if !appended.hashes.is_empty() {
+                self.segments.push(Arc::new(appended));
+            }
+        }
+
+        fn latest(&self) -> BTreeMap<&str, &[f32]> {
+            self.segments
+                .iter()
+                .flat_map(|s| {
+                    s.hashes
+                        .iter()
+                        .map(String::as_str)
+                        .zip(s.matrix.chunks_exact(self.dimensions))
+                })
+                .filter(|(hash, _)| self.has(hash))
+                .collect()
+        }
+
+        fn score(&self, snapshot: &Snapshot, allowed: &[bool], query: &[f32]) -> Vec<(u32, f64)> {
+            let latest = self.latest();
+            snapshot
+                .live(allowed)
+                .into_iter()
+                .filter_map(|n| {
+                    latest.get(&*snapshot.doc(n).content_hash).map(|row| {
+                        let score = row
+                            .iter()
+                            .zip(query)
+                            .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                            .sum();
+                        (n, score)
+                    })
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn dense_delta_matches_live_set_model() {
+        let dimensions = 3;
+        let mut db = vector_db();
+        let hashes = seed_vectors(&mut db, dimensions, 40);
+        let extra: Vec<_> = (40..48).map(|n| format!("{n:064x}")).collect();
+        let all: Vec<_> = hashes.iter().chain(&extra).map(String::as_str).collect();
+        let snapshot = Builder::from_cards(
+            all.iter().enumerate().map(|(n, hash)| card(n % 2, n, hash)),
+            1,
+        )
+        .snapshot();
+        let mut current =
+            Index::load(&db, TEST_EMBEDDER, dimensions, Index::heads(&db).unwrap()).unwrap();
+        let mut reference = LiveModel {
+            segments: current.segments.clone(),
+            live: None,
+            dimensions,
+        };
+        let mut seen: HashSet<_> = all[..40].iter().copied().collect();
+        let mut seed = 137_u32;
+        for step in 0..120 {
+            let ops = match step {
+                0 => vec![(all[0], VectorOp::Delete), (all[40], VectorOp::Delete)],
+                1 => vec![(all[41], VectorOp::Missing)],
+                2 => vec![(all[0], VectorOp::Add(51))],
+                3 => vec![(all[1], VectorOp::Delete), (all[1], VectorOp::Add(53))],
+                4 => vec![(all[2], VectorOp::Missing)],
+                5 => vec![(all[2], VectorOp::Delete)],
+                6 => all[3..6]
+                    .iter()
+                    .map(|hash| (*hash, VectorOp::Delete))
+                    .collect(),
+                7 => all[..40]
+                    .iter()
+                    .map(|hash| (*hash, VectorOp::Delete))
+                    .collect(),
+                _ => (0..(step % 4 + 1))
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let hash = all[(seed >> 16) as usize % all.len()];
+                        let op = match (seed >> 24) % 4 {
+                            0 => VectorOp::Delete,
+                            1 => VectorOp::Missing,
+                            _ => VectorOp::Add(seed),
+                        };
+                        (hash, op)
+                    })
+                    .collect(),
+            };
+            seen.extend(ops.iter().map(|(hash, _)| *hash));
+            vector_commit(&mut db, dimensions, &ops);
+            current = Index::delta(&db, TEST_EMBEDDER, &current).unwrap();
+            reference.delta(&ops);
+            for hash in &seen {
+                assert_eq!(
+                    current.has(hash),
+                    reference.has(hash),
+                    "step {step}, hash {hash}"
+                );
+            }
+            assert_eq!(current.hashes(), reference.hashes(), "step {step}");
+            assert_eq!(
+                current.has_live_rows(),
+                reference.rows() > 0 && reference.live.as_ref().is_none_or(|live| !live.is_empty()),
+                "step {step}"
+            );
+            assert_eq!(
+                current.needs_rebuild(),
+                reference.needs_rebuild(),
+                "step {step}"
+            );
+            assert_eq!(current.rows, reference.rows(), "step {step}");
+            for allowed in [[true, true], [true, false]] {
+                let query = [0.25, -0.5, 0.75];
+                assert_eq!(
+                    score_bits(current.score(&snapshot, &allowed, &query)),
+                    score_bits(reference.score(&snapshot, &allowed, &query)),
+                    "step {step}, mask {allowed:?}"
+                );
+            }
+            let compacted = current.compact();
+            let latest = reference.latest();
+            assert_eq!(
+                compacted.segments[0]
+                    .hashes
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                latest.keys().copied().collect::<Vec<_>>(),
+                "step {step}"
+            );
+            assert_eq!(
+                compacted.segments[0]
+                    .matrix
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<_>>(),
+                latest
+                    .values()
+                    .flat_map(|row| row.iter().flat_map(|v| v.to_le_bytes()))
+                    .collect::<Vec<_>>(),
+                "step {step}"
+            );
+            if step % 10 == 9 {
+                let segment = Segment {
+                    hashes: latest.keys().map(|hash| (*hash).to_owned()).collect(),
+                    matrix: latest
+                        .values()
+                        .flat_map(|row| row.iter().copied())
+                        .collect(),
+                };
+                reference.segments = vec![Arc::new(segment)];
+                reference.live = None;
+                current = compacted;
+            }
+        }
+    }
+
+    #[test]
+    fn dense_scores_follow_vector_membership() {
+        let mut db = vector_db();
+        let hashes = seed_vectors(&mut db, 2, 2);
+        let snapshot = Builder::from_cards(
+            [
+                card(0, 0, &hashes[0]),
+                card(0, 1, &hashes[1]),
+                card(1, 2, &hashes[0]),
+            ],
+            1,
+        )
+        .snapshot();
+        let index = Arc::new(Index::default());
+        let docs = |matrix: &Matrix| {
+            matrix
+                .score(&snapshot, &[true, true], &[0.5, -0.5])
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            docs(&index.refresh(&db, TEST_EMBEDDER, 2).unwrap()),
+            [0, 1, 2]
+        );
+        vector_commit(&mut db, 2, &[(&hashes[0], VectorOp::Delete)]);
+        assert_eq!(docs(&index.refresh(&db, TEST_EMBEDDER, 2).unwrap()), [1]);
+        vector_commit(&mut db, 2, &[(&hashes[0], VectorOp::Add(77))]);
+        assert_eq!(
+            docs(&index.refresh(&db, TEST_EMBEDDER, 2).unwrap()),
+            [0, 1, 2]
+        );
+    }
+
+    thread_local! {
+        static HASH_TOUCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn record_hash_touches(hashes: usize) {
+        HASH_TOUCHES.with(|count| count.set(count.get() + hashes));
+    }
+
+    #[test]
+    fn dense_refresh_hash_work_follows_the_delta() {
+        let mut db = vector_db();
+        let hashes = seed_vectors(&mut db, 2, 10_000);
+        let index = Arc::new(Index::default());
+        index.refresh(&db, TEST_EMBEDDER, 2).unwrap();
+        vector_commit(&mut db, 2, &[(&hashes[0], VectorOp::Delete)]);
+        index.refresh(&db, TEST_EMBEDDER, 2).unwrap();
+
+        vector_commit(&mut db, 2, &[(&hashes[9_999], VectorOp::Delete)]);
+        HASH_TOUCHES.set(0);
+        index.refresh(&db, TEST_EMBEDDER, 2).unwrap();
+        let touched = HASH_TOUCHES.get();
+        assert!((1..=32).contains(&touched), "hashes touched: {touched}");
+    }
+
+    #[test]
+    #[ignore = "explicit release-mode timing on a synthetic fixture"]
+    fn bench_dense_refresh_commits() {
+        let dimensions = 384;
+        for delete in [false, true] {
+            let mut medians = Vec::new();
+            for _ in 0..3 {
+                let mut db = vector_db();
+                let hashes = seed_vectors(&mut db, dimensions, 20_000);
+                let index = Arc::new(Index::default());
+                index.refresh(&db, TEST_EMBEDDER, dimensions).unwrap();
+                if delete {
+                    vector_commit(&mut db, dimensions, &[(&hashes[0], VectorOp::Delete)]);
+                    index.refresh(&db, TEST_EMBEDDER, dimensions).unwrap();
+                }
+                let mut times = Vec::new();
+                for n in 20_000..20_050_u32 {
+                    let hash = format!("{n:064x}");
+                    vector_commit(&mut db, dimensions, &[(&hash, VectorOp::Add(n))]);
+                    let start = Instant::now();
+                    black_box(index.refresh(&db, TEST_EMBEDDER, dimensions).unwrap());
+                    times.push(start.elapsed());
+                }
+                times.sort_unstable();
+                medians.push((times[24].as_secs_f64() + times[25].as_secs_f64()) * 500.0);
+            }
+            medians.sort_by(f64::total_cmp);
+            eprintln!(
+                "delete={delete}: {:.6} ms per refresh (run medians: {medians:?})",
+                medians[1]
+            );
         }
     }
 
