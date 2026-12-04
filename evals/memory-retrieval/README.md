@@ -21,6 +21,16 @@ python -m brigade.memory_retrieval_eval --adapters current,grep
 No public `brigade` subcommand is registered; this stays dev tooling so the
 zero-dependency CLI surface does not grow a retrieval dependency.
 
+## Identifier queries
+
+The [identifier fixture](identifiers/README.md) measures split and joined
+identifier queries and title or tag matches against body mentions. It gates nothing.
+
+```bash
+python -m brigade.memory_retrieval_eval \
+  --fixture-root evals/memory-retrieval/identifiers --adapters current,bm25,substring,grep
+```
+
 ## Corpus
 
 | Piece | Count | Notes |

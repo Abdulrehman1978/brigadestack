@@ -1,0 +1,229 @@
+{
+  "k": 5,
+  "queries": [
+    {
+      "id": "q-snake-ribbon-reader-split",
+      "query": "parse ribbon extras",
+      "gold": [
+        "quillmote-ribbon-reader"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-snake-ribbon-reader-joined",
+      "query": "_parse_ribbon_extras",
+      "gold": [
+        "quillmote-ribbon-reader"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-snake-glaze-tint-split",
+      "query": "resolve glaze tint",
+      "gold": [
+        "quillmote-glaze-tint"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-snake-glaze-tint-joined",
+      "query": "_resolve_glaze_tint",
+      "gold": [
+        "quillmote-glaze-tint"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-camel-echo-allowance-split",
+      "query": "lantern retry budget",
+      "gold": [
+        "quillmote-echo-allowance"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-camel-echo-allowance-joined",
+      "query": "lanternRetryBudget",
+      "gold": [
+        "quillmote-echo-allowance"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-camel-spool-warming-split",
+      "query": "warm spool batch",
+      "gold": [
+        "quillmote-spool-warming"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-camel-spool-warming-joined",
+      "query": "warmSpoolBatch",
+      "gold": [
+        "quillmote-spool-warming"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-flag-flake-preview-literal",
+      "query": "--preview-flake-sweep",
+      "gold": [
+        "quillmote-flake-preview"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-flag-flake-preview-plain",
+      "query": "preview flake sweep",
+      "gold": [
+        "quillmote-flake-preview"
+      ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-flag-tuft-stamp-literal",
+      "query": "--skip-tuft-stamp",
+      "gold": [
+        "quillmote-tuft-stamp"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-flag-tuft-stamp-plain",
+      "query": "skip tuft stamp",
+      "gold": [
+        "quillmote-tuft-stamp"
+      ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-envvar-mote-store-split",
+      "query": "quillmote mote cache dir",
+      "gold": [
+        "quillmote-mote-store"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-envvar-mote-store-joined",
+      "query": "QUILLMOTE_MOTE_CACHE_DIR",
+      "gold": [
+        "quillmote-mote-store"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-envvar-mist-window-split",
+      "query": "quillmote mist pause ticks",
+      "gold": [
+        "quillmote-mist-window"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "id": "q-envvar-mist-window-joined",
+      "query": "QUILLMOTE_MIST_PAUSE_TICKS",
+      "gold": [
+        "quillmote-mist-window"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-errcode-clasp-fault-code",
+      "query": "QMCLASP4172",
+      "gold": [
+        "quillmote-clasp-fault"
+      ],
+      "category": "abbreviation"
+    },
+    {
+      "id": "q-errcode-clasp-fault-context",
+      "query": "archive clasp QMCLASP4172",
+      "gold": [
+        "quillmote-clasp-fault"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-errcode-glimmer-fault-code",
+      "query": "-68472",
+      "gold": [
+        "quillmote-glimmer-fault"
+      ],
+      "category": "abbreviation"
+    },
+    {
+      "id": "q-errcode-glimmer-fault-context",
+      "query": "glimmer tray -68472",
+      "gold": [
+        "quillmote-glimmer-fault"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-dotted-shuttle-backoff-literal",
+      "query": "quillmote.shuttle.replay.backoff",
+      "gold": [
+        "quillmote-shuttle-backoff"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-dotted-shuttle-backoff-plain",
+      "query": "shuttle replay backoff",
+      "gold": [
+        "quillmote-shuttle-backoff"
+      ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-dotted-petal-drain-literal",
+      "query": "quillmote.petal.drain.step",
+      "gold": [
+        "quillmote-petal-drain"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-dotted-petal-drain-plain",
+      "query": "petal drain step",
+      "gold": [
+        "quillmote-petal-drain"
+      ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-title-velvet-detent-phrase",
+      "query": "velvet detent",
+      "gold": [
+        "quillmote-velvet-detent"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-title-velvet-detent-term",
+      "query": "detent",
+      "gold": [
+        "quillmote-velvet-detent"
+      ],
+      "category": "cross_tag"
+    },
+    {
+      "id": "q-title-pearl-index-phrase",
+      "query": "pearl gauge",
+      "gold": [
+        "quillmote-pearl-index"
+      ],
+      "category": "exact"
+    },
+    {
+      "id": "q-title-pearl-index-term",
+      "query": "gauge",
+      "gold": [
+        "quillmote-pearl-index"
+      ],
+      "category": "cross_tag"
+    }
+  ]
+}
