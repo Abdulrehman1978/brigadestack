@@ -41,7 +41,9 @@ def _case_parts(piece: str) -> Iterator[str]:
     start = 0
     for i in range(1, len(piece)):
         previous, current = piece[i - 1], piece[i]
-        if current.isupper() and (previous.islower() or (previous.isupper() and piece[i + 1 : i + 2].islower())):
+        # A plural acronym (``APIs``, ``IDs``) keeps its final ``s``.
+        acronym_end = previous.isupper() and piece[i + 1 : i + 2].islower() and piece[i + 1 :] != "s"
+        if current.isupper() and (previous.islower() or acronym_end):
             yield piece[start:i]
             start = i
     yield piece[start:]
