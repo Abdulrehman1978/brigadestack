@@ -1,44 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="300" viewBox="0 0 880 300" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="222" viewBox="0 0 840 222" role="img" aria-labelledby="title desc">
   <title id="title">A Claude Code handoff becomes a card Codex can find</title>
-  <desc id="desc">Claude Code drafts a handoff with the payments retry policy. A reviewer files the approved content as payments-retry-policy.md. Codex searches for payments retry and finds that card.</desc>
-  <defs>
-    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#202428"/></pattern>
-    <radialGradient id="fade" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient>
-    <mask id="m"><rect width="880" height="300" fill="url(#fade)"/></mask>
-  </defs>
-  <rect x="0.5" y="0.5" width="879" height="299" rx="10" fill="#0f1215" stroke="#202428"/>
-  <rect width="880" height="300" fill="url(#dots)" mask="url(#m)"/>
-  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5">
-    <path d="M270 168.0H320" stroke="#2e3338"/><circle cx="295.0" cy="168.0" r="2.2" fill="#6d8cff"/>
-    <path d="M560 168.0H610" stroke="#2e3338"/><circle cx="585.0" cy="168.0" r="2.2" fill="#6d8cff"/>
-    <text x="30" y="64" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#a1a8b0">1  Claude Code drafts a handoff</text>
-    <rect x="30" y="84" width="240" height="168" rx="8" fill="#0a0c0e" stroke="#2e3338"/>
-    <text x="46" y="111" fill="#e9ecef" font-size="12.5">handoff.md</text>
-    <path d="M30 126.5H270" stroke="#202428"/>
-    <text x="46" y="146" fill="#929aa3">type</text><text x="254" y="146" text-anchor="end" fill="#a1a8b0">decision</text>
-    <path d="M30 157.5H270" stroke="#202428"/>
-    <text x="46" y="177" fill="#929aa3">retries</text><text x="254" y="177" text-anchor="end" fill="#a1a8b0">up to 3</text>
-    <path d="M30 188.5H270" stroke="#202428"/>
-    <text x="46" y="208" fill="#929aa3">failures</text><text x="254" y="208" text-anchor="end" fill="#a1a8b0">transient only</text>
-    <path d="M30 219.5H270" stroke="#202428"/>
-    <text x="46" y="239" fill="#929aa3">4xx</text><text x="254" y="239" text-anchor="end" fill="#a1a8b0">never retried</text>
-    <text x="320" y="64" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#a1a8b0">2  A reviewer files it as a card</text>
-    <rect x="320" y="84" width="240" height="168" rx="8" fill="#0a0c0e" stroke="#2e3338"/>
-    <text x="336" y="111" fill="#e9ecef" font-size="12.5">memory/cards/</text>
-    <path d="M320 126.5H560" stroke="#202428"/>
-    <text x="336" y="146" fill="#929aa3">card</text><rect x="498" y="131" width="46" height="21" rx="10.5" fill="none" stroke="#6bbf7a"/><text x="521" y="146" text-anchor="middle" fill="#6bbf7a">filed</text>
-    <path d="M320 157.5H560" stroke="#202428"/>
-    <text x="336" y="177" fill="#a1a8b0">payments-retry-policy.md</text><text x="544" y="177" text-anchor="end" fill="#a1a8b0"></text>
-    <path d="M320 188.5H560" stroke="#202428"/>
-    <text x="336" y="208" fill="#929aa3">Git</text><text x="544" y="208" text-anchor="end" fill="#a1a8b0">commit to share</text>
-    <text x="610" y="64" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#a1a8b0">3  Codex finds the card</text>
-    <rect x="610" y="84" width="240" height="168" rx="8" fill="#0a0c0e" stroke="#2e3338"/>
-    <text x="626" y="111" fill="#e9ecef" font-size="12.5">$ brigadestack memory search</text>
-    <path d="M610 126.5H850" stroke="#202428"/>
-    <text x="626" y="146" fill="#929aa3">query</text><text x="834" y="146" text-anchor="end" fill="#a1a8b0">"payments retry"</text>
-    <path d="M610 157.5H850" stroke="#202428"/>
-    <text x="626" y="177" fill="#929aa3">match</text><text x="834" y="177" text-anchor="end" fill="#a1a8b0">memory card</text>
-    <path d="M610 188.5H850" stroke="#202428"/>
-    <text x="626" y="208" fill="#a1a8b0">payments-retry-policy.md</text>
+  <desc id="desc">Claude Code drafts a decision on payment retries. A reviewer files the approved content as payments-retry-policy.md. Codex searches memory for payments retry and finds the card.</desc>
+  <rect x="1" y="1" width="838" height="220" rx="18" fill="#111923" stroke="#38475d" stroke-width="2"/>
+  <g font-family="system-ui, sans-serif">
+    <g fill="#b0c0d9" font-size="19" font-weight="650">
+      <text x="22" y="40">Claude Code drafts</text>
+      <text x="300" y="40">A reviewer files</text>
+      <text x="578" y="40">Codex searches</text>
+    </g>
+    <g fill="#1b2737" stroke="#38475d">
+      <rect x="22" y="54" width="240" height="146" rx="10"/>
+      <rect x="300" y="54" width="240" height="146" rx="10"/>
+      <rect x="578" y="54" width="240" height="146" rx="10"/>
+    </g>
+    <path d="M269 127h23m-6-6 6 6-6 6m261-6h23m-6-6 6 6-6 6" fill="none" stroke="#a4bbff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M37 99H247 M315 99H525 M593 99H803" stroke="#38475d"/>
+    <g fill="#edf3ff" font-size="18" font-weight="650">
+      <text x="37" y="84">Payments retry policy</text>
+      <text x="315" y="84">filed card</text>
+      <text x="593" y="84">memory search</text>
+    </g>
+    <g fill="#b0c0d9" font-size="17">
+      <text x="37" y="128">transient failures</text>
+      <text x="37" y="156">up to three times</text>
+      <text x="37" y="184">skip retries on 4xx</text>
+    </g>
+    <g fill="#edf3ff" font-family="monospace" font-size="14">
+      <text x="315" y="128">memory/cards/</text>
+      <text x="315" y="156">payments-retry-policy.md</text>
+      <text x="593" y="128">"payments retry"</text>
+      <text x="593" y="156">payments-retry-policy.md</text>
+    </g>
   </g>
 </svg>

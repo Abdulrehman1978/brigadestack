@@ -1,0 +1,1 @@
+- Add light and dark README diagrams, a pipx and npm install guide, and a visible manual-review path for memory conflicts.
