@@ -43,8 +43,11 @@ only inside the joined identifiers.
 
 Add `bm25f` or `bm25f-split` to `--adapters` to test field weighting with
 the baseline tokenizer or with identifier parts, respectively. Both opt-in
-eval adapters weight title 3.0, tags 2.0, summary 1.5, and body 1.0.
-Production search does not use these adapters.
+eval adapters weight title 3.0, tags 2.0, summary 1.5, and body 1.0, and
+they also normalize length within each field instead of over the joined card.
+With all weights set to 1.0, cross_tag MRR matches `bm25` on both corpora, so
+the cross_tag gain comes from the weights. Production search does not use these
+adapters.
 
 ## Corpus
 
