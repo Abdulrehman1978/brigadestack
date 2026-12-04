@@ -1,0 +1,1 @@
+- Answer `server/discover` with method-not-found on the stdio MCP transport (`brigade memory serve-mcp`, `brigade skills serve-mcp`) so Codex falls back to `initialize` and the server starts. HTTP is unchanged.
