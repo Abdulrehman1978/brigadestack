@@ -1,1 +1,0 @@
-- Put first-run commands in a Start group in top-level help and move fleet, orchestration and governance commands to Advanced.

@@ -1,1 +1,0 @@
-- `care install --entry memory-reflect --scope` now rejects scopes outside the workspace's configured reflection scopes before writing scheduler units.

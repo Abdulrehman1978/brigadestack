@@ -3,7 +3,20 @@
 - [BrigadeStack Quickstart](../QUICKSTART.md)
 - [First 10 Minutes With BrigadeStack](first-10-minutes.md)
 - [New User Quickstart](new-user-quickstart.md)
+- [Agent-Assisted Setup](agent-assisted-setup.md)
 - [Try the Fleet Hub on Linux](fleet-hub-linux-quickstart.md)
+
+If a coding agent will do the setup for you, start with Agent-Assisted Setup. To set it up yourself, pick the page that fits:
+
+```mermaid
+flowchart TD
+    A["New to BrigadeStack"] --> B{"How do you want to start?"}
+    B -->|"Let a coding agent<br/>install and wire it"| C["Agent-Assisted Setup"]
+    B -->|"Pick an install route,<br/>then configure one repository"| G["BrigadeStack Quickstart"]
+    B -->|"Guided first run in one<br/>Git repository, step by step"| D["First 10 Minutes With BrigadeStack"]
+    B -->|"Fuller setup, workspaces<br/>and troubleshooting"| E["New User Quickstart"]
+    B -->|"Try the default Python Hub<br/>as your regular user"| F["Try the Fleet Hub on Linux"]
+```
 
 The Brigade memory MCP server offers a small set of six tools. Setup does not wire it into a harness. Install the agent plugin, run `brigade harness install cursor --write`, or add it to your MCP config by hand.
 

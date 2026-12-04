@@ -2,6 +2,25 @@
 
 Brigade memory care scans durable memory cards and tends them. The scan is local and never edits cards. It detects cards that need review, writes findings and a refresh queue, and routes review tasks into the existing work inbox. Tending then retries pending hub operations, applies an allowlist of derived fixes, evaluates retirement eligibility, drains the review inbox and reports instruction budgets. Every automatic card change is recorded with undo. Tending runs when you call `memory care tend`, and a successful CLI ingest runs its inbox stage. It is not on a schedule unless you add one. See [Safe Fix Planning](#safe-fix-planning), [Boundary](#boundary) and [Tending](#tending).
 
+## The memory loop
+
+Agent sessions write handoffs, and ingest files a handoff automatically only when its flags and the handoff's origin allow it. Handoffs it does not file usually go to the review inbox. After a successful ingest, tending drains that inbox: it resolves drafts that are already applied, retries transient failures and keeps the rest with a recorded reason, marking trust or security problems for a person to check. The care scan reports cards that need refresh and never edits them.
+
+```mermaid
+flowchart TD
+    A["Session start: work brief<br/>plus recalled memory"] --> B["Agent works"]
+    B --> C["brigade handoff draft lints<br/>and writes to an inbox"]
+    C --> D{"brigade ingest:<br/>can it file this handoff?"}
+    D -->|"card action with<br/>--promote-cards"| E["Memory card"]
+    D -->|"no-card action with<br/>--route-documents"| F["Document such as<br/>rules or learnings"]
+    D -->|"otherwise"| G["Review inbox"]
+    G --> T["Tending resolves applied drafts,<br/>retries failures, keeps<br/>the rest with a reason"]
+    E -->|"recalled in a later session"| A
+    E --> H["memory care scan reports cards<br/>that need refresh"]
+```
+
+[Reviewed handoff promotion](handoff-promotion.md) covers how reviewed imports become handoff drafts, and its origin gate section covers which handoffs may file automatically.
+
 ## Commands
 
 ```bash
@@ -337,7 +356,7 @@ The local config supports:
 - `index_paths`: memory indexes such as `MEMORY.md`.
 - `stale_after_days`: review age threshold and the freshness window for cards with a review date.
 - `created_only_fresh_days`: freshness window for cards with a valid `created` date and no usable review date. Defaults to 30 and must be a positive integer.
-- `expiry_warning_days`: days before `fresh_until` or `expires_at` counts as expired.
+- `expiry_warning_days`: days before the freshness date counts as expired. Memory care reads `fresh_until`, `expires_at`, `expires` and `freshness_until` as freshness keys, in that order, and the first one with a value wins.
 - `minimum_confidence`: `unknown`, `low`, `medium`, or `high`.
 - `require_evidence`: whether cards without evidence metadata are flagged.
 - `include_paths` and `exclude_paths`: relative path prefixes.
@@ -433,7 +452,7 @@ using the local route through `--include-archived` can use the flag.
 
 ## Safe Fix Planning
 
-`brigade memory care backfill` handles the bulk version of the same repair for setups whose cards predate the freshness convention. It finds cards with frontmatter but no reviewed or freshness dates, derives `last_reviewed` from each card file's last git commit date (the last time anyone touched the fact, or file mtime outside git, labeled as the lower-confidence source), and uses the recorded or backfilled review date plus `stale_after_days` to propose `fresh_until`. It also backfills a missing content `fingerprint` (stable hash of normalized card body) so ingest reinforcement can match known facts, and mints a missing stable ID even when care dates and fingerprint are already present. It is dry-run by default and prints the full plan. `--apply` writes the derived values into card frontmatter, never overwrites an existing value, and records a receipt under `.brigade/memory-care/backfills/`. Backfilled dates are honest rather than flattering: an old card lands as stale immediately, which is the point, since the scan then ranks the refresh queue by real age instead of reporting unknowable gaps.
+`brigade memory care backfill` handles the bulk version of the same repair for setups whose cards predate the freshness convention. It finds cards with frontmatter but no reviewed or freshness dates, derives `last_reviewed` from each card file's last git commit date (the last time anyone touched the fact, or file mtime outside git, labeled as the lower-confidence source), and uses the recorded or backfilled review date plus `stale_after_days` to propose `fresh_until`. It also backfills a missing content `fingerprint` (stable hash of normalized card body) so ingest reinforcement can match known facts, and mints a missing stable ID even when care dates and fingerprint are already present. It is dry-run by default and prints the full plan. `--apply` writes the derived values into card frontmatter and never overwrites a valid existing value. A key that is present but empty is filled on its own line instead of getting a second line, and an empty review key counts as absent. A non-empty freshness value that is not a date, such as `expires: never` or `fresh_until: soon`, is the operator's own text. The card is left byte-identical, no second freshness line is added, and it is counted as `skipped_unsafe_frontmatter`. Only an empty `id` or `fingerprint` line is filled. A non-empty `id` that is not a canonical card id, such as a legacy name or an anchored or aliased value, is never replaced by a minted one and is left for the operator. A card that already holds a duplicate key, or whose key line for a field it would write is nested, continued onto later lines or spelled in another case, is left byte-identical too. Both kinds are counted as `skipped_unsafe_frontmatter` in the printed output, the JSON payload and the receipt under `.brigade/memory-care/backfills/`. Apply re-reads each card before it writes and leaves any field that became valid since the plan. Care scan, plan, backfill and repair read an inline comment on a date key the same way: a `#` at the start of a value or after whitespace ends the value, so `last_reviewed: 2026-01-01 # ok` is a valid date. This rule applies only to those four commands and only to the review, freshness and `created` keys. Retirement, search, recall and every other reader of card frontmatter parse a value as they always did, so `expires_at: 2026-01-01 # n` is still not a date to them. It records a receipt under `.brigade/memory-care/backfills/`. Backfilled dates are honest rather than flattering: an old card lands as stale immediately, which is the point, since the scan then ranks the refresh queue by real age instead of reporting unknowable gaps.
 
 `brigade memory care plan-fixes` reads the latest scan and reports proposed repairs without changing cards. Add `--apply` to apply the automatic allowlist. The `fixes` tend stage runs before retirement. It runs only through `memory care tend` or `plan-fixes --apply`. `[tend] enabled = false` disables automatic fixes and retains the reviewed-date evidence-review blocker.
 
@@ -445,7 +464,7 @@ using the local route through `--include-archived` can use the flag.
 | `missing-index-link` | Reported | A dead link needs a separate removal decision. |
 | Other kinds | Reported | Evidence, content, ownership and retirement judgments are outside the fix stage. |
 
-A missing, unreadable or future review-date source leaves the card unchanged. The journal reason records `git-last-commit` or `file-mtime`. It never claims a review happened today. Memory care accepts `last_reviewed`, `last_reviewed_at`, `reviewed_at`, and `last_verified` as review keys. Scans use the first usable review date in that order and fall back to `created` when none is usable. Plans and repairs treat empty review values as absent and leave malformed non-empty values for the operator. Plans and repair journal reasons record which derivation was used.
+A missing, unreadable or future review-date source leaves the card unchanged. The journal reason records `git-last-commit` or `file-mtime`. It never claims a review happened today. Memory care accepts `last_reviewed`, `last_reviewed_at`, `reviewed_at`, and `last_verified` as review keys. Scans use the first usable review date in that order and fall back to `created` when none is usable. Plans and repairs treat empty review values as absent and leave malformed non-empty values for the operator. When a review or freshness key is present but empty, repair fills that line in place instead of refusing with `already-present`, and the journal before-image still restores the original bytes on undo. A freshness key that holds a value that is not a date is refused with `requires-operator-freshness-date`. Its line is never changed and no second freshness line is added, but a missing review date on the same card is still written. A card that holds a duplicate key is left unchanged. A key spelled in another case blocks only the write of the key it spells, so the other date can still be repaired. Plans and repair journal reasons record which derivation was used.
 
 Each changed card has one journal decision with its reason and before-bytes. `brigade memory care undo <decision-id>` restores it only if the card still has the expected bytes. Apply compares the card digest with its plan and refuses protected paths, archive pins, malformed frontmatter and unsafe input. The one-line apply summary gives counts and fixed reason words without card text or absolute paths. Hub publication continues through the existing push path.
 

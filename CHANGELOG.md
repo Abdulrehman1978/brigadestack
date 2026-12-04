@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-04
+
+- Show up to ten repository statuses per Worklore campaign in Deck Work, with a count of additional repositories.
+- Add a library projector for observed GitHub review thread disposition, with exact comment and head matching and explicit incomplete coverage.
+- Collect bounded GitHub Actions job and artifact metadata for a confirmed run through the existing read-only GitHub reader.
+- Add offline discovery of Claude Action declarations in a supplied GitHub Actions workflow revision, with bounded trigger and authentication declaration evidence.
+- `brigade research doctor` reports bounded browser preflight evidence for the healthy Oracle fallback it selects.
+- Continue private cassette retention when a selected run acquires a live owner, preserving its sidecars and pruning other eligible runs.
+- Make instruction section moves available through explicit `brigade memory care tend --stage instructions` runs. The stage previews changes with `--dry-run`, keeps pinned sections, and stops at the live moved-card cap.
+- Restore a retained move with `brigade memory care undo <decision-id>`, preserving later unrelated edits and freeing the moved-card slots.
+- Stop unread and claim card pagination at the Board offset limit without repeating cards or blocking later event pages.
+- Check Worklore operator authorization before reading import request bodies.
+- `care install --entry memory-reflect --scope` now rejects scopes outside the workspace's configured reflection scopes before writing scheduler units.
+- Show a runnable engine repair command on source and direct installs when a verified compatible release manifest is cached. Link to the verified manifest instructions when the cache has no usable entry.
+- `brigade memory search --limit -1` exits 2 with a diagnostic and records no search, instead of returning one match.
+- Empty verification run IDs now return a clear validation error instead of matching receipts.
+- Defer loading Claude hook dependency analysis until a write has an index or a graph brief is shown.
+- Speed up local memory search by reusing card paths and counting only query terms for BM25.
+- Check handoffs for superseded claims and overlapping memory cards, and shorten freshness for eligible no-card matches while preserving cards that are already due for review.
+- Memory care recognizes `last_verified` as a review date, derives freshness for created-only cards with a configurable 30-day default, and groups those past-due cards in the scan report. Scans now read `freshness_until` like plans and fixes.
+- Report when the legacy Codex Cloud CLI lane is unavailable before dispatch, registration recovery, collection, or lease maintenance. Keep provider status and Work Brief available and retain task IDs when worker diff collection fails.
+- Thank you to [Jay (@jay23606)](https://github.com/jay23606) for updating the npm walkthrough and its version check, and to [Yash Bhise (@yashbhise459)](https://github.com/yashbhise459) for fixing empty verification run IDs and adding regression coverage.
+- Bound evidence stats and session listing reads. JSON reports include `timed_out` and retain completed results when the budget expires.
+- Ranked CLI and MCP evidence search can show fixed untrusted hints for Codex hits with unknown trust and skips encrypted Codex reasoning before applying result limits.
+- Refresh the stable install steps, index the docs, give the Linux Fleet Hub its own quickstart, and clarify the work and handoff help.
+- Let the workflow guard admit pull requests into any `release/x.y` maintenance branch.
+- Speed up the hub’s lexical tokenizer on ASCII card text and search queries.
+- Answer `server/discover` with method-not-found on the stdio MCP transport (`brigade memory serve-mcp`, `brigade skills serve-mcp`) so Codex falls back to `initialize` and the server starts. HTTP is unchanged.
+- Add an opt-in BM25 eval adapter that scores whole identifiers and their parts.
+- Add a synthetic memory retrieval fixture for measuring identifier tokenization and field weighting.
+- The first-run npm walkthrough installs the current 0.34.0 bridge and shows its matching command version.
+- Show the BrigadeStack website diagram in light and dark, add a copyable pipx and npm install block, and show the manual-review path for memory conflicts.
+- Read open PRs in up to three fresh pages of ten during report-only stuck-work checks. Apply still uses one exact-head snapshot.
+- Verify receipts and push-gate logs now record the installed Brigade build's source and commit when available.
+- Put first-run commands in a Start group in top-level help and move fleet, orchestration and governance commands to Advanced.
+- Add opt-in `bm25f` and `bm25f-split` memory retrieval eval adapters to measure field weighting with either tokenizer.
+- Add flow diagrams for the workflow guard approval and for how `brigade run` proceeds, plus an at-a-glance table for explicit task batches.
+- Add a memory loop diagram to the memory care guide, and remove a Hermes smoke example that duplicated the Hermes handoffs guide.
+- List every runbook in the runbooks index and add a topology diagram to the standalone Linux Fleet Hub runbook.
+- Add a start-here chooser to the docs index and a steps diagram to the new user quickstart.
+- Add a diagram to the verification gate guide that shows when a local check counts for the Stop hook and the push check, and how required CI relates to it.
+- Add a state diagram for Worklore item ownership.
+
+### Compatibility
+
+Fleet clients that report Rex session presence need a Fleet Hub at v0.34.0 or later. Older Hubs reject the rex_session, rex_block and rex_server fields. Upgrade the Hub before its clients.
+
+## [0.34.1] - 2026-12-04
+
+- Stage Hub schema compatibility so a Rust Hub upgrade can accept the optional roster table before a Python upgrade creates it.
+- The Hub rollback check also runs the v51 roster compatibility tests.
+
 ## [0.34.0] - 2026-12-02
 
 - Fleet placement and the Fleet Deck now give standalone agent reports zero session weight by default. Set `routing.agent_session_weight` to `1` to restore the full live-session floor.
@@ -4067,7 +4119,9 @@ Initial release.
 - OpenClaw adapter fragments and harness-aware doctor checks.
 - Experimental Hermes adapter fragments.
 
-[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.1...v0.35.0
+[0.34.1]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.32.1...v0.33.0
 [0.32.1]: https://github.com/escoffier-labs/brigadestack/compare/v0.32.0...v0.32.1

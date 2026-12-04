@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .memory_care_frontmatter import care_frontmatter
 from .memory_care_dates import (
     FRESHNESS_KEYS,
     REVIEW_DATE_KEYS,
@@ -89,7 +90,7 @@ def plan_item(
         except OSError:
             blockers.append("card-file-unreadable")
         else:
-            meta, has_frontmatter = care._parse_frontmatter(text.replace("\r\n", "\n"))
+            meta, has_frontmatter = care_frontmatter(text.replace("\r\n", "\n"))
             if not has_frontmatter:
                 blockers.append("card-frontmatter-missing")
             elif issue_type == "missing-freshness":

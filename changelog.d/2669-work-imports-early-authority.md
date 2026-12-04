@@ -1,1 +1,0 @@
-- Check Worklore operator authorization before reading import request bodies.

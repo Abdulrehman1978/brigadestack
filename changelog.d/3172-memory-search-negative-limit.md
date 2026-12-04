@@ -1,1 +1,0 @@
-- `brigade memory search --limit -1` exits 2 with a diagnostic and records no search, instead of returning one match.

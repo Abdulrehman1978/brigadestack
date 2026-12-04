@@ -1,1 +1,0 @@
-- Defer loading Claude hook dependency analysis until a write has an index or a graph brief is shown.
