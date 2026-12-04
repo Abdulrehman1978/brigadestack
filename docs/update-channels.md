@@ -31,7 +31,7 @@ The same pin works with `pip install 'brigadestack==0.32.0.dev20261120'`. Bare
 `pipx install brigadestack` or `pip install brigadestack` resolves the latest stable
 release only; prerelease wheels are never selected as `latest`.
 
-`brigadestack` is the real PyPI package. Through 0.33, `brigade-cli` is the same code under
+`brigadestack` is the real PyPI package. Through 0.35.0, `brigade-cli` is the same code under
 the old name: the release build publishes both from one tree with the same version,
 dependencies, extras and `brigade` package files, and only the distribution name and the
 console scripts differ (`brigade`, `brigade-cli` and `brigade-hook` for `brigade-cli`).
