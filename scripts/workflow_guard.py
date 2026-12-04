@@ -138,7 +138,7 @@ def read_event(repo: str, number: int) -> PullEvent:
         or not isinstance(default_branch, str)
         or not default_branch
         or not isinstance(base_ref, str)
-        or base_ref not in (default_branch, RELEASE_BRANCH)
+        or base_ref not in (default_branch, RELEASE_BRANCH, "release/0.34")
         or not isinstance(action, str)
         or action not in ("opened", "synchronize", "reopened", "edited", "labeled", "unlabeled", "ready_for_review")
     ):
