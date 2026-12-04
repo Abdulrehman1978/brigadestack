@@ -1,0 +1,1 @@
+- Speed up local memory search by reusing card paths and counting only query terms for BM25.
