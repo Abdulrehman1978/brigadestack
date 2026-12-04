@@ -53,6 +53,8 @@ impl Matrix {
         self.score_rows(snapshot, allowed, query, || {})
     }
 
+    /// `on_score` runs once per dot product, so a hash with rows in two
+    /// segments counts twice while giving one hit.
     fn score_rows(
         &self,
         snapshot: &Snapshot,
@@ -93,7 +95,13 @@ impl Matrix {
         }
         visible
             .into_iter()
-            .filter_map(|n| scores[&*snapshot.doc(n).content_hash].map(|score| (n, score)))
+            .filter_map(|n| {
+                scores
+                    .get(&*snapshot.doc(n).content_hash)
+                    .copied()
+                    .flatten()
+                    .map(|score| (n, score))
+            })
             .collect()
     }
     pub fn compact(&self) -> Self {
@@ -675,8 +683,10 @@ mod tests {
         assert_eq!(best, (1, 7.0));
         assert!(scores.iter().all(|&(_, score)| score < best.1));
         let ranked = snapshot.top(scores, visible.len());
-        let ranked_docs: Vec<_> = ranked.into_iter().map(|(n, _)| n).collect();
-        assert_eq!(ranked_docs.len(), 3);
+        let mut ranked_docs: Vec<_> = ranked.into_iter().map(|(n, _)| n).collect();
+        ranked_docs.sort_unstable();
+        // Document 6 is visible but its only row was deleted, so it has no score.
+        assert_eq!(ranked_docs, [0, 3, 5]);
         assert!(ranked_docs.iter().all(|n| visible.contains(n)));
     }
 
