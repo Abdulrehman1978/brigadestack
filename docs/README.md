@@ -5,7 +5,7 @@
 - [New User Quickstart](new-user-quickstart.md)
 - [Try the Fleet Hub on Linux](fleet-hub-linux-quickstart.md)
 
-The Brigade memory MCP server offers a small set of six tools and requires explicit wiring.
+The Brigade memory MCP server offers a small set of six tools. Setup does not wire it into a harness. Install the agent plugin, run `brigade harness install cursor --write`, or add it to your MCP config by hand.
 
 # Reference
 

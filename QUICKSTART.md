@@ -4,7 +4,7 @@ Install the latest stable release, then configure one repository and record a ch
 
 ## 1. Install
 
-Choose one route. Git is required for the repository walkthrough. These commands install the latest stable release. Run `--version` as shown to confirm the underlying Brigade CLI version. To pin an exact version or choose a development build, see [Brigade update channels](docs/update-channels.md).
+Choose one route. Git is required for the repository walkthrough. These commands install the latest stable release. Run `--version` as shown. It prints the underlying CLI version, for example `brigade 0.34.0`. To pin an exact version or choose a development build, see [Brigade update channels](docs/update-channels.md).
 
 ### npm
 
@@ -65,9 +65,9 @@ brigadestack operator quickstart --target .\my-repo --harnesses codex --dry-run
 
 Keep your working install. Existing `brigade` commands, `brigade` Python imports, `.brigade/` data, and stored evidence remain compatible. You can follow the walkthrough using `brigade` wherever it says `brigadestack`. No uninstall or service migration is required to keep using it.
 
-If you choose the new bridge, install it with one route above and check `brigadestack --version`. Avoid mixing commands from different versions on PATH. Updating a bridge is a package-manager operation with an exact version. The npm-managed CLI refuses `brigade update`. This walkthrough does not change existing services or schedulers.
+If you choose the new bridge, install it with one route above and check `brigadestack --version`. Avoid mixing commands from different versions on PATH. Update a bridge through its package manager. The npm-managed CLI refuses `brigade update`. This walkthrough does not change existing services or schedulers.
 
-On pipx or uv bridge installs, do not use `brigadestack update`: the stable updater targets a separate `brigade-cli` pipx app rather than updating the bridge. Manage the bridge through the package manager you used, with an exact version. The [update-channel guide](docs/update-channels.md) describes the legacy CLI's updater.
+On pipx or uv bridge installs, do not use `brigadestack update`: the stable updater targets a separate `brigade-cli` pipx app rather than updating the bridge. Manage the bridge through the package manager you used. The [update-channel guide](docs/update-channels.md) describes the legacy CLI's updater.
 
 ## 2. Configure a repository
 
