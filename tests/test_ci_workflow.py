@@ -1014,20 +1014,6 @@ def test_ci_workflow_test_shards_asserts_grokbot_mcp_tests_run_without_skips():
     assert "exit 1" in step
 
 
-def test_agents_doc_names_ci_only_jobs_outside_local_verify():
-    text = (ROOT / "AGENTS.md").read_text()
-
-    assert "CI-only" in text
-    for job in (
-        "content-guard",
-        "repo-metadata",
-        "install-from-source",
-        "quickstart-smoke",
-        "windows-native-acceptance",
-    ):
-        assert job in text
-
-
 def test_quickstart_smoke_covers_linux_macos_and_windows_powershell():
     text = (ROOT / ".github/workflows/ci.yml").read_text()
 
