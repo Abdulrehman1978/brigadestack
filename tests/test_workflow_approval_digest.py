@@ -14,15 +14,12 @@ from scripts import workflow_approval_digest, workflow_guard
 APPROVAL = workflow_guard.APPROVAL_LABEL
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 MERGED = NOW.isoformat().replace("+00:00", "Z")
-HEADS = {11: "a" * 40, 12: "b" * 40, 13: "c" * 40, 14: "d" * 40, 15: "e" * 40, 16: "f" * 40}
-CLOSED_PULLS = "repos/example/project/pulls?state=closed&sort=updated&direction=desc&per_page=100"
+HEADS = {11: "a" * 40, 12: "b" * 40, 13: "c" * 40, 14: "d" * 40}
 FILES = {
     11: ".github/workflows/ci.yml",
     12: "scripts/verify-focused",
     13: "docs/readme.md",
     14: ".github/workflows/hostile|`name.yml",
-    15: ".github/workflows/ci.yml",
-    16: ".github/workflows/ci.yml",
 }
 HOSTILE_TITLE = "evil </table><h1>x</h1> [click](https://example.com) | a ` b"
 PULLS = [
@@ -30,7 +27,6 @@ PULLS = [
         "number": number,
         "title": f"Example {number}",
         "merged_at": MERGED,
-        "updated_at": MERGED,
         "base": {"ref": "main"},
         "labels": ([{"name": APPROVAL}] if number == 11 else []),
     }
@@ -66,17 +62,10 @@ def unescaped_pipe_count(line: str) -> int:
     return sum(char == "|" and (index == 0 or line[index - 1] != "\\") for index, char in enumerate(line))
 
 
-def full_page(*pulls):
-    return [
-        *pulls,
-        *({**pulls[-1], "number": 1000 + index, "merged_at": None} for index in range(100 - len(pulls))),
-    ]
-
-
-def fake_gh(monkeypatch, *, fail_endpoint: str | None = None, pages=None):
-    pages = [PULLS] if pages is None else pages
-    bases = {pull["number"]: pull["base"]["ref"] for page in pages for pull in page}
-    list_requests = []
+def fake_gh(monkeypatch, *, fail_endpoint: str | None = None, include_release: bool = False):
+    release = workflow_guard.RELEASE_BRANCH
+    release_pull = {**PULLS[0], "number": 15, "title": "Release approval", "base": {"ref": release}}
+    release_head = "e" * 40
 
     def run(args, **kwargs):
         assert args[:2] == ["gh", "api"]
@@ -86,24 +75,21 @@ def fake_gh(monkeypatch, *, fail_endpoint: str | None = None, pages=None):
             raise subprocess.CalledProcessError(1, args, stderr="API unavailable")
         if endpoint == "repos/example/project":
             payload = {"default_branch": "main"}
-        elif endpoint.startswith(f"{CLOSED_PULLS}&page="):
-            assert args[3:] == []
-            list_requests.append(endpoint)
-            index = int(endpoint.rsplit("=", 1)[1]) - 1
-            payload = pages[index] if index < len(pages) else []
+        elif endpoint.startswith("repos/example/project/pulls?"):
+            assert args[3:] == ["--paginate", "--slurp"]
+            payload = [[release_pull] if include_release else []] if "base=release%2F0.32&" in endpoint else [PULLS]
         elif endpoint.endswith("/files?per_page=100"):
             assert args[3:] == ["--paginate", "--slurp"]
             number = int(endpoint.split("/pulls/")[1].split("/")[0])
-            payload = [[{"filename": FILES[number], "status": "modified"}]]
+            payload = [[{"filename": FILES[11 if number == 15 else number], "status": "modified"}]]
         elif endpoint.endswith("/statuses?per_page=100"):
             assert args[3:] == ["--paginate", "--slurp"]
-            number = next(number for number, sha in HEADS.items() if sha in endpoint)
-            if number in (15, 16):
-                scope = workflow_guard.base_scope(bases[number])
-                status = approval_status(number)
-                status["description"] = f"pull request {number} approved [{scope}:10]"
-                payload = [[revoked_status(number), status]]
+            if release_head in endpoint:
+                status = approval_status(15)
+                status["description"] = f"pull request 15 approved [{workflow_guard.base_scope(release)}:10]"
+                payload = [[revoked_status(15), status]]
             else:
+                number = next(number for number, sha in HEADS.items() if sha in endpoint)
                 payload = (
                     [[approval_status(number)]]
                     if number == 11
@@ -115,15 +101,14 @@ def fake_gh(monkeypatch, *, fail_endpoint: str | None = None, pages=None):
             number = int(endpoint.rsplit("/", 1)[1])
             payload = {
                 "changed_files": 1,
-                "head": {"sha": HEADS[number]},
-                "base": {"ref": bases[number], "sha": "f" * 40},
+                "head": {"sha": release_head if number == 15 else HEADS[number]},
+                "base": {"ref": release if number == 15 else "main", "sha": "f" * 40},
             }
         else:
             raise AssertionError(f"Unexpected API endpoint: {endpoint}")
         return subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload))
 
     monkeypatch.setattr(workflow_guard.subprocess, "run", run)
-    return list_requests
 
 
 def test_digest_includes_approved_and_missing_and_omits_unprotected(monkeypatch, capsys):
@@ -154,80 +139,22 @@ def test_digest_includes_approved_and_missing_and_omits_unprotected(monkeypatch,
     assert unescaped_pipe_count(rows[14]) == unescaped_pipe_count(header)
 
 
-def test_digest_reports_release_branches_including_a_deleted_base(monkeypatch, capsys):
-    # The historical PRs retain their base refs. The fake API exposes no live branch list.
-    fake_gh(
-        monkeypatch,
-        pages=[
-            full_page(*PULLS),
-            [
-                {**PULLS[0], "number": 15, "title": "Release approval", "base": {"ref": "release/0.32"}},
-                {**PULLS[0], "number": 16, "title": "Deleted base", "base": {"ref": "release/0.34"}},
-                {**PULLS[0], "number": 17, "title": "Other base", "base": {"ref": "release/0.34-x"}},
-            ],
-        ],
-    )
+def test_digest_reports_the_release_branch_with_its_own_approval(monkeypatch, capsys):
+    fake_gh(monkeypatch, include_release=True)
 
     assert workflow_approval_digest.main(["--repo", "example/project"]) == 0
 
     output = capsys.readouterr().out
-    assert "3 with a success approval status" in output
+    assert "2 with a success approval status" in output
     assert "| 11 | `Example 11` | `main` |" in output
     assert "| 15 | `Release approval` | `release/0.32` |" in output
-    assert "| 16 | `Deleted base` | `release/0.34` |" in output
-    assert "Other base" not in output
 
 
-@pytest.fixture
-def window_start(monkeypatch):
-    class FixedDatetime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return NOW.astimezone(tz)
-
-    monkeypatch.setattr(workflow_approval_digest, "datetime", FixedDatetime)
-    return NOW - timedelta(days=7)
-
-
-def test_digest_pages_past_old_merge_and_update_at_window_start(monkeypatch, capsys, window_start):
-    old_merge = {**PULLS[0], "merged_at": (window_start - timedelta(days=10)).isoformat()}
-    boundary_update = {
-        **PULLS[1],
-        "number": 19,
-        "merged_at": None,
-        "updated_at": window_start.astimezone(timezone(timedelta(hours=-5))).isoformat(),
-    }
-    in_window = {**PULLS[1], "merged_at": window_start.isoformat(), "updated_at": window_start.isoformat()}
-    requests = fake_gh(monkeypatch, pages=[full_page(old_merge, boundary_update), [in_window]])
-
-    assert workflow_approval_digest.main(["--repo", "example/project", "--since", "2026-01-01"]) == 0
-    output = capsys.readouterr().out
-    assert "Example 11" not in output
-    assert "Example 12" in output
-    assert requests == [f"{CLOSED_PULLS}&page=1", f"{CLOSED_PULLS}&page=2"]
-
-
-def test_digest_stops_after_page_with_update_before_window(monkeypatch, capsys, window_start):
-    old_update = {
-        **PULLS[1],
-        "number": 19,
-        "base": {"ref": "other"},
-        "merged_at": None,
-        "updated_at": (window_start - timedelta(seconds=1)).isoformat(),
-    }
-    requests = fake_gh(monkeypatch, pages=[full_page(PULLS[0], old_update), [{**old_update, "number": 20}]])
-
-    assert workflow_approval_digest.main(["--repo", "example/project"]) == 0
-    assert "Example 11" in capsys.readouterr().out
-    assert requests == [f"{CLOSED_PULLS}&page=1"]
-
-
-@pytest.mark.parametrize(
-    "endpoint",
-    [f"{CLOSED_PULLS}&page=1", f"{CLOSED_PULLS}&page=2", "repos/example/project/pulls/12/files?per_page=100"],
-)
-def test_api_failure_exits_two_without_partial_digest(monkeypatch, capsys, endpoint):
-    fake_gh(monkeypatch, fail_endpoint=endpoint, pages=[full_page(*PULLS), []])
+def test_api_failure_exits_two_without_partial_digest(monkeypatch, capsys):
+    fake_gh(
+        monkeypatch,
+        fail_endpoint="repos/example/project/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100",
+    )
 
     assert workflow_approval_digest.main(["--repo", "example/project"]) == 2
     captured = capsys.readouterr()
@@ -307,7 +234,7 @@ def test_script_path_runs_with_fake_gh_from_another_directory(tmp_path):
         "if endpoint == 'repos/example/project':\n"
         "    print(json.dumps({'default_branch': 'main'}))\n"
         "elif endpoint.startswith('repos/example/project/pulls?'):\n"
-        "    print(json.dumps([]))\n"
+        "    print(json.dumps([[]]))\n"
         "else:\n"
         "    raise SystemExit(1)\n",
         encoding="utf-8",
