@@ -30,6 +30,7 @@ PULLS = [
         "number": number,
         "title": f"Example {number}",
         "merged_at": MERGED,
+        "updated_at": MERGED,
         "base": {"ref": "main"},
         "labels": ([{"name": APPROVAL}] if number == 11 else []),
     }
@@ -65,8 +66,17 @@ def unescaped_pipe_count(line: str) -> int:
     return sum(char == "|" and (index == 0 or line[index - 1] != "\\") for index, char in enumerate(line))
 
 
-def fake_gh(monkeypatch, *, fail_endpoint: str | None = None, extra_pulls=()):
-    bases = {pull["number"]: pull["base"]["ref"] for pull in (*PULLS, *extra_pulls)}
+def full_page(*pulls):
+    return [
+        *pulls,
+        *({**pulls[-1], "number": 1000 + index, "merged_at": None} for index in range(100 - len(pulls))),
+    ]
+
+
+def fake_gh(monkeypatch, *, fail_endpoint: str | None = None, pages=None):
+    pages = [PULLS] if pages is None else pages
+    bases = {pull["number"]: pull["base"]["ref"] for page in pages for pull in page}
+    list_requests = []
 
     def run(args, **kwargs):
         assert args[:2] == ["gh", "api"]
@@ -76,9 +86,11 @@ def fake_gh(monkeypatch, *, fail_endpoint: str | None = None, extra_pulls=()):
             raise subprocess.CalledProcessError(1, args, stderr="API unavailable")
         if endpoint == "repos/example/project":
             payload = {"default_branch": "main"}
-        elif endpoint == CLOSED_PULLS:
-            assert args[3:] == ["--paginate", "--slurp"]
-            payload = [PULLS, list(extra_pulls)]
+        elif endpoint.startswith(f"{CLOSED_PULLS}&page="):
+            assert args[3:] == []
+            list_requests.append(endpoint)
+            index = int(endpoint.rsplit("=", 1)[1]) - 1
+            payload = pages[index] if index < len(pages) else []
         elif endpoint.endswith("/files?per_page=100"):
             assert args[3:] == ["--paginate", "--slurp"]
             number = int(endpoint.split("/pulls/")[1].split("/")[0])
@@ -111,6 +123,7 @@ def fake_gh(monkeypatch, *, fail_endpoint: str | None = None, extra_pulls=()):
         return subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload))
 
     monkeypatch.setattr(workflow_guard.subprocess, "run", run)
+    return list_requests
 
 
 def test_digest_includes_approved_and_missing_and_omits_unprotected(monkeypatch, capsys):
@@ -145,10 +158,13 @@ def test_digest_reports_release_branches_including_a_deleted_base(monkeypatch, c
     # The historical PRs retain their base refs. The fake API exposes no live branch list.
     fake_gh(
         monkeypatch,
-        extra_pulls=[
-            {**PULLS[0], "number": 15, "title": "Release approval", "base": {"ref": "release/0.32"}},
-            {**PULLS[0], "number": 16, "title": "Deleted base", "base": {"ref": "release/0.34"}},
-            {**PULLS[0], "number": 17, "title": "Other base", "base": {"ref": "release/0.34-x"}},
+        pages=[
+            full_page(*PULLS),
+            [
+                {**PULLS[0], "number": 15, "title": "Release approval", "base": {"ref": "release/0.32"}},
+                {**PULLS[0], "number": 16, "title": "Deleted base", "base": {"ref": "release/0.34"}},
+                {**PULLS[0], "number": 17, "title": "Other base", "base": {"ref": "release/0.34-x"}},
+            ],
         ],
     )
 
@@ -162,9 +178,56 @@ def test_digest_reports_release_branches_including_a_deleted_base(monkeypatch, c
     assert "Other base" not in output
 
 
-@pytest.mark.parametrize("endpoint", [CLOSED_PULLS, "repos/example/project/pulls/12/files?per_page=100"])
+@pytest.fixture
+def window_start(monkeypatch):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(workflow_approval_digest, "datetime", FixedDatetime)
+    return NOW - timedelta(days=7)
+
+
+def test_digest_pages_past_old_merge_and_update_at_window_start(monkeypatch, capsys, window_start):
+    old_merge = {**PULLS[0], "merged_at": (window_start - timedelta(days=10)).isoformat()}
+    boundary_update = {
+        **PULLS[1],
+        "number": 19,
+        "merged_at": None,
+        "updated_at": window_start.astimezone(timezone(timedelta(hours=-5))).isoformat(),
+    }
+    in_window = {**PULLS[1], "merged_at": window_start.isoformat(), "updated_at": window_start.isoformat()}
+    requests = fake_gh(monkeypatch, pages=[full_page(old_merge, boundary_update), [in_window]])
+
+    assert workflow_approval_digest.main(["--repo", "example/project", "--since", "2026-01-01"]) == 0
+    output = capsys.readouterr().out
+    assert "Example 11" not in output
+    assert "Example 12" in output
+    assert requests == [f"{CLOSED_PULLS}&page=1", f"{CLOSED_PULLS}&page=2"]
+
+
+def test_digest_stops_after_page_with_update_before_window(monkeypatch, capsys, window_start):
+    old_update = {
+        **PULLS[1],
+        "number": 19,
+        "base": {"ref": "other"},
+        "merged_at": None,
+        "updated_at": (window_start - timedelta(seconds=1)).isoformat(),
+    }
+    requests = fake_gh(monkeypatch, pages=[full_page(PULLS[0], old_update), [{**old_update, "number": 20}]])
+
+    assert workflow_approval_digest.main(["--repo", "example/project"]) == 0
+    assert "Example 11" in capsys.readouterr().out
+    assert requests == [f"{CLOSED_PULLS}&page=1"]
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [f"{CLOSED_PULLS}&page=1", f"{CLOSED_PULLS}&page=2", "repos/example/project/pulls/12/files?per_page=100"],
+)
 def test_api_failure_exits_two_without_partial_digest(monkeypatch, capsys, endpoint):
-    fake_gh(monkeypatch, fail_endpoint=endpoint)
+    fake_gh(monkeypatch, fail_endpoint=endpoint, pages=[full_page(*PULLS), []])
 
     assert workflow_approval_digest.main(["--repo", "example/project"]) == 2
     captured = capsys.readouterr()
@@ -244,7 +307,7 @@ def test_script_path_runs_with_fake_gh_from_another_directory(tmp_path):
         "if endpoint == 'repos/example/project':\n"
         "    print(json.dumps({'default_branch': 'main'}))\n"
         "elif endpoint.startswith('repos/example/project/pulls?'):\n"
-        "    print(json.dumps([[]]))\n"
+        "    print(json.dumps([]))\n"
         "else:\n"
         "    raise SystemExit(1)\n",
         encoding="utf-8",

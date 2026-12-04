@@ -90,7 +90,8 @@ Run `python scripts/workflow_approval_digest.py --repo OWNER/NAME` to print the 
 
 ## Retire a maintenance branch
 
-When a release maintenance branch closes, remove or archive the ruleset that
-targets that branch and revert any Actions policy exception scoped only to it.
+When a release maintenance branch closes, remove its ref from any shared
+ruleset's include list. Remove a ruleset only if it targets the retiring branch
+alone. Revert any Actions policy exception scoped only to that branch.
 The guard's admission rule covers every `release/x.y` branch, so it needs no
 edit when a maintenance branch opens or closes.

@@ -2,7 +2,9 @@
 """Print an audit digest of merged pull requests with workflow approvals."""
 
 import argparse
+from collections.abc import Iterator
 from datetime import date, datetime, time, timedelta, timezone
+from itertools import count
 from pathlib import Path
 import re
 import subprocess
@@ -53,13 +55,29 @@ def parse_since(value: str) -> datetime:
     return parse_timestamp(value)
 
 
-def merged_pull_requests(repo: str, default_branch: str) -> list[dict[str, Any]]:
+def closed_pull_requests(repo: str, start: datetime) -> Iterator[dict[str, Any]]:
+    page_size = 100
+    endpoint = f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page={page_size}"
+    for page in count(1):
+        pulls = workflow_guard.gh_api(f"{endpoint}&page={page}")
+        if not isinstance(pulls, list):
+            raise ValueError("Invalid pull request page.")
+        stop_after_page = False
+        for pull in pulls:
+            if not isinstance(pull, dict):
+                raise ValueError("Invalid pull request entry.")
+            # The list is ordered by update time, independent of when each PR merged.
+            if parse_timestamp(pull.get("updated_at")) < start:
+                stop_after_page = True
+            yield pull
+        if stop_after_page or len(pulls) < page_size:
+            return
+
+
+def merged_pull_requests(repo: str, default_branch: str, start: datetime) -> list[dict[str, Any]]:
     # Closed PRs retain their base ref even after the branch is deleted.
-    pulls = workflow_guard.paginated_entries(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc")
     result = []
-    for pull in pulls:
-        if not isinstance(pull, dict):
-            raise ValueError("Invalid pull request entry.")
+    for pull in closed_pull_requests(repo, start):
         number, title, merged_at, base, labels = (
             pull.get("number"),
             pull.get("title"),
@@ -127,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(repository, dict) or not isinstance(repository.get("default_branch"), str):
             raise ValueError("Invalid repository response.")
         default_branch = repository["default_branch"]
-        pulls = merged_pull_requests(args.repo, default_branch)
+        pulls = merged_pull_requests(args.repo, default_branch, start)
         status_rows = []
         missing_rows = []
         excluded_before_cutoff = 0
