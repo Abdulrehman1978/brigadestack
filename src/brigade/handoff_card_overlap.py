@@ -28,6 +28,7 @@ from .memory_care_dates import (
     FRESHNESS_KEYS,
     REVIEW_DATE_KEYS,
     _parse_date,
+    derive_freshness,
     first_review_date,
     has_malformed_review_date,
 )
@@ -52,6 +53,7 @@ _CARD_REFERENCE = re.compile(
     r"`?([a-z0-9][a-z0-9._-]*\.md)`?(?![\w/\\-]|\.[\w.])",
     re.IGNORECASE,
 )
+_UNSUPPORTED_LINE_ENDING = re.compile(r"\r(?!\n)|[\v\f\x1c-\x1e\x85\u2028\u2029]")
 _NOTE_PREFIX = "# Freshness flagged by handoff "
 _NOTE = re.compile(rf"^{re.escape(_NOTE_PREFIX)}[^\r\n]*\r?\n?", re.MULTILINE)
 
@@ -69,12 +71,19 @@ def update_target(sections: dict[str, str]) -> str | None:
     )
 
 
+class NearDuplicateConfigError(ValueError):
+    """The reflect near-duplicate policy could not be read."""
+
+
 def create_card_match(content: str, owner: Path, cards: list[IndexedCard]) -> CardMatch | None:
     from . import ingest_near_duplicate
 
     # Preserve exact reinforcement and the older word-overlap review safeguard.
     indexed = [card for card in cards if ingest_near_duplicate.scope(card.text) == ingest_near_duplicate.scope(content)]
-    match = ingest_near_duplicate.find_match(content, indexed, owner)
+    try:
+        match = ingest_near_duplicate.find_match(content, indexed, owner)
+    except (OSError, ValueError) as exc:
+        raise NearDuplicateConfigError("cannot read reflect duplicate settings") from exc
     legacy_match = find_card_match(content, indexed)
     return legacy_match if legacy_match is not None and (match is None or legacy_match.kind == "exact") else match
 
@@ -104,17 +113,19 @@ def overlap_card(title: str, facts: str, cards: list[IndexedCard]) -> IndexedCar
     return None
 
 
-def _expiry_patch(text: str, handoff: str, today: date) -> tuple[str, str | None]:
+def _expiry_patch(text: str, handoff: str, today: date, owner: Path) -> tuple[str, str | None]:
     name = quote_from_bytes(handoff.encode("utf-8", "surrogateescape"), safe="")
     note = _NOTE_PREFIX + name
     meta, has_frontmatter = _parse_frontmatter_lines(text)
     if not has_frontmatter:
-        if text.startswith(("---\n", "---\r\n")):
+        if text == "---" or text.startswith(("---\n", "---\r\n")):
             return "skipped-malformed-date", None
         return "expired", f"---\nfresh_until: {today.isoformat()}\n{note}\n---\n\n{text}"
 
     lines = text.splitlines(keepends=True)
     closing = next(i for i, line in enumerate(lines[1:], 1) if line.strip() == "---")
+    if any(_UNSUPPORTED_LINE_ENDING.search(line) for line in lines[: closing + 1]):
+        return "skipped-card-line-ending", None
     if any(line.rstrip("\r\n") == note for line in lines[1:closing]):
         return "already-recorded", None
     if has_malformed_review_date(meta) or (meta.keys() & set(REVIEW_DATE_KEYS) and first_review_date(meta) is None):
@@ -122,28 +133,33 @@ def _expiry_patch(text: str, handoff: str, today: date) -> tuple[str, str | None
 
     # Multiple existing keys leave the effective date ambiguous. Write one
     # existing key in place or add fresh_until when the card has no expiry.
-    fields = [(i, line.partition(":")[0].strip()) for i, line in enumerate(lines[:closing])]
+    fields = [(i, line.partition(":")[0].strip()) for i, line in enumerate(lines[:closing]) if ":" in line]
     freshness_fields = [(i, key) for i, key in fields if key in FRESHNESS_KEYS]
     if len(freshness_fields) > 1:
         return "skipped-malformed-date", None
     ending = "\r\n" if lines[0].endswith("\r\n") else "\n"
     additions = [note + ending]
-    outcome = "expired"
     if freshness_fields:
         index, key = freshness_fields[0]
         freshness = _parse_date(meta[key])
         if freshness is None:
             return "skipped-malformed-date", None
         if freshness <= today:
-            outcome = "already-expired"
-        else:
-            raw = lines[index]
-            line_ending = raw[len(raw.rstrip("\r\n")) :]
-            lines[index] = f"{raw.partition(':')[0]}: {today.isoformat()}{line_ending}"
+            return "already-expired", None
+        raw = lines[index]
+        line_ending = raw[len(raw.rstrip("\r\n")) :]
+        lines[index] = f"{raw.partition(':')[0]}: {today.isoformat()}{line_ending}"
     else:
+        if "created" in meta or meta.keys() & set(REVIEW_DATE_KEYS):
+            from .memory_cmd import _config_or_default
+
+            derived, _ = derive_freshness(meta, _config_or_default(owner))
+            effective = _parse_date(derived)
+            if effective is not None and effective <= today:
+                return "already-expired", None
         additions.insert(0, f"fresh_until: {today.isoformat()}{ending}")
     lines[closing:closing] = additions
-    return outcome, "".join(lines)
+    return "expired", "".join(lines)
 
 
 def _expire(owner: Path, matched: IndexedCard, handoff: str, today: date) -> str:
@@ -158,7 +174,7 @@ def _expire(owner: Path, matched: IndexedCard, handoff: str, today: date) -> str
                 live = data.decode("utf-8")
                 if strip_frontmatter(live).strip("\r\n") != strip_frontmatter(matched.text).strip("\r\n"):
                     return "skipped-card-changed"
-                result, patched = _expiry_patch(live, handoff, today)
+                result, patched = _expiry_patch(live, handoff, today, owner)
                 if patched is not None:
                     publish(patched.encode("utf-8"), True)
                 return result
@@ -208,8 +224,17 @@ class IngestCardMatches:
                 self._record(path.name, match.path, "near-duplicate", "routed-for-review")
         elif recommendation == "no-card":
             title, facts = sections.get("title", ""), sections.get("durable facts", "")
-            if title and (matched := overlap_card(title, facts, index_cards(self.owner / CARDS_RELATIVE))):
-                self.overlaps.append((matched, path.name, authorized and not scan_untrusted(text).flagged))
+            if not title:
+                return
+            try:
+                matched = overlap_card(title, facts, index_cards(self.owner / CARDS_RELATIVE))
+                eligible = matched is not None and authorized and not scan_untrusted(text).flagged
+            except (OSError, ValueError):
+                print("warning: could not check handoff card overlap", file=sys.stderr)
+                self.matches.append({"handoff": path.name, "kind": "overlap", "outcome": "overlap-check-failed"})
+                return
+            if matched is not None:
+                self.overlaps.append((matched, path.name, eligible))
 
     def _record(self, handoff: str, card: Path, kind: str, outcome: str) -> None:
         self.matches.append(

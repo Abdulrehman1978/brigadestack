@@ -34,7 +34,12 @@ from .card_fingerprint import (
     read_text_nofollow,
     reinforce_existing_card,
 )
-from .handoff_card_overlap import IngestCardMatches, create_card_match, match_meta as _match_meta
+from .handoff_card_overlap import (
+    IngestCardMatches,
+    NearDuplicateConfigError,
+    create_card_match,
+    match_meta as _match_meta,
+)
 from .handoff_content import normalize_suggested_card_content
 from .handoff_ingest_rules import (
     CARDS_RELATIVE,
@@ -375,7 +380,6 @@ def ingest_into(
                 except Exception:
                     _record_pending_review(stats, path, inbox_dir, "invalid-content", dry_run=dry_run)
                     continue
-                matches.observe_update(sections)
                 if filing_eligible and not dry_run:
                     if _is_tracked(path, _git_tracked_files(path.parent)):
                         raise TrackedHandoffError("handoff became tracked before origin claim")
@@ -430,6 +434,8 @@ def ingest_into(
                 )
                 if not dry_run and sidecar is not None and not unstamped and action.kind in _HANDLED_KINDS:
                     handoff_origin.remove_stamp(sidecar)
+                if action.kind == "promoted":
+                    matches.observe_update(sections)
                 matches.observe_match(path, snapshot, sections, outcome, action, authorized=filing_eligible)
             except TrackedHandoffError:
                 action = Action("skipped", _summary("skip", path.name, _TRACKED_SKIP_CODE))
@@ -777,9 +783,10 @@ def decide(
 
 def _decide_create_card_match(content: str, *, target: Path) -> Outcome | None:
     """Return reinforce / review Outcome when create-card matches an existing card."""
+    indexed = index_cards(target / CARDS_RELATIVE)
     try:
-        match = create_card_match(content, target, index_cards(target / CARDS_RELATIVE))
-    except (ValueError, OSError):
+        match = create_card_match(content, target, indexed)
+    except NearDuplicateConfigError:
         return Outcome("inboxed", code="near-duplicate-config-invalid", reason="cannot read reflect duplicate settings")
     if match is None:
         return None

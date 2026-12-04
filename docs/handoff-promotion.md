@@ -79,7 +79,7 @@ A handoff that says it supersedes, replaces, or corrects a claim in a named card
 
 For a `no-card` handoff, Brigade searches existing cards using its title and durable facts. The first-ranked card must share at least 60% of the title's non-stopword terms and three distinctive terms. Lint warns about overlaps and `create-card` near-duplicates and suggests `update-card`. The near-duplicate check uses the configured reflection policy.
 
-After normal routing, ingest flags eligible `no-card` overlaps for review by shortening the matched card's freshness date to the ingest date. It edits the existing date key in place and adds one frontmatter comment per handoff filename. An earlier freshness date stays in place. A batch update for the same card takes precedence, and a malformed date leaves the card untouched. Freshness edits require the handoff to pass ingest's origin checks.
+After normal routing, ingest flags eligible `no-card` overlaps for review by shortening the matched card's freshness date to the ingest date. It edits the existing date key in place and adds one frontmatter comment per handoff filename. A card whose recorded or derived expiry has already arrived stays byte-identical. A successful batch update for the same card takes precedence, and a malformed date leaves the card untouched. Freshness edits require the handoff to pass ingest's origin checks.
 
 Create-card near-duplicate review and supersedes references produce match records. Native ingest writes matching handoffs, relative card paths, match kinds, and outcomes to `.brigade/handoffs/card-match-runs/`.
 

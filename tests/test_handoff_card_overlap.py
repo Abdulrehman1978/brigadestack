@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from brigade import ingest
+from brigade import handoff_card_overlap, handoff_origin, ingest, ingest_near_duplicate
 from brigade.card_fingerprint import content_fingerprint
 from brigade.cli import main
 from tests._handoff_origin_fixtures import requires_automatic_filing, trusted_handoff
@@ -170,7 +170,7 @@ def test_overlap_date_outcomes(tmp_path, inbox, dates, expected_date_line, outco
     if dates.startswith("expires:"):
         assert "fresh_until:" not in text
         assert text.count("expires:") == 1
-    if outcome == "skipped-malformed-date":
+    if outcome in {"already-expired", "skipped-malformed-date"}:
         assert existing.read_bytes() == before
     assert receipt(tmp_path)[0]["outcome"] == outcome
 
@@ -184,7 +184,7 @@ def test_two_overlaps_flag_card_without_frontmatter(tmp_path, inbox):
     assert ingest.run(tmp_path) == 0
     text = existing.read_text(encoding="utf-8")
     assert text.count("fresh_until:") == 1
-    assert "a-resize.md" in text and "b-resize.md" in text
+    assert "a-resize.md" in text and "b-resize.md" not in text
     assert [row["outcome"] for row in receipt(tmp_path)] == ["expired", "already-expired"]
 
 
@@ -233,3 +233,142 @@ def test_near_duplicate_only_records_review(tmp_path, inbox, capsys):
             "outcome": "routed-for-review",
         }
     ]
+
+
+@requires_automatic_filing
+@pytest.mark.parametrize("key", ["last_reviewed", "created"])
+def test_earlier_derived_expiry_stays_in_place(tmp_path, inbox, key):
+    existing = card(tmp_path, f"{key}: {EARLIER}")
+    before = existing.read_bytes()
+    trusted_handoff(handoff(inbox))
+    assert ingest.run(tmp_path) == 0
+    assert existing.read_bytes() == before
+    assert receipt(tmp_path)[0]["outcome"] == "already-expired"
+
+
+@requires_automatic_filing
+@pytest.mark.parametrize("separator", ["\x0c", "\x85", "\u2028", "\u2029"])
+def test_overlap_refuses_unusual_frontmatter_separators(tmp_path, inbox, separator):
+    existing = card(tmp_path, f"fresh_until: {FUTURE}{separator}owner: fixture")
+    before = existing.read_bytes()
+    trusted_handoff(handoff(inbox))
+    assert ingest.run(tmp_path) == 0
+    assert existing.read_bytes() == before
+    assert receipt(tmp_path)[0]["outcome"] == "skipped-card-line-ending"
+
+
+@requires_automatic_filing
+def test_overlap_preserves_crlf(tmp_path, inbox):
+    existing = card(tmp_path, f"expires: {FUTURE}\nowner: fixture")
+    before = existing.read_bytes().replace(b"\n", b"\r\n")
+    existing.write_bytes(before)
+    path = trusted_handoff(handoff(inbox))
+    assert ingest.run(tmp_path) == 0
+    expected = before.replace(FUTURE.encode(), date.today().isoformat().encode())
+    note = f"# Freshness flagged by handoff {path.name}\r\n".encode()
+    expected = expected.replace(b"owner: fixture\r\n", b"owner: fixture\r\n" + note)
+    assert existing.read_bytes() == expected
+    assert receipt(tmp_path)[0]["outcome"] == "expired"
+
+
+@requires_automatic_filing
+def test_overlap_index_failure_keeps_completed_archive(tmp_path, inbox, capsys, monkeypatch):
+    def failed_index(_root):
+        raise OSError("fixture overlap index failed")
+
+    path = trusted_handoff(handoff(inbox))
+    snapshot = path.read_bytes()
+    monkeypatch.setattr(handoff_card_overlap, "index_cards", failed_index)
+    stats = ingest.IngestStats()
+    assert ingest.ingest_into(source=tmp_path, owner=tmp_path, stats=stats) == 0
+    assert (inbox / "processed" / path.name).read_bytes() == snapshot
+    assert (stats.processed, stats.inboxed, stats.failed) == (1, 1, 0)
+    assert (hashlib.sha256(snapshot).hexdigest(), True) in stats.seen_digests
+    assert "warning: could not check handoff card overlap" in capsys.readouterr().err
+    assert receipt(tmp_path) == [{"handoff": path.name, "kind": "overlap", "outcome": "overlap-check-failed"}]
+
+
+@requires_automatic_filing
+def test_refused_update_does_not_protect_freshness(tmp_path, inbox):
+    existing = card(tmp_path)
+    trusted_handoff(handoff(inbox, "a-resize.md"))
+    path = update(inbox, existing, "z-update.md")
+    expected = hashlib.sha256(existing.read_bytes()).hexdigest().encode()
+    path.write_bytes(path.read_bytes().replace(expected, b"0" * 64))
+    trusted_handoff(path)
+    stats = ingest.IngestStats()
+    assert ingest.ingest_into(source=tmp_path, owner=tmp_path, stats=stats, promote_cards=True) == 0
+    assert stats.promoted == 0 and any("expected-sha-mismatch" in row for row in stats.actions)
+    assert f"fresh_until: {date.today()}" in existing.read_text(encoding="utf-8")
+    assert receipt(tmp_path)[0]["outcome"] == "expired"
+
+
+@requires_automatic_filing
+@pytest.mark.parametrize("boundary", ["index_cards", "scope"])
+def test_create_match_discovery_error_leaves_handoff_pending(tmp_path, inbox, monkeypatch, boundary):
+    def unavailable(_value):
+        raise OSError("fixture discovery failed")
+
+    existing = card(tmp_path)
+    path = trusted_handoff(
+        handoff(inbox, action="create-card", target="new.md", content=existing.read_text(encoding="utf-8"))
+    )
+    module = ingest if boundary == "index_cards" else ingest_near_duplicate
+    monkeypatch.setattr(module, boundary, unavailable)
+    stats = ingest.IngestStats()
+    assert ingest.ingest_into(source=tmp_path, owner=tmp_path, stats=stats, promote_cards=True) == 0
+    assert path.is_file(), stats.actions
+    assert (stats.processed, stats.inboxed, stats.failed) == (0, 0, 1)
+    assert any("[io-error]" in row for row in stats.actions)
+    assert not stats.seen_digests
+
+
+@requires_automatic_filing
+def test_dry_run_reports_overlap_without_writes(tmp_path, inbox):
+    existing = card(tmp_path)
+    before = existing.read_bytes()
+    path = trusted_handoff(handoff(inbox))
+    stats = ingest.IngestStats()
+    assert ingest.ingest_into(source=tmp_path, owner=tmp_path, stats=stats, dry_run=True) == 0
+    assert any('"outcome": "would-check-freshness"' in row for row in stats.actions)
+    assert existing.read_bytes() == before
+    assert path.is_file()
+    assert not (tmp_path / RECEIPTS).exists()
+
+
+@requires_automatic_filing
+def test_overlap_without_origin_authority_is_recorded_only(tmp_path, inbox):
+    existing = card(tmp_path)
+    before = existing.read_bytes()
+    path = trusted_handoff(handoff(inbox))
+    origin = handoff_origin.Origin("interactive", True, "claude", "test-host")
+    assert handoff_origin.stamp_handoff(tmp_path, path, path.read_bytes(), origin)
+    assert ingest.run(tmp_path) == 0
+    assert existing.read_bytes() == before
+    assert receipt(tmp_path)[0]["outcome"] == "skipped-origin"
+
+
+@requires_automatic_filing
+def test_unclosed_frontmatter_fence_is_left_in_place(tmp_path, inbox):
+    existing = card(tmp_path)
+    before = ("---\n" + CARD_TEXT).encode()
+    existing.write_bytes(before)
+    trusted_handoff(handoff(inbox))
+    assert ingest.run(tmp_path) == 0
+    assert existing.read_bytes() == before
+    assert receipt(tmp_path)[0]["outcome"] == "skipped-malformed-date"
+
+
+@requires_automatic_filing
+def test_receipt_save_failure_warns_and_keeps_match_in_output(tmp_path, inbox, capsys):
+    existing = card(tmp_path)
+    receipts = tmp_path / RECEIPTS
+    receipts.parent.mkdir(parents=True)
+    receipts.write_text("fixture blocks receipt directory", encoding="utf-8")
+    path = trusted_handoff(handoff(inbox))
+    assert ingest.run(tmp_path) == 0
+    output = capsys.readouterr()
+    assert "warning: could not save the ingest card-match receipt" in output.err
+    assert '"outcome": "expired"' in output.out
+    assert (inbox / "processed" / path.name).is_file()
+    assert f"fresh_until: {date.today()}" in existing.read_text(encoding="utf-8")

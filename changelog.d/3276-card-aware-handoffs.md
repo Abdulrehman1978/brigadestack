@@ -1,1 +1,1 @@
-- Check handoffs for superseded claims and overlapping memory cards, and bring matching cards up for freshness review when a no-card handoff records related facts.
+- Check handoffs for superseded claims and overlapping memory cards, and shorten freshness for eligible no-card matches while preserving cards that are already due for review.
