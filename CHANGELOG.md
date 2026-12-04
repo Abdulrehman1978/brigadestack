@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-04
+
+- Stage Hub schema compatibility so a Rust Hub upgrade can accept the optional roster table before a Python upgrade creates it.
+- The Hub rollback check also runs the v51 roster compatibility tests.
+
 ## [0.34.0] - 2026-12-02
 
 - Fleet placement and the Fleet Deck now give standalone agent reports zero session weight by default. Set `routing.agent_session_weight` to `1` to restore the full live-session floor.
@@ -4067,7 +4072,8 @@ Initial release.
 - OpenClaw adapter fragments and harness-aware doctor checks.
 - Experimental Hermes adapter fragments.
 
-[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.1...HEAD
+[0.34.1]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.32.1...v0.33.0
 [0.32.1]: https://github.com/escoffier-labs/brigadestack/compare/v0.32.0...v0.32.1
