@@ -169,10 +169,13 @@ def write_text_nofollow_atomic(
     data: str,
     *,
     lstat_probe: Callable[[Path], int | None] | None = None,
+    newline: str | None = None,
 ) -> None:
     """Atomically replace ``path`` without following a symlinked final component.
 
     Raises ``OSError`` when the destination is or becomes a symlink before publish.
+    ``newline=""`` writes ``data`` exactly, with no newline translation. The default
+    translates ``\\n`` to the platform newline, which turns an LF card into CRLF on Windows.
     """
     probe = lstat_probe or _lstat_mode
     mode = probe(path)
@@ -186,7 +189,7 @@ def write_text_nofollow_atomic(
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())

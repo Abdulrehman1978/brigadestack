@@ -40,7 +40,6 @@ from .templates import template_root
 from .memory_evidence_log import EvidenceLog
 from .memory_care_dates import (
     FRESHNESS_KEYS,
-    LEGACY_REVIEW_DATE_KEYS,
     _frontmatter_value as _frontmatter_value,
     _parse_date as _parse_date,
     derive_freshness,
@@ -49,6 +48,7 @@ from .memory_care_dates import (
     past_due_freshness,
     print_scan_summary,
 )
+from .memory_care_frontmatter import closing_index, fields_still_needed, strip_inline_comment, write_fields
 from .memory_care_plan import (
     PLANABLE_METADATA_FIXES,
     metadata_plan_blockers,
@@ -357,7 +357,7 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], bool]:
             continue
         key, value = raw.split(":", 1)
         key = key.strip()
-        value = value.strip()
+        value = strip_inline_comment(value.strip())
         if not key:
             continue
         if value.startswith("[") and value.endswith("]"):
@@ -398,7 +398,7 @@ def card_identity_from_text(text: str, rel: str) -> str:
             if len(raw) > IDENTITY_LINE_MAX_CHARS or ":" not in raw:
                 continue
             key, value = raw.split(":", 1)
-            key, value = key.strip(), value.strip()
+            key, value = key.strip(), strip_inline_comment(value.strip())
             if key not in _IDENTITY_KEYS:
                 continue
             if (value.startswith("[") and value.endswith("]")) or value.lower() in {"true", "false"}:
@@ -1238,7 +1238,7 @@ def _git_last_commit_date(target: Path, rel: str) -> date | None:
     return _parse_date(value) if value else None
 
 
-def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[dict[str, Any]], int]:
+def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[dict[str, Any]], int, int]:
     """Cards with frontmatter but missing review/freshness/fingerprint/id metadata.
 
     The derived `last_reviewed` is the card file's last git commit date (the
@@ -1251,7 +1251,7 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
     from .card_fingerprint import content_fingerprint
 
     candidates: list[dict[str, Any]] = []
-    skipped_no_frontmatter = 0
+    skipped_no_frontmatter = skipped_unsafe = 0
     from .card_fingerprint import read_text_nofollow
 
     claimed_ids: IdentityIndex[str] = IdentityIndex()
@@ -1295,11 +1295,8 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
                 derived = _dt.fromtimestamp(path.stat().st_mtime, tz=_tz.utc).date()
                 source = "file-mtime"
             candidate["source"] = source
-            if (
-                reviewed is None
-                and not has_malformed_review_date(meta)
-                and not any(key in meta for key in LEGACY_REVIEW_DATE_KEYS)
-            ):
+            # An empty review key counts as absent, and the writer fills its line in place.
+            if reviewed is None and not has_malformed_review_date(meta):
                 candidate["last_reviewed"] = derived.isoformat()
                 candidate["fields"].append("last_reviewed")
             if expiry is None:
@@ -1317,24 +1314,30 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
             candidate["id"] = mint_claimed_card_id(claimed_ids, rel, seed=f"path:{rel}")
             candidate["fields"].append("id")
             candidate["old_id"] = mapping_old_id(identity, rel)
+        lines = text.split("\n")
+        if write_fields(lines, closing_index(lines), {f: candidate[f] for f in candidate["fields"]}) is None:
+            skipped_unsafe += 1
+            continue
         candidates.append(candidate)
-    return candidates, skipped_no_frontmatter
+    return candidates, skipped_no_frontmatter, skipped_unsafe
 
 
-def _backfill_write(target: Path, candidate: dict[str, Any]) -> None:
+def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
     from .card_fingerprint import read_text_nofollow, write_text_nofollow_atomic
 
     path = target / candidate["file"]
     text = read_text_nofollow(path)
+    meta, has_frontmatter = _parse_frontmatter(text)
+    # The card may have changed since the candidate pass, so decide each field again.
+    fields = fields_still_needed(meta, candidate["file"], candidate, text) if has_frontmatter else {}
     lines = text.split("\n")
-    # _parse_frontmatter guarantees a leading `---` block; insert the new keys
-    # just before its closing fence, leaving every other byte untouched.
-    closing = next(i for i, line in enumerate(lines[1:], start=1) if line.strip() == "---")
-    additions = [f"{field}: {candidate[field]}" for field in candidate["fields"]]
-    write_text_nofollow_atomic(
-        path,
-        "\n".join(lines[:closing] + additions + lines[closing:]),
-    )
+    # An existing empty or malformed key line is replaced in place. A new key goes
+    # just before the closing fence. Every other byte stays untouched.
+    updated = write_fields(lines, closing_index(lines), fields) if fields else None
+    if updated is None:
+        return False
+    write_text_nofollow_atomic(path, "\n".join(updated), newline="")
+    return True
 
 
 def _identity_coverage(target: Path, identity_collisions: dict[str, tuple[str, ...]]) -> dict[str, int]:
@@ -1361,6 +1364,7 @@ def _identity_mapping_receipt(
     written_count: int,
     skipped_no_frontmatter: int,
     stale_after_days: int,
+    skipped_unsafe_frontmatter: int = 0,
 ) -> dict[str, Any]:
     mappings = [
         {
@@ -1377,6 +1381,7 @@ def _identity_mapping_receipt(
         "generated_at": _utc_iso(),
         "written_count": written_count,
         "skipped_no_frontmatter": skipped_no_frontmatter,
+        "skipped_unsafe_frontmatter": skipped_unsafe_frontmatter,
         "stale_after_days": stale_after_days,
         "coverage": coverage,
         "alias_collisions": {key: list(paths) for key, paths in identity_collisions.items()},
@@ -1422,7 +1427,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         else:
             print(f"error: {collision_payload['error']}", file=sys.stderr)
         return 2
-    candidates, skipped_no_frontmatter = _backfill_candidates(target, config)
+    candidates, skipped_no_frontmatter, skipped_unsafe = _backfill_candidates(target, config)
     written = 0
     receipt_path: Path | None = None
     receipts_dir = target / ".brigade" / "memory-care" / "backfills"
@@ -1434,11 +1439,11 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         written_count=0,
         skipped_no_frontmatter=skipped_no_frontmatter,
         stale_after_days=config.stale_after_days,
+        skipped_unsafe_frontmatter=skipped_unsafe,
     )
     if apply and candidates:
         for candidate in candidates:
-            _backfill_write(target, candidate)
-            written += 1
+            written += _backfill_write(target, candidate)
         identity_receipt["dry_run"] = False
         identity_receipt["written_count"] = written
         receipts_dir.mkdir(parents=True, exist_ok=True)
@@ -1459,6 +1464,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         "candidate_count": len(candidates),
         "written_count": written,
         "skipped_no_frontmatter": skipped_no_frontmatter,
+        "skipped_unsafe_frontmatter": skipped_unsafe,
         "stale_after_days": config.stale_after_days,
         "receipt_path": str(receipt_path) if receipt_path else None,
         "candidates": candidates,
@@ -1475,6 +1481,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
     print(f"candidates: {len(candidates)}")
     print(f"written: {written}")
     print(f"skipped_no_frontmatter: {skipped_no_frontmatter}")
+    print(f"skipped_unsafe_frontmatter: {skipped_unsafe}")
     for candidate in candidates[:10]:
         rendered = ", ".join(f"{field}={candidate[field]}" for field in candidate["fields"])
         print(f"- {candidate['file']} [{candidate['source']}] {rendered}")

@@ -10,6 +10,7 @@ from typing import Any
 
 from . import memory_archive, memory_cmd as care, memory_care_journal as journal
 
+from .memory_care_frontmatter import is_comment_start
 from .memory_care_dates import (
     FRESHNESS_KEYS,
     LEGACY_REVIEW_DATE_KEYS,
@@ -125,7 +126,7 @@ def plain_frontmatter(text: str) -> dict[str, str]:
                         index += 2
                         continue
                     quote = ""
-            elif char == "#" and (index == 0 or value[index - 1].isspace()):
+            elif char == "#" and is_comment_start(value, index):
                 value = value[:index].rstrip()
                 break
             elif char in "\"'" and (index == 0 or (stack and value[:index].rstrip()[-1:] in "[,{:")):
