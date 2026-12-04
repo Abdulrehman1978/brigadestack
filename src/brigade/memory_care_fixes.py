@@ -10,9 +10,11 @@ from typing import Any
 
 from . import memory_archive, memory_cmd as care, memory_care_journal as journal
 
+from .memory_care_dates import FRESHNESS_KEYS, REVIEW_DATE_KEYS, derive_freshness, freshness_blocker
+
 # Every scanner kind has an explicit disposition; unknown kinds also fail closed.
 FIX_POLICY = {
-    "missing-freshness": (True, "Derived from the recorded review date and configured interval."),
+    "missing-freshness": (True, "Derived from the recorded review or creation date and configured interval."),
     "missing-reviewed": (True, "Records only the last commit date or modification time outside Git."),
     "missing-index-link": (False, "A dead link needs a separate removal decision."),
     "stale": (False, "Requires retirement or evidence judgment."),
@@ -85,8 +87,8 @@ def plain_frontmatter(text: str) -> dict[str, str]:
     meta: dict[str, str] = {}
     seen: set[str] = set()
     aliases = (
-        {"last_reviewed", "last_reviewed_at", "reviewed_at"},
-        {"fresh_until", "freshness_until", "expires", "expires_at"},
+        set(REVIEW_DATE_KEYS),
+        set(FRESHNESS_KEYS),
     )
     for line in lines[1 : lines.index("---", 1)]:
         # Other readers split on every line boundary character, not only on a newline.
@@ -189,8 +191,6 @@ def prepare(
     context: tuple[set[str], bool | None] | None = None,
     undone_index: UndoneFixIndex | None = None,
 ) -> dict[str, Any]:
-    from .memory_care_plan import derived_fresh_until
-
     rel = str(item["card_file"])
     kind = str(item["issue_type"])
     if kind not in AUTO_FIXES:
@@ -222,18 +222,18 @@ def prepare(
         raise FixRefused("frontmatter-refused")
     result: dict[str, Any] = {"content_digest": digest, "candidate_fields": {}, "source": "derived", "before": before}
     if kind == "missing-reviewed":
-        if any(key in meta for key in ("last_reviewed", "last_reviewed_at", "reviewed_at")):
+        if any(key in meta for key in REVIEW_DATE_KEYS):
             raise FixRefused("already-present")
         value, result["source"] = review_date(target, rel, today, inside_git=inside_git)
         result["candidate_fields"] = {"last_reviewed": value}
     elif kind == "missing-freshness":
-        if any(key in meta for key in ("fresh_until", "freshness_until", "expires", "expires_at")):
+        if any(key in meta for key in FRESHNESS_KEYS):
             raise FixRefused("already-present")
-        reviewed = care._parse_date(care._frontmatter_value(meta, "last_reviewed", "last_reviewed_at", "reviewed_at"))
-        fresh = derived_fresh_until(reviewed, config.stale_after_days) if reviewed else None
+        fresh, source = derive_freshness(meta, config)
         if fresh is None:
-            raise FixRefused("freshness-date-not-representable" if reviewed else "requires-operator-freshness-date")
+            raise FixRefused(freshness_blocker(fresh, source))
         result["candidate_fields"] = {"fresh_until": fresh}
+        result["source"] = source
     return result
 
 
