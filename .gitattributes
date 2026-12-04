@@ -15,3 +15,4 @@
 # Extractor fingerprint digests hash fixture bytes, so Windows checkouts must keep LF.
 /engines/code-graph/tests/fixtures/fingerprint/** text eol=lf
 /engines/code-graph/tests/fixtures/python_recall/** text eol=lf
+/engines/code-graph/tests/fixtures/python_ast_recall.py text eol=lf
