@@ -30,11 +30,11 @@ from .card_fingerprint import (
     CardMatch,
     ensure_card_id_frontmatter,
     ensure_fingerprint_frontmatter,
-    find_card_match,
     index_cards,
     read_text_nofollow,
     reinforce_existing_card,
 )
+from .handoff_card_overlap import IngestCardMatches, create_card_match, match_meta as _match_meta
 from .handoff_content import normalize_suggested_card_content
 from .handoff_ingest_rules import (
     CARDS_RELATIVE,
@@ -290,6 +290,7 @@ def ingest_into(
     # Seed the ID index once and update it after each promotion to prevent collisions.
     card_ids = CardIdIndex(owner)
     pending: list[ingest_near_duplicate.Pending] = []
+    matches = IngestCardMatches(owner, dry_run)
     # A draft in one of the owner's own inboxes may carry no stamp at all.
     own_inboxes = handoff_origin.own_inbox_paths(owner)
     # Discovery reads several files and resolves every instruction path: once per run, not per handoff.
@@ -374,6 +375,7 @@ def ingest_into(
                 except Exception:
                     _record_pending_review(stats, path, inbox_dir, "invalid-content", dry_run=dry_run)
                     continue
+                matches.observe_update(sections)
                 if filing_eligible and not dry_run:
                     if _is_tracked(path, _git_tracked_files(path.parent)):
                         raise TrackedHandoffError("handoff became tracked before origin claim")
@@ -428,6 +430,7 @@ def ingest_into(
                 )
                 if not dry_run and sidecar is not None and not unstamped and action.kind in _HANDLED_KINDS:
                     handoff_origin.remove_stamp(sidecar)
+                matches.observe_match(path, snapshot, sections, outcome, action, authorized=filing_eligible)
             except TrackedHandoffError:
                 action = Action("skipped", _summary("skip", path.name, _TRACKED_SKIP_CODE))
             except ChangedHandoffError:
@@ -459,6 +462,7 @@ def ingest_into(
                 stats.inboxed += 1
             elif action.kind == "skipped":
                 stats.skipped += 1
+    matches.finish(stats.actions)
     if not dry_run:
         from . import instruction_overflow_blocked
 
@@ -773,19 +777,10 @@ def decide(
 
 def _decide_create_card_match(content: str, *, target: Path) -> Outcome | None:
     """Return reinforce / review Outcome when create-card matches an existing card."""
-    indexed = index_cards(target / "memory" / "cards")
-    # Preserve exact reinforcement and the older word-overlap review safeguard.
-    # Reflect's shingle pass supplies the shared configurable near-duplicate policy.
-    indexed = [
-        card for card in indexed if ingest_near_duplicate.scope(card.text) == ingest_near_duplicate.scope(content)
-    ]
     try:
-        match = ingest_near_duplicate.find_match(content, indexed, target)
+        match = create_card_match(content, target, index_cards(target / CARDS_RELATIVE))
     except (ValueError, OSError):
         return Outcome("inboxed", code="near-duplicate-config-invalid", reason="cannot read reflect duplicate settings")
-    legacy_match = find_card_match(content, indexed)
-    if legacy_match is not None and (match is None or legacy_match.kind == "exact"):
-        match = legacy_match
     if match is None:
         return None
     rel = match.path.relative_to(target).as_posix()
@@ -1934,29 +1929,6 @@ def _summary(verb: str, name: str, code: str, meta: str = "") -> str:
     Never carries handoff fields, content-derived text or exception text.
     """
     return f"{verb:<10} {handoff_worktrees.safe_text(name)}  [{code or 'unclassified'}]{meta}"
-
-
-def _match_meta(outcome: Outcome, target: Path) -> str:
-    """Bounded metadata about a matched existing card (from the card index)."""
-    match = outcome.match
-    if match is None:
-        return ""
-    try:
-        rel = match.path.relative_to(target).as_posix()
-    except ValueError:
-        rel = match.path.name
-    meta = f"  match={handoff_worktrees.safe_text(rel)}"
-    try:
-        matched_id = ingest_near_duplicate.card_id(match.path, target)
-        meta += f" card-id={handoff_worktrees.safe_text(matched_id)}"
-    except (OSError, ValueError):
-        pass
-    similarity = getattr(match, "similarity", None)
-    if isinstance(similarity, (int, float)):
-        meta += f" similarity={similarity:.2f}"
-    if getattr(match, "opposite_polarity", False):
-        meta += " polarity=opposite"
-    return meta
 
 
 def _record_pending_review(stats: IngestStats, path: Path, inbox_dir: Path, code: str, *, dry_run: bool) -> None:
