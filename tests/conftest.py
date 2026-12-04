@@ -206,16 +206,6 @@ def _no_update_check_for_suite(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def codex_cloud_probe(monkeypatch):
-    """Keep mocked cloud operations independent of the host CLI's help."""
-    from brigade import codex_cloud_capability
-
-    probe = codex_cloud_capability.probe
-    monkeypatch.setattr(codex_cloud_capability, "probe", lambda **kwargs: None)
-    return probe
-
-
-@pytest.fixture(autouse=True)
 def _stub_codex_cloud_inventory(monkeypatch, request):
     """Keep the suite off the host's live Codex Cloud inventory (#1475).
 

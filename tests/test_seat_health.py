@@ -367,7 +367,14 @@ def test_codex_cloud_model_reachability_skips_provider_smoke(monkeypatch):
         return agents.AgentResult("should-not-run", True)
 
     monkeypatch.setattr(seat_health.agents, "run_agent", fake_run_agent)
-    result = SeatHealthProbe().probe(seat, roster_value)
+
+    def fake_cli(argv, **kwargs):
+        assert argv == ["codex", "--help"]
+        return proc.Result(0, "Commands:\n  exec  Run Codex\n  cloud  Browse tasks\n  login  Manage login\n", "")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(proc, "run", fake_cli)
+        result = SeatHealthProbe().probe(seat, roster_value)
     check = next(item for item in result.checks if item.name == "model-reachability")
     assert check.status == "degraded"
     assert "brigade run cloud canary" in check.detail

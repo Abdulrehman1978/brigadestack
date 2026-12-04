@@ -15,6 +15,7 @@ from brigade import (
     cli,
     cloud_tracker,
     codex_cloud,
+    codex_cloud_capability,
     cursor_cloud,
     fleet_client,
     fleet_client_grokbot,
@@ -23,7 +24,13 @@ from brigade import (
 
 # This module drives the real codex_cloud.list_tasks through its own fake proc.run,
 # so it opts out of the suite-wide inventory stub (#1475).
-pytestmark = pytest.mark.real_codex_cloud
+pytestmark = [pytest.mark.real_codex_cloud, pytest.mark.usefixtures("supported_cloud_cli")]
+
+
+@pytest.fixture
+def supported_cloud_cli(monkeypatch):
+    """These dispatch and inventory fakes model a CLI that supports cloud."""
+    monkeypatch.setattr(codex_cloud_capability, "probe", lambda **kwargs: None)
 
 
 def test_codex_cloud_ref_is_known_and_maps_to_codex():
@@ -1373,7 +1380,7 @@ def test_run_cloud_task_timeout_reports_task_id(monkeypatch):
         }
     )
     monkeypatch.setattr(codex_cloud.proc, "run", fake)
-    ticks = iter([0, 1, 700, 701, 702])
+    ticks = iter([0, 0, 0, 1, 700, 701, 702])
     result = codex_cloud.run_cloud_task(
         "x",
         env_id="e",
@@ -1408,7 +1415,7 @@ def test_run_cloud_task_command_timeout_is_terminal_timeout(monkeypatch, timed_o
         }
     )
     monkeypatch.setattr(codex_cloud.proc, "run", fake)
-    ticks = iter([0, 0, 601])
+    ticks = iter([0, 0, 0, 0, 601])
 
     result = codex_cloud.run_cloud_task(
         "x",
@@ -1491,7 +1498,7 @@ def test_run_cloud_task_caps_poll_timeout_to_remaining(monkeypatch):
         return _result(stdout="")
 
     monkeypatch.setattr(codex_cloud.proc, "run", fake_run)
-    ticks = iter([0, 595, 596, 597, 598])  # 5s left when polling starts
+    ticks = iter([0, 0, 0, 595, 596, 597, 598])  # 5s left when polling starts
     codex_cloud.run_cloud_task(
         "x",
         env_id="e",
@@ -2116,7 +2123,7 @@ class TestFleetAdmission:
             }
         )
         monkeypatch.setattr(codex_cloud.proc, "run", fake)
-        ticks = iter([0, 0, 601])
+        ticks = iter([0, 0, 0, 0, 601])
 
         result = codex_cloud.run_cloud_task(
             "x", env_id="e", timeout=600, poll_interval=0, sleep=lambda s: None, clock=lambda: next(ticks, 601)

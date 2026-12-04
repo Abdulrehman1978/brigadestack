@@ -8,6 +8,10 @@ from brigade import cli, cloud_tracker, codex_cloud, codex_cloud_capability, fle
 from brigade.seat_health import SeatHealthProbe
 
 
+def test_real_probe_reports_missing_executable(tmp_path):
+    assert codex_cloud_capability.probe(executable=str(tmp_path / "missing-codex")) == "codex-cloud-unavailable"
+
+
 @pytest.mark.parametrize(
     "help_result",
     [
@@ -27,9 +31,7 @@ def test_unavailable_lane_stops_dispatch_and_timer_before_side_effects(
     tmp_path,
     capsys,
     help_result,
-    codex_cloud_probe,
 ):
-    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
     calls = []
 
     def run(argv, **kwargs):
@@ -82,14 +84,13 @@ def test_unavailable_lane_stops_dispatch_and_timer_before_side_effects(
         (proc.Result(0, "partial output", "", output_limit_exceeded=True), "provider-error"),
     ],
 )
-def test_capability_classifies_help_separately(monkeypatch, help_result, reason, codex_cloud_probe):
+def test_capability_classifies_help_separately(monkeypatch, help_result, reason):
     monkeypatch.setattr(proc, "run", lambda *args, **kwargs: help_result)
-    assert codex_cloud_probe() == reason
+    assert codex_cloud_capability.probe() == reason
 
 
 @pytest.fixture
-def retired_cli(monkeypatch, codex_cloud_probe):
-    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
+def retired_cli(monkeypatch):
 
     def run(argv, **kwargs):
         if argv[:2] == ["git", "rev-parse"]:
@@ -207,7 +208,6 @@ def test_tracker_and_brief_keep_cursor_available(retired_cli, monkeypatch, tmp_p
 def test_failed_later_inventory_page_retains_rows_without_advancing_absence_or_leases(
     monkeypatch,
     tmp_path,
-    codex_cloud_probe,
 ):
     replies = iter(
         [
@@ -216,7 +216,6 @@ def test_failed_later_inventory_page_retains_rows_without_advancing_absence_or_l
             proc.Result(1, "", "Provider error"),
         ]
     )
-    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
     monkeypatch.setattr(proc, "run", lambda argv, **kwargs: next(replies))
     cloud_tracker.register(tmp_path, provider="codex-cloud", task_id="task_seen", label="seen", lease_holder="fixture")
     cloud_tracker.register(tmp_path, provider="codex-cloud", task_id="task_missing", label="missing")
@@ -242,7 +241,7 @@ def test_failed_later_inventory_page_retains_rows_without_advancing_absence_or_l
     assert "missing_confirmed" not in entries[1]
 
 
-def test_supported_worker_checks_help_once_then_collects_empty_diff(monkeypatch, codex_cloud_probe):
+def test_supported_worker_checks_help_once_then_collects_empty_diff(monkeypatch):
     calls = []
     replies = {
         "--help": proc.Result(0, "Commands:\n  exec  Run Codex\n  cloud  Browse tasks\n  login  Manage login\n", ""),
@@ -257,7 +256,6 @@ def test_supported_worker_checks_help_once_then_collects_empty_diff(monkeypatch,
         calls.append(key)
         return replies[key]
 
-    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
     monkeypatch.setattr(proc, "run", run)
     monkeypatch.setattr(codex_cloud, "_hub_configured", lambda: False)
     result = codex_cloud.run_cloud_task("test", env_id="example", timeout=20)
@@ -267,7 +265,7 @@ def test_supported_worker_checks_help_once_then_collects_empty_diff(monkeypatch,
 
 
 @pytest.mark.real_codex_cloud
-def test_help_timeout_does_not_probe_individual_tasks(monkeypatch, tmp_path, codex_cloud_probe):
+def test_help_timeout_does_not_probe_individual_tasks(monkeypatch, tmp_path):
     cloud_tracker.register(tmp_path, provider="codex-cloud", task_id="task_example", label="example")
 
     def run(argv, **kwargs):
@@ -277,8 +275,61 @@ def test_help_timeout_does_not_probe_individual_tasks(monkeypatch, tmp_path, cod
     def unexpected(*args, **kwargs):
         pytest.fail("failed capability check reached a task probe")
 
-    monkeypatch.setattr(codex_cloud_capability, "probe", codex_cloud_probe)
     monkeypatch.setattr(proc, "run", run)
     monkeypatch.setattr(cloud_tracker, "_run_text", unexpected)
     result = cloud_tracker.observe_provider("codex-cloud", tmp_path)
     assert (result.reason, result.reachable, result.complete) == ("provider-timeout", False, False)
+
+
+@pytest.mark.parametrize(
+    ("worker_timeout", "help_elapsed"),
+    [(9.0, 1.25), (3.0, 3.0)],
+    ids=["reduces-budget", "exhausts-budget"],
+)
+def test_worker_charges_help_elapsed_to_timeout_budget(monkeypatch, tmp_path, worker_timeout, help_elapsed):
+    now = 0.0
+    calls = []
+    hub_checks = []
+
+    def run(argv, *, timeout, **kwargs):
+        nonlocal now
+        if argv == ["codex", "--help"]:
+            calls.append(("help", timeout))
+            now += help_elapsed
+            return proc.Result(0, "Commands:\n  exec  Run Codex\n  cloud  Browse tasks\n  login  Manage login\n", "")
+        subcommand = argv[2]
+        calls.append((subcommand, timeout))
+        if subcommand == "exec":
+            return proc.Result(0, "task_example", "")
+        if subcommand == "status":
+            return proc.Result(0, "[COMPLETED] example", "")
+        assert subcommand == "diff"
+        return proc.Result(0, "", "")
+
+    def hub_configured():
+        hub_checks.append("checked")
+        return False
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("exhausted budget reached admission or registry writes")
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(codex_cloud, "_hub_configured", hub_configured)
+    monkeypatch.setattr(fleet_client, "admit_cloud", unexpected)
+    if help_elapsed >= worker_timeout:
+        monkeypatch.setattr(cloud_tracker, "register", unexpected)
+
+    result = codex_cloud.run_cloud_task(
+        "test", env_id="example", timeout=worker_timeout, register_target=tmp_path, clock=lambda: now
+    )
+
+    if help_elapsed >= worker_timeout:
+        assert not result.ok
+        assert result.timed_out
+        assert result.failure_kind == "provider-timeout"
+        assert hub_checks == []
+        assert calls == [("help", 3.0)]
+    else:
+        assert result.ok
+        assert hub_checks == ["checked"]
+        assert calls == [("help", 3.0), ("exec", 7.75), ("status", 7.75), ("diff", 30.0)]

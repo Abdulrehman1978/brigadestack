@@ -1446,7 +1446,13 @@ def run_cloud_task(
             cloud_environment=environment_audit,
         )
 
-    if reason := codex_cloud_capability.probe(cwd=cwd, timeout=timeout, process_registry=process_registry):
+    help_started = clock()
+    reason = codex_cloud_capability.probe(cwd=cwd, timeout=timeout, process_registry=process_registry)
+    # Help shares the submission and polling budget.
+    timeout -= clock() - help_started
+    if reason is None and timeout <= 0:
+        reason = "provider-timeout"
+    if reason:
         return fail_result(
             codex_cloud_capability.failure_detail(reason),
             failure_kind=reason,

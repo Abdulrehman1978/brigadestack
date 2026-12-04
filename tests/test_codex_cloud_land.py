@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from brigade import cli, cloud_tracker, codex_cloud, codex_cloud_land, fleet_client, proc
+from brigade import cli, cloud_tracker, codex_cloud, codex_cloud_capability, codex_cloud_land, fleet_client, proc
 from tests._home import set_home
 
 
@@ -31,6 +31,7 @@ def git(root, *args):
 
 @pytest.fixture
 def landing(tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_cloud_capability, "probe", lambda **kwargs: None)
     if os.name != "posix":
         pytest.skip("Landing private-directory and descriptor guarantees require POSIX")
     remote = tmp_path / "remote"
@@ -2955,8 +2956,6 @@ def test_staging_fork_refuses_ambiguous_origin(fork_landing):
 
 
 def test_fresh_landing_reports_retired_cli_before_fetching_artifacts(landing, monkeypatch, capsys):
-    from brigade import codex_cloud_capability
-
     caller, _, calls = landing
     before = cloud_tracker.load_registry(caller)
 
@@ -2993,8 +2992,6 @@ def test_fresh_landing_reports_retired_cli_before_fetching_artifacts(landing, mo
 
 
 def test_recorded_landing_commit_can_resume_without_codex(interrupted_publication, monkeypatch):
-    from brigade import codex_cloud_capability
-
     caller, state, calls, entry, _ = interrupted_publication
     real_which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name, **kwargs: None if name == "codex" else real_which(name, **kwargs))
@@ -3011,8 +3008,6 @@ def test_recorded_landing_commit_can_resume_without_codex(interrupted_publicatio
 
 
 def test_missing_prepared_commit_requires_available_cli_to_rebuild(interrupted_publication, monkeypatch):
-    from brigade import codex_cloud_capability
-
     caller, _, calls, entry, publication = interrupted_publication
     repository = publication.parent / "repository"
     git(repository, "worktree", "remove", "--force", str(publication))
