@@ -492,7 +492,11 @@ def dispatch(args) -> int:
         try:
             result = codex_cloud_land.land(target, args.task_id, args.issue, **options)
         except codex_cloud_land.LandError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            if args.json and exc.reason:
+                print(json.dumps({"ok": False, "reason": exc.reason, "detail": str(exc)}))
+            else:
+                reason = f"{exc.reason}: " if exc.reason else ""
+                print(f"error: {reason}{exc}", file=sys.stderr)
             return 2
         print(json.dumps(result) if args.json else result["pr_url"])
         return 0
@@ -606,12 +610,19 @@ def dispatch(args) -> int:
             if args.json:
                 print(json.dumps(sync_result, sort_keys=True))
             else:
-                print("Codex Cloud leases " + " ".join(f"{name}={value}" for name, value in sync_result.items()))
+                if detail := sync_result.get("detail"):
+                    print(detail)
+                print(
+                    "Codex Cloud leases "
+                    + " ".join(f"{name}={value}" for name, value in sync_result.items() if name != "detail")
+                )
             return int(bool(sync_result["errors"]))
 
         inventory_started = datetime.now(timezone.utc)
         observations, github = cloud_tracker.observe_provider_details(target)
-        launch_intents = codex_cloud.reconcile_launches(target)
+        codex_observation = observations.get("codex-cloud")
+        capability_failed = codex_observation is not None and codex_observation.capability_failed
+        launch_intents = [] if capability_failed else codex_cloud.reconcile_launches(target)
         reconciled_codex_tasks = frozenset(
             row["task_id"]
             for row in launch_intents
@@ -645,6 +656,7 @@ def dispatch(args) -> int:
             return 0
         print(f"cloud sync: {payload['target']}")
         print(f"action: {payload['action']}")
+        _print_cloud_sources(payload["sources"])
         print(
             f"active: {payload['counts']['active']} released: {payload['counts']['released']} needs_you: {payload['counts']['needs_you']}"
         )
@@ -686,9 +698,7 @@ def dispatch(args) -> int:
             return 0
         print(f"cloud status: {payload['target']}")
         print(f"stale_ready_hours: {payload['stale_ready_hours']}")
-        for name, source in payload["sources"].items():
-            wired = "wired" if source.get("wired") else "unwired"
-            print(f"source {name}: {wired} ({source.get('authority')})")
+        _print_cloud_sources(payload["sources"])
         counts = payload.get("counts") or {}
         print("counts: " + ", ".join(f"{k}={counts.get(k, 0)}" for k in cloud_tracker.CLASSIFICATIONS))
         for row in payload.get("entries", []):
@@ -924,6 +934,14 @@ def _read_prompt_file(path: Path) -> str:
                 raise ValueError("bad-prompt-file") from exc
 
 
+def _print_cloud_sources(sources: dict[str, Any]) -> None:
+    for name, source in sources.items():
+        wired = "wired" if source.get("wired") else "unwired"
+        detail = source.get("detail") or source.get("reason")
+        suffix = f" {detail}" if detail else ""
+        print(f"source {name}: {wired} ({source.get('authority')}){suffix}")
+
+
 def _public_launch_payload(*, provider: str, label: str, prompt_hash: str, result: Any) -> dict[str, Any]:
     """Build the public launch contract. Holder and prompt text never appear."""
     payload: dict[str, Any] = {
@@ -938,6 +956,8 @@ def _public_launch_payload(*, provider: str, label: str, prompt_hash: str, resul
         payload["run_id"] = result.run_id
     else:
         payload["task_id"] = result.get("task_id")
+        if isinstance(result.get("detail"), str):
+            payload["detail"] = result["detail"]
     return payload
 
 
@@ -990,6 +1010,8 @@ def _dispatch_cloud_ops(args, target: Path) -> int:
             print(f"codex-cloud doctor: {'ok' if result['ok'] else 'fail'}")
             print(f"environment_configured: {'yes' if result['environment_configured'] else 'no'}")
             print(f"selector: {result.get('selector', args.selector)}")
+            if result.get("detail"):
+                print(result["detail"])
         return 0 if result["ok"] else 1
     if command == "canary" and args.provider == "codex-cloud":
         result = codex_cloud.canary(target, selector=args.selector)
@@ -1001,6 +1023,8 @@ def _dispatch_cloud_ops(args, target: Path) -> int:
             print(f"selector: {result.get('selector', args.selector)}")
             if not result["ok"]:
                 print(f"reason: {result.get('reason', 'unknown')}")
+                if result.get("detail"):
+                    print(result["detail"])
             print(f"task_count: {result['task_count']}")
             print("apply: no")
         return 0 if result["ok"] else 1
