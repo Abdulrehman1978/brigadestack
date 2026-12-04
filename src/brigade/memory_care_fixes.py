@@ -252,14 +252,18 @@ def prepare(
         value, result["source"] = review_date(target, rel, today, inside_git=inside_git)
         result["candidate_fields"] = {"last_reviewed": value}
     elif kind == "missing-freshness":
-        if _parse_date(_frontmatter_value(meta, *FRESHNESS_KEYS)) is not None:
-            raise FixRefused("already-present")
+        present = _frontmatter_value(meta, *FRESHNESS_KEYS)
+        if present is not None:
+            # A date is already there. Anything else is the operator's own text, so it is never replaced.
+            raise FixRefused(
+                "already-present" if _parse_date(present) is not None else "requires-operator-freshness-date"
+            )
         fresh, source = derive_freshness(meta, config, strict=True)
         if fresh is None:
             raise FixRefused(freshness_blocker(fresh, source))
         result["candidate_fields"] = {"fresh_until": fresh}
         result["source"] = source
-    # An empty or malformed key is replaced in place. Only a key spelled in another case cannot be.
+    # An empty key is filled in place. A key spelled in another case cannot be.
     if rewrite(text, result["candidate_fields"]) is None:
         raise FixRefused("already-present")
     return result

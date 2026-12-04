@@ -48,7 +48,7 @@ from .memory_care_dates import (
     past_due_freshness,
     print_scan_summary,
 )
-from .memory_care_frontmatter import closing_index, date_value, fields_still_needed, write_fields
+from .memory_care_frontmatter import care_frontmatter, closing_index, fields_still_needed, write_fields
 from .memory_care_plan import (
     PLANABLE_METADATA_FIXES,
     metadata_plan_blockers,
@@ -360,7 +360,6 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], bool]:
         value = value.strip()
         if not key:
             continue
-        value = date_value(key, value)
         if value.startswith("[") and value.endswith("]"):
             data[key] = bounded_literal_list(value)
         elif value.lower() in {"true", "false"}:
@@ -653,7 +652,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
     for path in cards:
         rel = path.relative_to(target).as_posix()
         text = path.read_text(encoding="utf-8", errors="replace")
-        meta, has_frontmatter = _parse_frontmatter(text)
+        meta, has_frontmatter = care_frontmatter(text)
         identity = card_identity(meta, rel)
         card_id = identity.card_id
         by_id.setdefault(card_id, []).append(rel)
@@ -1264,7 +1263,7 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
             text = read_text_nofollow(path)
         except OSError:
             continue
-        meta, has_frontmatter = _parse_frontmatter(text)
+        meta, has_frontmatter = care_frontmatter(text)
         if not has_frontmatter:
             skipped_no_frontmatter += 1
             continue
@@ -1328,7 +1327,7 @@ def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
 
     path = target / candidate["file"]
     text = read_text_nofollow(path)
-    meta, has_frontmatter = _parse_frontmatter(text)
+    meta, has_frontmatter = care_frontmatter(text)
     # The card may have changed since the candidate pass, so decide each field again.
     fields = fields_still_needed(meta, candidate["file"], candidate, text) if has_frontmatter else {}
     lines = text.split("\n")

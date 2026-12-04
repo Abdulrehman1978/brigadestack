@@ -70,23 +70,11 @@ IN_PLACE = [
         1,
         id="empty-freshness-key",
     ),
-    pytest.param(
-        f"last_reviewed: {REVIEWED}\nfresh_until: junk\n",
-        f"last_reviewed: {REVIEWED}\nfresh_until: {FRESH}\n",
-        1,
-        id="malformed-freshness-key",
-    ),
-    pytest.param(
-        f"last_reviewed: {REVIEWED}\nexpires_at: junk\n",
-        f"last_reviewed: {REVIEWED}\nexpires_at: {FRESH}\n",
-        1,
-        id="malformed-freshness-alias",
-    ),
 ]
 
 
 @pytest.mark.parametrize("extra,after,passes", IN_PLACE)
-def test_repair_replaces_an_empty_or_malformed_key_in_place(tmp_path, extra, after, passes):
+def test_repair_replaces_an_empty_key_in_place(tmp_path, extra, after, passes):
     path = write_card(tmp_path, extra)
     for _ in range(passes):
         assert repair(tmp_path)["applied"] == 1
@@ -99,7 +87,7 @@ def test_repair_replaces_an_empty_or_malformed_key_in_place(tmp_path, extra, aft
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize("final_newline", [True, False], ids=["trailing-newline", "no-trailing-newline"])
 def test_undo_of_an_in_place_replacement_restores_the_original_bytes(tmp_path, newline, final_newline):
-    extra = "last_reviewed:\ncreated: 2026-01-01\nfresh_until: junk\n"
+    extra = "last_reviewed:\ncreated: 2026-01-01\nfresh_until:\n"
     path = write_card(tmp_path, extra, newline=newline, final_newline=final_newline)
     before = path.read_bytes()
     assert before == expected_bytes(extra, newline=newline, final_newline=final_newline)
@@ -171,3 +159,28 @@ def test_a_valid_date_with_an_inline_comment_is_not_repaired(tmp_path):
     before = path.read_bytes()
     assert repair(tmp_path)["applied"] == 0
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        f"last_reviewed: {REVIEWED}\nfresh_until: junk\n",
+        f"last_reviewed: {REVIEWED}\nfresh_until: soon\n",
+        f"last_reviewed: {REVIEWED}\nexpires: never\n",
+        f"last_reviewed: {REVIEWED}\nexpires_at: junk\n",
+        f"last_reviewed: {REVIEWED}\nfreshness_until: '2026-13-45'\n",
+    ],
+)
+def test_a_non_empty_freshness_value_that_is_not_a_date_is_refused_and_left_byte_identical(tmp_path, extra):
+    path = write_card(tmp_path, extra)
+    before = path.read_bytes()
+    result = repair(tmp_path)
+    assert result["applied"] == 0
+    assert result["skipped"] >= 1
+    # The plan already blocks the item, so apply reports the generic reason. The specific one is below.
+    assert result["reasons"] == {"blocked": result["skipped"]}
+    assert path.read_bytes() == before
+    assert not [d for d in journal.entries(tmp_path) if d.kind == "fix"]
+    item = {"card_file": "memory/cards/a.md", "issue_type": "missing-freshness"}
+    with pytest.raises(fixes.FixRefused, match="^requires-operator-freshness-date$"):
+        fixes.prepare(tmp_path, care._config_or_default(tmp_path), item, TODAY)

@@ -10,8 +10,16 @@ from datetime import date
 
 import pytest
 
+from tests.memory_read_fixtures import automatic_archive_test_mode as automatic_archive_test_mode
+from tests.memory_read_fixtures import coverage
+from tests.memory_read_fixtures import signed_memory_authority as signed_memory_authority
+from tests.memory_read_fixtures import windows_scheduler as windows_scheduler
+
 from brigade import memory_care_fixes as fixes
+from brigade import memory_care_retire as retire
+from brigade import memory_care_tend as tend
 from brigade import memory_cmd
+from brigade.memory_care_frontmatter import care_frontmatter
 
 CARD_ID = "card-11111111-1111-4111-8111-111111111111"
 EXISTING_KEYS = {"topic": "case", "confidence": "high", "evidence": "[README.md]"}
@@ -41,7 +49,7 @@ def assert_written_cleanly(path):
     """No key twice, and no freshness date earlier than the review date."""
     keys = [line.split(":", 1)[0] for line in frontmatter(path) if ":" in line]
     assert len(keys) == len(set(keys)), keys
-    meta, _ = memory_cmd._parse_frontmatter(path.read_text(encoding="utf-8"))
+    meta, _ = care_frontmatter(path.read_text(encoding="utf-8"))
     reviewed = memory_cmd.first_review_date(meta)
     fresh = memory_cmd._parse_date(memory_cmd._frontmatter_value(meta, *memory_cmd.FRESHNESS_KEYS))
     assert reviewed is not None and fresh is not None and fresh >= reviewed
@@ -56,13 +64,11 @@ def assert_written_cleanly(path):
         ("last_reviewed_at:\ncreated: 2026-01-01\n", "last_reviewed_at"),
         ("last_verified:\n", "last_verified"),
         ("last_reviewed: 2026-11-01\nfresh_until:\n", "fresh_until"),
-        ("last_reviewed: 2026-11-01\nfresh_until: junk\n", "fresh_until"),
-        ("created: 2026-01-01\nfresh_until: junk\n", "fresh_until"),
-        ("created: 2026-01-01\nexpires_at: junk\n", "expires_at"),
+        ("created: 2026-01-01\nexpires_at:\n", "expires_at"),
         ("last_reviewed: 2026-11-01\nfresh_until: 2026-11-01 # note\n", None),
     ],
 )
-def test_backfill_replaces_an_empty_or_malformed_key_in_place(tmp_path, capsys, extra, replaced):
+def test_backfill_replaces_an_empty_key_in_place(tmp_path, capsys, extra, replaced):
     path = write_card(tmp_path, extra)
     before = frontmatter(path)
     payload = backfill(tmp_path, capsys)
@@ -209,8 +215,8 @@ VALUES = [
 
 
 @pytest.mark.parametrize("raw,expected", VALUES)
-def test_scan_parser_strips_an_inline_comment(raw, expected):
-    meta, ok = memory_cmd._parse_frontmatter(f"---\nlast_reviewed: {raw}\n---\nBody.\n")
+def test_care_parse_strips_an_inline_comment(raw, expected):
+    meta, ok = care_frontmatter(f"---\nlast_reviewed: {raw}\n---\nBody.\n")
     assert ok and meta["last_reviewed"] == expected
 
 
@@ -222,7 +228,7 @@ def test_fix_parser_strips_an_inline_comment(raw, expected):
 @pytest.mark.parametrize("raw", [value for value, _ in VALUES])
 def test_both_parsers_read_the_same_value(raw):
     text = f"---\nlast_reviewed: {raw}\n---\nBody.\n"
-    scanned, _ = memory_cmd._parse_frontmatter(text)
+    scanned, _ = care_frontmatter(text)
     assert scanned["last_reviewed"] == fixes.plain_frontmatter(text)["last_reviewed"]
 
 
@@ -236,20 +242,21 @@ def test_both_parsers_read_the_same_value(raw):
         ("summary: one # two", "summary", "one # two"),
     ],
 )
-def test_the_comment_rule_does_not_change_what_search_and_recall_read(line, key, expected):
+@pytest.mark.parametrize("parse", [memory_cmd._parse_frontmatter, care_frontmatter], ids=["default", "care"])
+def test_the_comment_rule_does_not_change_what_search_and_recall_read(parse, line, key, expected):
     # Search, recall and the hub's lexical scorer read these fields through the same parser,
     # and the hub is pinned to it. Only the date keys that memory care reads get the rule.
-    meta, _ = memory_cmd._parse_frontmatter(f"---\n{line}\n---\nBody.\n")
+    meta, _ = parse(f"---\n{line}\n---\nBody.\n")
     assert meta[key] == expected
 
 
 @pytest.mark.parametrize("key", ["last_reviewed", "last_reviewed_at", "reviewed_at", "last_verified"])
 @pytest.mark.parametrize("raw", ["2026-01-01 # ok", "2026-01-01\t# ok", "'2026-01-01' # ok"])
 def test_every_review_freshness_and_created_key_takes_the_comment_rule(key, raw):
-    meta, _ = memory_cmd._parse_frontmatter(f"---\n{key}: {raw}\n---\nBody.\n")
+    meta, _ = care_frontmatter(f"---\n{key}: {raw}\n---\nBody.\n")
     assert memory_cmd._parse_date(meta[key]) == date(2026, 1, 1)
     for other in ("fresh_until", "expires_at", "expires", "freshness_until", "created"):
-        meta, _ = memory_cmd._parse_frontmatter(f"---\n{other}: {raw}\n---\nBody.\n")
+        meta, _ = care_frontmatter(f"---\n{other}: {raw}\n---\nBody.\n")
         assert memory_cmd._parse_date(meta[other]) == date(2026, 1, 1)
 
 
@@ -266,7 +273,7 @@ def test_every_review_freshness_and_created_key_takes_the_comment_rule(key, raw)
 def test_a_hash_inside_quotes_or_glued_to_a_value_is_never_cut(raw, kept):
     for key in ("last_reviewed", "fresh_until", "created"):
         text = f"---\n{key}: {raw}\n---\nBody.\n"
-        scanned, _ = memory_cmd._parse_frontmatter(text)
+        scanned, _ = care_frontmatter(text)
         assert scanned[key] == kept
         assert fixes.plain_frontmatter(text)[key] == kept
         # The value is judged the way it was before: it is not a date, and it is not shortened to one.
@@ -276,7 +283,7 @@ def test_a_hash_inside_quotes_or_glued_to_a_value_is_never_cut(raw, kept):
 def test_a_quoted_comment_lookalike_stays_a_malformed_review_date():
     from brigade.memory_care_dates import has_malformed_review_date
 
-    meta, _ = memory_cmd._parse_frontmatter('---\nlast_reviewed: "2026-01-01 # not a comment"\n---\nBody.\n')
+    meta, _ = care_frontmatter('---\nlast_reviewed: "2026-01-01 # not a comment"\n---\nBody.\n')
     assert has_malformed_review_date(meta)
 
 
@@ -446,3 +453,51 @@ def test_a_crlf_card_with_an_empty_freshness_key_comes_back_crlf_with_only_that_
     payload = backfill(tmp_path, capsys)
     assert payload["written_count"] == 1 and payload["skipped_no_frontmatter"] == 0
     assert path.read_bytes() == before.replace(b"fresh_until:\r\n", b"fresh_until: 2027-01-30\r\n")
+
+
+def test_the_default_parse_leaves_a_date_comment_unparsed_as_on_main():
+    # The default parser feeds retirement, search and the hub's lexical scorer, so it never
+    # takes the comment rule. Only the care wrapper does.
+    text = "---\nexpires_at: 2026-01-01 # n\nlast_reviewed: 2026-01-01 # ok\n---\nBody.\n"
+    default, _ = memory_cmd._parse_frontmatter(text)
+    assert default["expires_at"] == "2026-01-01 # n"
+    assert default["last_reviewed"] == "2026-01-01 # ok"
+    assert memory_cmd._parse_date(default["expires_at"]) is None
+    care, _ = care_frontmatter(text)
+    assert care["expires_at"] == "2026-01-01" and care["last_reviewed"] == "2026-01-01"
+
+
+def test_a_date_with_an_inline_comment_is_not_a_retire_candidate(tmp_path):
+    # Retirement reads expiry through the default parse, which does not strip a comment, so a
+    # commented date is not a date here. Memory care's own comment rule must not widen retirement.
+    path = tmp_path / "memory/cards/old.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\ncard_id: old\nexpires_at: 2026-01-01 # n\n---\nEnded\n")
+    coverage(tmp_path, date(2026, 1, 1), date(2026, 11, 12))
+    cfg, tc = memory_cmd.MemoryCareConfig(), tend.TendConfig()
+    assert retire.plan(tmp_path, cfg, tc, today=date(2026, 11, 12))["candidates"] == []
+    path.write_text("---\ncard_id: old\nexpires_at: 2026-01-01\n---\nEnded\n")
+    assert len(retire.plan(tmp_path, cfg, tc, today=date(2026, 11, 12))["candidates"]) == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "last_reviewed: 2026-11-01\nfresh_until: junk\n",
+        "last_reviewed: 2026-11-01\nfresh_until: soon\n",
+        "created: 2026-01-01\nfresh_until: junk\n",
+        "created: 2026-01-01\nexpires: never\n",
+        "created: 2026-01-01\nexpires_at: junk\n",
+        "created: 2026-01-01\nfreshness_until: '2026-13-45'\n",
+    ],
+)
+def test_a_non_empty_freshness_value_that_is_not_a_date_is_refused_and_left_byte_identical(tmp_path, capsys, extra):
+    path = write_card(tmp_path, extra)
+    before = path.read_bytes()
+    payload = backfill(tmp_path, capsys)
+    # Not rewritten in place, and no second freshness line is appended either.
+    assert payload["written_count"] == 0
+    assert payload["skipped_unsafe_frontmatter"] == 1
+    assert path.read_bytes() == before
+    # The dry run reports the same card as unsafe, so the plan matches what apply does.
+    assert backfill(tmp_path, capsys, apply=False)["skipped_unsafe_frontmatter"] == 1

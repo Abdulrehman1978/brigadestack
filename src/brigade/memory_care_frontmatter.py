@@ -27,7 +27,8 @@ FIELD_KEYS: dict[str, tuple[str, ...]] = {"last_reviewed": REVIEW_DATE_KEYS, "fr
 # fields that search and recall read (title, tags, id, summary) parse exactly as they always did.
 COMMENT_DATE_KEYS = (*REVIEW_DATE_KEYS, *FRESHNESS_KEYS, "created")
 # These are filled only while empty. A non-empty value is someone's own, so it is never replaced.
-FILL_ONLY_EMPTY = ("id", "fingerprint")
+# For fresh_until a non-empty value that reaches the writer is one that is not a date, such as "never".
+FILL_ONLY_EMPTY = ("id", "fingerprint", "fresh_until")
 # Two keys from one group in a card are one field written twice.
 _ALIAS_GROUPS = (frozenset(LEGACY_REVIEW_DATE_KEYS), frozenset(FRESHNESS_KEYS))
 
@@ -76,6 +77,27 @@ def date_value(key: str, value: str) -> str:
     return strip_inline_comment(value) if key in COMMENT_DATE_KEYS else value
 
 
+def care_frontmatter(text: str) -> tuple[dict[str, Any], bool]:
+    """Card frontmatter as memory care reads it: the default parse, with the comment rule on date keys.
+
+    The default parser feeds search, recall and the hub's lexical scorer, so it stays as it is.
+    Scan, plan and backfill call this instead. It strips the comment from each date key's line,
+    then hands the text to the default parser, so every other field parses exactly as before.
+    """
+    from .memory_cmd import _parse_frontmatter
+
+    if text.startswith("---\n"):
+        lines = text.splitlines()
+        for index in range(1, len(lines)):
+            if lines[index].strip() == "---":
+                break
+            key, colon, value = lines[index].partition(":")
+            if colon:
+                lines[index] = f"{key}:{date_value(key.strip(), value.strip())}"
+        text = "\n".join(lines)
+    return _parse_frontmatter(text)
+
+
 def closing_index(lines: list[str]) -> int:
     """Index of the line that closes the leading frontmatter block."""
     return next(i for i, line in enumerate(lines[1:], start=1) if line.strip() == "---")
@@ -106,7 +128,7 @@ def write_fields(lines: list[str], closing: int, fields: dict[str, str]) -> list
     inserted before the closing fence. Every other line stays as it was. None
     means the card already holds duplicate keys, the line to replace is nested,
     continued onto later lines or spelled in another case, or an ``id`` or
-    ``fingerprint`` line already holds a value.
+    ``fingerprint`` or ``fresh_until`` line already holds a value.
     """
     if has_duplicate_keys(lines[1:closing]):
         return None
