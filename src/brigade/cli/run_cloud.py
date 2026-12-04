@@ -631,15 +631,14 @@ def dispatch(args) -> int:
         provider_tasks = cloud_tracker._legacy_provider_tasks(observations)  # noqa: SLF001 - compatibility projection
         cursor_wired = observations["cursor-cloud"].configured
         hub_leases: list[dict[str, Any]] = []
-        if not capability_failed:
-            try:
-                snapshot = fleet_client.fetch_cloud()
-                leases = snapshot.get("leases")
-                if isinstance(leases, list):
-                    hub_leases = leases
-            except fleet_client.FleetClientError:
-                # No hub configured or unreachable: keep sync purely observational.
-                pass
+        try:
+            snapshot = fleet_client.fetch_cloud()
+            leases = snapshot.get("leases")
+            if isinstance(leases, list):
+                hub_leases = leases
+        except fleet_client.FleetClientError:
+            # No hub configured or unreachable: keep sync purely observational.
+            pass
         payload = cloud_tracker.sync_payload(
             target,
             now=inventory_started,

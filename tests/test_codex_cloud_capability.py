@@ -1,6 +1,8 @@
 """Offline coverage for the legacy Codex Cloud capability boundary."""
 
 import json
+import os
+import stat
 
 import pytest
 
@@ -383,7 +385,6 @@ def test_sync_probe_failure_preserves_registry_bytes(monkeypatch, tmp_path, caps
     intent = cloud_tracker.register(
         tmp_path, provider="codex-cloud", label="pending", launch_tag="brigade-launch-" + "a" * 32
     )
-    cloud_tracker.register(tmp_path, provider="cursor-cloud", task_id="cursor_example", label="Cursor")
     registry = cloud_tracker.load_registry(tmp_path)
     registry["entries"][0]["launch_candidate_id"] = "task_candidate"
     cloud_tracker.save_registry(tmp_path, registry)
@@ -399,13 +400,9 @@ def test_sync_probe_failure_preserves_registry_bytes(monkeypatch, tmp_path, caps
         calls.append("track candidate")
         return "tracking-failed", intent
 
-    def fetch():
-        calls.append("fetch leases")
-        return {"leases": []}
-
     monkeypatch.setattr(proc, "run", run)
     monkeypatch.setattr(codex_cloud, "_finish_launch_intent", track)
-    monkeypatch.setattr(fleet_client, "fetch_cloud", fetch)
+    monkeypatch.setattr(fleet_client, "fetch_cloud", lambda: {"leases": []})
     monkeypatch.setattr(
         cloud_tracker,
         "_cursor_cloud_observation",
@@ -471,3 +468,145 @@ def test_exhausted_worker_budget_overrides_failed_probe(monkeypatch, tmp_path):
     assert not result.ok
     assert result.failure_kind == "provider-timeout"
     assert result.timed_out
+
+
+@pytest.mark.real_codex_cloud
+@pytest.mark.parametrize(
+    ("help_result", "reason"),
+    [
+        (proc.Result(127, "", "", launch_failed=True), "codex-cloud-unavailable"),
+        (proc.Result(126, "", ""), "provider-unavailable"),
+        (proc.Result(127, "", ""), "provider-missing"),
+        (proc.Result(1, "", "Not logged in"), "auth-failure"),
+        (proc.Result(124, "", ""), "provider-timeout"),
+        (proc.Result(1, "", "Provider error"), "provider-error"),
+        (
+            proc.Result(0, "Commands:\n  exec  Run Codex\n  cloud  Browse tasks\n  login  Manage login\n", ""),
+            "codex-cloud-unavailable",
+        ),
+    ],
+    ids=["unavailable", "exit-126", "exit-127", "auth", "timeout", "provider-error", "retired-during-list"],
+)
+def test_sync_keeps_cursor_leases_and_inventory_current_when_codex_fails(
+    monkeypatch,
+    tmp_path,
+    capsys,
+    help_result,
+    reason,
+):
+    cloud_tracker.register(tmp_path, provider="codex-cloud", label="pending", launch_tag="brigade-launch-" + "a" * 32)
+    cloud_tracker.register(
+        tmp_path, provider="codex-cloud", task_id="task_codex", label="Codex", lease_holder="codex-fixture"
+    )
+    for task_id in ("cursor_running", "cursor_completed"):
+        cloud_tracker.register(tmp_path, provider="cursor-cloud", task_id=task_id, label=task_id, lease_holder=task_id)
+    previous_seen = "2026-01-01T00:00:00Z"
+    registry = cloud_tracker.load_registry(tmp_path)
+    registry["entries"][0]["launch_candidate_id"] = "task_candidate"
+    for entry in registry["entries"][1:]:
+        entry["last_seen_at"] = previous_seen
+    cloud_tracker.save_registry(tmp_path, registry)
+
+    def codex_entries_bytes():
+        entries = cloud_tracker.load_registry(tmp_path)["entries"]
+        return json.dumps([entry for entry in entries if entry["provider"] == "codex-cloud"], sort_keys=True).encode()
+
+    before_codex = codex_entries_bytes()
+    lease_calls = []
+    provider_commands = []
+
+    def run(argv, **kwargs):
+        provider_commands.append(argv[:3])
+        if argv == ["codex", "--help"]:
+            return help_result
+        assert help_result.code == 0
+        assert argv[:3] == ["codex", "cloud", "list"]
+        if "--cursor" not in argv:
+            return proc.Result(0, '{"tasks":[{"id":"task_codex","status":"running"}],"cursor":"next"}', "")
+        return proc.Result(2, "", "error: unrecognized subcommand 'cloud'\r\n")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Codex launch reconciliation or lease bind ran after capability failure")
+
+    def fetch():
+        lease_calls.append(("fetch", None))
+        return {
+            "leases": [
+                {"lease_id": "codex-lease", "provider": "codex", "provider_task_id": "task_codex"},
+                {"lease_id": "running-lease", "provider": "cursor", "provider_task_id": "cursor_running"},
+                {"lease_id": "completed-lease", "provider": "cursor", "provider_task_id": "cursor_completed"},
+            ]
+        }
+
+    def renew(lease_id, **kwargs):
+        lease_calls.append(("renew", lease_id))
+        return fleet_client.CloudDecision(True, "ok")
+
+    def release(lease_id, **kwargs):
+        lease_calls.append(("release", lease_id))
+        return fleet_client.CloudDecision(True, "ok")
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(codex_cloud, "reconcile_launches", unexpected)
+    monkeypatch.setattr(fleet_client, "bind_cloud", unexpected)
+    monkeypatch.setattr(fleet_client, "fetch_cloud", fetch)
+    monkeypatch.setattr(fleet_client, "renew_cloud", renew)
+    monkeypatch.setattr(fleet_client, "release_cloud", release)
+    monkeypatch.setattr(
+        cloud_tracker,
+        "_cursor_cloud_observation",
+        lambda *args, **kwargs: cloud_tracker.ProviderObservation(
+            True,
+            True,
+            None,
+            {"cursor_running": {"state": "running"}, "cursor_completed": {"state": "completed"}},
+            True,
+        ),
+    )
+    monkeypatch.setattr(cloud_tracker, "observe_github", lambda *args, **kwargs: {})
+
+    assert cli.main(["run", "cloud", "sync", "--target", str(tmp_path), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert lease_calls == [("fetch", None), ("renew", "running-lease"), ("release", "completed-lease")]
+    assert codex_entries_bytes() == before_codex
+    entries = cloud_tracker.load_registry(tmp_path)["entries"]
+    assert all(entry["last_seen_at"] > previous_seen for entry in entries if entry["provider"] == "cursor-cloud")
+    assert payload["sources"]["codex-cloud"]["reason"] == reason
+    assert "launch_intents" not in payload
+    assert provider_commands == (
+        [["codex", "--help"], ["codex", "cloud", "list"], ["codex", "cloud", "list"]]
+        if help_result.code == 0
+        else [["codex", "--help"]]
+    )
+
+
+@pytest.mark.parametrize("propagate_stat_error", [False, True], ids=["native-path", "raising-path"])
+def test_probe_reports_inaccessible_working_directory(monkeypatch, tmp_path, propagate_stat_error):
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("requires unprivileged POSIX directory traversal permissions")
+    parent = tmp_path / "parent"
+    cwd = parent / "checkout"
+    cwd.mkdir(parents=True)
+
+    class StatCheckingPath(type(tmp_path)):
+        def is_dir(self):
+            # Emulate pathlib versions that propagate a real stat permission error.
+            return stat.S_ISDIR(self.stat().st_mode)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("inaccessible directory reached the CLI")
+
+    monkeypatch.setattr(proc, "run", unexpected)
+    parent.chmod(0)
+    try:
+        try:
+            cwd.stat()
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("this filesystem or process can traverse a mode-000 directory")
+        if propagate_stat_error:
+            cwd = StatCheckingPath(cwd)
+        assert codex_cloud_capability.probe(cwd=cwd) == "provider-config"
+    finally:
+        parent.chmod(0o700)

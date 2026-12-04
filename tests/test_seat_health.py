@@ -792,3 +792,15 @@ def test_model_listing_failure_detail_redacts_seat_ref_value(monkeypatch, tmp_pa
     assert check.status == "degraded"
     assert "listing unavailable: [LISTING_TOKEN]; source=synthetic-source" in check.detail
     assert synthetic_value not in check.detail
+
+
+def test_codex_cloud_provider_config_failure_requires_remediation(monkeypatch):
+    seat = roster.Agent("cloud", "codex-cloud:configured", "worker")
+    roster_value = roster.Roster("primary", {"primary": _roster().agents["primary"], "cloud": seat})
+    monkeypatch.setattr(seat_health.codex_cloud_capability, "probe", lambda **kwargs: "provider-config")
+    result = SeatHealthProbe().probe(seat, roster_value)
+    assert result.status == "unhealthy"
+    assert result.failure is not None
+    assert result.failure.cause_code == "provider-config"
+    assert result.failure.failure_class.value == "configuration-invalid"
+    assert result.failure.retry.value == "after-remediation"

@@ -1006,7 +1006,12 @@ def _record_inventory(
         for entry in registry["entries"]:
             observation = observations.get(entry.get("provider"))
             task_id = entry.get("task_id")
-            if observation is None or not task_id or entry.get("provider") not in {"codex-cloud", "cursor-cloud"}:
+            if (
+                observation is None
+                or observation.capability_failed
+                or not task_id
+                or entry.get("provider") not in {"codex-cloud", "cursor-cloud"}
+            ):
                 continue
             previous = _parse_time(entry.get("inventory_observed_at"))
             dispatched = _parse_time(entry.get("dispatched_at"))
@@ -1063,9 +1068,7 @@ def sync_payload(
     observed = now or datetime.now(timezone.utc)
     if observed.tzinfo is None:
         observed = observed.replace(tzinfo=timezone.utc)
-    codex_observation = (provider_observations or {}).get("codex-cloud")
-    capability_failed = codex_observation is not None and codex_observation.capability_failed
-    if provider_observations and not capability_failed:
+    if provider_observations:
         _record_inventory(target, provider_observations, observed, reconciled_codex_tasks)
     status = status_payload(
         target,
@@ -1075,7 +1078,16 @@ def sync_payload(
         cursor_wired=cursor_wired,
         provider_observations=provider_observations,
     )
-    hub_leases = hub_leases if not capability_failed and isinstance(hub_leases, list) else []
+    hub_leases = hub_leases if isinstance(hub_leases, list) else []
+    codex_observation = (provider_observations or {}).get("codex-cloud")
+    lease_providers = _READABLE_PROVIDERS
+    if codex_observation is not None:
+        if codex_observation.capability_failed:
+            # Restore Cursor upkeep while keeping the other providers observational.
+            lease_providers = frozenset({"cursor-cloud"})
+            hub_leases = [lease for lease in hub_leases if lease.get("provider") == "cursor"]
+        elif not codex_observation.reachable:
+            lease_providers = lease_providers - {"codex-cloud"}
 
     active: list[dict[str, Any]] = []
     terminal: list[dict[str, Any]] = []
@@ -1092,9 +1104,8 @@ def sync_payload(
     renewed: list[dict[str, Any]] = []
     released: list[dict[str, Any]] = []
     needs_you: list[dict[str, Any]] = []
-    codex_reachable = codex_observation is None or codex_observation.reachable
     for row in active:
-        if row.get("provider") == "codex-cloud" and not codex_reachable:
+        if row.get("provider") not in lease_providers:
             continue
         task_id = row.get("task_id")
         if not isinstance(task_id, str):
@@ -1113,7 +1124,7 @@ def sync_payload(
             except Exception as exc:  # noqa: BLE001 - sync must stay bounded
                 needs_you.append({"id": row.get("id"), "detail": f"hub lease renewal failed: {type(exc).__name__}"})
     for row in terminal:
-        if row.get("provider") == "codex-cloud" and not codex_reachable:
+        if row.get("provider") not in lease_providers:
             continue
         # Release a matching hub lease when a terminal observation is known and a
         # lease id is present. Failures are recorded, not rethrown; no Needs You row

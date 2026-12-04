@@ -1009,6 +1009,7 @@ def _failure_for(check: SeatHealthCheck) -> WorkerFailure:
     mapping = {
         "missing-executable": FailureClass.EXECUTABLE_UNAVAILABLE,
         codex_cloud_capability.UNAVAILABLE: FailureClass.EXECUTABLE_UNAVAILABLE,
+        "provider-config": FailureClass.CONFIGURATION_INVALID,
         "provider-timeout": FailureClass.TIMEOUT,
         "auth-failure": FailureClass.AUTH_REQUIRED,
         "auth-required": FailureClass.AUTH_REQUIRED,

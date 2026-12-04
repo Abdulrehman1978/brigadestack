@@ -52,6 +52,13 @@ def failure_detail(reason: str) -> str:
     return UNAVAILABLE_DETAIL if reason == UNAVAILABLE else f"Codex Cloud lane check failed ({reason})"
 
 
+def _cwd_available(cwd: Path | None) -> bool:
+    try:
+        return cwd is None or cwd.is_dir()
+    except OSError:
+        return False
+
+
 def probe(
     *,
     executable: str | None = "codex",
@@ -65,7 +72,7 @@ def probe(
         return UNAVAILABLE
     if timeout <= 0:
         return "provider-timeout"
-    if cwd is not None and not cwd.is_dir():
+    if not _cwd_available(cwd):
         return "provider-config"
     # Root help cannot interpret a missing subcommand as an interactive prompt.
     try:
@@ -77,12 +84,12 @@ def probe(
             process_registry=process_registry,
         )
     except FileNotFoundError:
-        return "provider-config" if cwd is not None and not cwd.is_dir() else UNAVAILABLE
+        return "provider-config" if not _cwd_available(cwd) else UNAVAILABLE
     except TimeoutError:
         return "provider-timeout"
     except OSError:
         return "provider-error"
-    if result.code == 127 and result.launch_failed and cwd is not None and not cwd.is_dir():
+    if result.code == 127 and result.launch_failed and not _cwd_available(cwd):
         return "provider-config"
     if failed_output(result):
         return failure_reason(result)
