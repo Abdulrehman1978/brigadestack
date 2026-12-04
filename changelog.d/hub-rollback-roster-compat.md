@@ -1,0 +1,1 @@
+- The Hub rollback check also runs the v51 roster compatibility tests.
