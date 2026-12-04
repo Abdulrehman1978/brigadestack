@@ -14,6 +14,28 @@ The receipt records the command, exit status, log paths, and the fingerprint of 
 
 ![A check record showing the command, exit code, log paths, and tree fingerprint](assets/readme-check-record.svg)
 
+## How a check counts
+
+A receipt counts when the run finished on a stable tree and, if the repository declares a required check, the run meets that check. [The local verify gate](#the-local-verify-gate) and [Limits](#limits) give the full rules.
+
+```mermaid
+flowchart TD
+    A["brigade work verify run records the<br/>command, exit code, session and tree"] --> B{"Run completed and tree<br/>unchanged while it ran?"}
+    B -->|no| X["Receipt does not count"]
+    B -->|yes| C{"Repository declares a<br/>required check?"}
+    C -->|no| E["Receipt counts<br/>(audit-only repository)"]
+    C -->|yes| D{"Run meets the declared<br/>required check?"}
+    D -->|no| X
+    D -->|yes| G["Receipt counts"]
+    E --> S["Stop hook, strict mode only:<br/>same session and target,<br/>started after the last write"]
+    G --> S
+    G --> P["Push check, declared check only:<br/>a receipt for the pushed tree;<br/>warn mode advises, enforce mode blocks"]
+```
+
+With plan coverage off, a completed manifest run on a stable tree also counts, as [Limits](#limits) notes.
+
+Required CI is separate. No code compares a local receipt with the `ci-gate` result. [`brigade work verify ci`](verify-ci.md) reads that result for `HEAD` and records it under `.brigade/work/verify-ci/`.
+
 ## The local verify gate
 
 A strict Claude Stop hook checks for a completed verify receipt from the same

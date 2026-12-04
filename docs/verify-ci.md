@@ -44,3 +44,5 @@ Limits:
   `gh api --slurp`. An older version is reported as `unknown`.
 - The check is read from the `origin` remote. In a fork checkout, where the
   required check ran on the upstream repository, the result is `unknown`.
+
+For how this record relates to local receipts, see [How a check counts](verify-gate.md#how-a-check-counts).
