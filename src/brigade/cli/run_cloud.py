@@ -602,7 +602,7 @@ def dispatch(args) -> int:
         return 0
 
     if command == "sync":
-        from .. import codex_cloud, codex_cloud_capability, fleet_client
+        from .. import codex_cloud, fleet_client
 
         if args.codex_leases_only:
             # Scheduled maintenance has a fixed budget and only touches bound leases.
@@ -621,11 +621,8 @@ def dispatch(args) -> int:
         inventory_started = datetime.now(timezone.utc)
         observations, github = cloud_tracker.observe_provider_details(target)
         codex_observation = observations.get("codex-cloud")
-        launch_intents = (
-            []
-            if codex_observation and codex_observation.reason == codex_cloud_capability.UNAVAILABLE
-            else codex_cloud.reconcile_launches(target)
-        )
+        capability_failed = codex_observation is not None and codex_observation.capability_failed
+        launch_intents = [] if capability_failed else codex_cloud.reconcile_launches(target)
         reconciled_codex_tasks = frozenset(
             row["task_id"]
             for row in launch_intents
@@ -634,14 +631,15 @@ def dispatch(args) -> int:
         provider_tasks = cloud_tracker._legacy_provider_tasks(observations)  # noqa: SLF001 - compatibility projection
         cursor_wired = observations["cursor-cloud"].configured
         hub_leases: list[dict[str, Any]] = []
-        try:
-            snapshot = fleet_client.fetch_cloud()
-            leases = snapshot.get("leases")
-            if isinstance(leases, list):
-                hub_leases = leases
-        except fleet_client.FleetClientError:
-            # No hub configured or unreachable: keep sync purely observational.
-            pass
+        if not capability_failed:
+            try:
+                snapshot = fleet_client.fetch_cloud()
+                leases = snapshot.get("leases")
+                if isinstance(leases, list):
+                    hub_leases = leases
+            except fleet_client.FleetClientError:
+                # No hub configured or unreachable: keep sync purely observational.
+                pass
         payload = cloud_tracker.sync_payload(
             target,
             now=inventory_started,

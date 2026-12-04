@@ -3020,3 +3020,21 @@ def test_missing_prepared_commit_requires_available_cli_to_rebuild(interrupted_p
     assert refusal.value.reason == "codex-cloud-unavailable"
     assert cloud_tracker.load_registry(caller)["entries"][0]["landing_commit"] == entry["landing_commit"]
     assert not any(argv[0] == "codex" for argv, _ in calls[before:])
+
+
+def test_probe_refusal_preserves_saved_workspace_without_commit(landing, monkeypatch):
+    caller, state, _ = landing
+    root = state["runtime"] / "brigade-cloud-land-retry"
+    root.mkdir(mode=0o700)
+    saved_artifact = root / "saved.txt"
+    saved_artifact.write_text("existing landing evidence\n", encoding="utf-8")
+    (entry,) = cloud_tracker.load_registry(caller)["entries"]
+    codex_cloud_land._update(caller, entry, landing_workspace=str(root))
+    monkeypatch.setattr(codex_cloud_capability, "probe", lambda **kwargs: codex_cloud_capability.UNAVAILABLE)
+
+    with pytest.raises(codex_cloud_land.LandError, match="Codex Cloud lane unavailable"):
+        codex_cloud_land.land(caller, "task_example", 2473)
+
+    assert root.is_dir()
+    assert saved_artifact.read_text(encoding="utf-8") == "existing landing evidence\n"
+    assert cloud_tracker.load_registry(caller)["entries"][0]["landing_workspace"] == str(root)

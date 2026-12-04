@@ -14,7 +14,7 @@ _AUTH_FAILURE = re.compile(
     r"(?:\bnot (?:logged|signed) in\b|\bsign[- ]?in\b|\bauthentication\b|\bunauthorized\b|\b401\b)",
     re.IGNORECASE,
 )
-_RETIRED_COMMAND = re.compile(r"(?im)^(?:error: *)?unrecognized subcommand 'cloud'[ \t]*$")
+_RETIRED_COMMAND = re.compile(r"(?im)^(?:error: *)?unrecognized subcommand 'cloud'[ \t]*\r?$")
 _HELP_COMMAND = re.compile(r"^  ([a-z][a-z0-9-]*)(?: {2,}.*)?$")
 
 
@@ -36,15 +36,15 @@ def failed_output(result: proc.Result) -> bool:
 def failure_reason(result: proc.Result) -> str:
     if result.timed_out or result.code == 124:
         return "provider-timeout"
+    output = result.stderr + "\n" + result.stdout
+    if result.code != 0 and _RETIRED_COMMAND.search(output):
+        return UNAVAILABLE
+    if result.code != 0 and not result.launch_failed and auth_failure(output):
+        return "auth-failure"
     if result.code == 127:
         return UNAVAILABLE if result.launch_failed else "provider-missing"
     if result.code == 126:
         return "provider-unavailable"
-    output = result.stderr + "\n" + result.stdout
-    if result.code != 0 and _RETIRED_COMMAND.search(output):
-        return UNAVAILABLE
-    if result.code != 0 and auth_failure(output):
-        return "auth-failure"
     return "provider-error"
 
 
@@ -65,6 +65,8 @@ def probe(
         return UNAVAILABLE
     if timeout <= 0:
         return "provider-timeout"
+    if cwd is not None and not cwd.is_dir():
+        return "provider-config"
     # Root help cannot interpret a missing subcommand as an interactive prompt.
     try:
         result = proc.run(
@@ -75,11 +77,13 @@ def probe(
             process_registry=process_registry,
         )
     except FileNotFoundError:
-        return UNAVAILABLE
+        return "provider-config" if cwd is not None and not cwd.is_dir() else UNAVAILABLE
     except TimeoutError:
         return "provider-timeout"
     except OSError:
         return "provider-error"
+    if result.code == 127 and result.launch_failed and cwd is not None and not cwd.is_dir():
+        return "provider-config"
     if failed_output(result):
         return failure_reason(result)
     # Require recognizable Codex root help before calling the lane retired.

@@ -333,3 +333,141 @@ def test_worker_charges_help_elapsed_to_timeout_budget(monkeypatch, tmp_path, wo
         assert result.ok
         assert hub_checks == ["checked"]
         assert calls == [("help", 3.0), ("exec", 7.75), ("status", 7.75), ("diff", 30.0)]
+
+
+def test_register_recovery_checks_help_before_status(monkeypatch, tmp_path, capsys):
+    cloud_tracker.register(tmp_path, provider="codex-cloud", label="pending", launch_tag="brigade-launch-" + "a" * 32)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return proc.Result(0, "Commands:\n  exec  Run Codex\n  login  Manage login\n", "")
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(codex_cloud, "require_hub_lease_storage", lambda: False)
+    result = cli.main(
+        [
+            "run",
+            "cloud",
+            "register",
+            "--provider",
+            "codex-cloud",
+            "--target",
+            str(tmp_path),
+            "--task-id",
+            "task_example",
+            "--label",
+            "example",
+        ]
+    )
+
+    assert calls == [["codex", "--help"]]
+    assert result == 2
+    assert "Codex Cloud lane unavailable" in capsys.readouterr().err
+
+
+@pytest.mark.real_codex_cloud
+@pytest.mark.parametrize(
+    ("help_result", "reason"),
+    [
+        (proc.Result(127, "", "", launch_failed=True), "codex-cloud-unavailable"),
+        (proc.Result(126, "", ""), "provider-unavailable"),
+        (proc.Result(127, "", ""), "provider-missing"),
+        (proc.Result(1, "", "Not logged in"), "auth-failure"),
+        (proc.Result(124, "", ""), "provider-timeout"),
+        (proc.Result(1, "", "Provider error"), "provider-error"),
+    ],
+    ids=["unavailable", "exit-126", "exit-127", "auth", "timeout", "provider-error"],
+)
+def test_sync_probe_failure_preserves_registry_bytes(monkeypatch, tmp_path, capsys, help_result, reason):
+    intent = cloud_tracker.register(
+        tmp_path, provider="codex-cloud", label="pending", launch_tag="brigade-launch-" + "a" * 32
+    )
+    cloud_tracker.register(tmp_path, provider="cursor-cloud", task_id="cursor_example", label="Cursor")
+    registry = cloud_tracker.load_registry(tmp_path)
+    registry["entries"][0]["launch_candidate_id"] = "task_candidate"
+    cloud_tracker.save_registry(tmp_path, registry)
+    registry_path = cloud_tracker.registry_path(tmp_path)
+    before = registry_path.read_bytes()
+    calls = []
+
+    def run(argv, **kwargs):
+        assert argv == ["codex", "--help"]
+        return help_result
+
+    def track(*args, **kwargs):
+        calls.append("track candidate")
+        return "tracking-failed", intent
+
+    def fetch():
+        calls.append("fetch leases")
+        return {"leases": []}
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(codex_cloud, "_finish_launch_intent", track)
+    monkeypatch.setattr(fleet_client, "fetch_cloud", fetch)
+    monkeypatch.setattr(
+        cloud_tracker,
+        "_cursor_cloud_observation",
+        lambda *args, **kwargs: cloud_tracker.ProviderObservation(
+            True, True, None, {"cursor_example": {"state": "running"}}, True
+        ),
+    )
+    monkeypatch.setattr(cloud_tracker, "observe_github", lambda *args, **kwargs: {})
+    result = cli.main(["run", "cloud", "sync", "--target", str(tmp_path), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert registry_path.read_bytes() == before
+    assert calls == []
+    assert result == 0
+    assert payload["sources"]["codex-cloud"]["reason"] == reason
+    assert payload["sources"]["cursor-cloud"]["reachable"] is True
+
+
+@pytest.mark.parametrize("code", [126, 127])
+def test_started_command_auth_diagnostic_precedes_exit_code(code):
+    assert codex_cloud_capability.failure_reason(proc.Result(code, "", "Not logged in")) == "auth-failure"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        proc.Result(124, "", "Not logged in"),
+        proc.Result(126, "", "Not logged in", timed_out=True),
+    ],
+    ids=["exit-124", "timed-out"],
+)
+def test_auth_diagnostic_does_not_override_timeout(result):
+    assert codex_cloud_capability.failure_reason(result) == "provider-timeout"
+
+
+def test_retired_command_diagnostic_accepts_crlf():
+    result = proc.Result(2, "", "error: unrecognized subcommand 'cloud'\r\n\r\nUsage: codex\r\n")
+    assert codex_cloud_capability.failure_reason(result) == "codex-cloud-unavailable"
+
+
+def test_probe_reports_missing_working_directory_as_provider_config(monkeypatch, tmp_path):
+    def run(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(proc, "run", run)
+    assert codex_cloud_capability.probe(cwd=tmp_path / "missing") == "provider-config"
+
+
+def test_exhausted_worker_budget_overrides_failed_probe(monkeypatch, tmp_path):
+    now = 0.0
+
+    def run(argv, **kwargs):
+        nonlocal now
+        assert argv == ["codex", "--help"]
+        now += 1.0
+        return proc.Result(1, "", "Not logged in")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("exhausted preflight reached admission")
+
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(codex_cloud, "_hub_configured", unexpected)
+    result = codex_cloud.run_cloud_task("test", env_id="example", cwd=tmp_path, timeout=1.0, clock=lambda: now)
+    assert not result.ok
+    assert result.failure_kind == "provider-timeout"
+    assert result.timed_out

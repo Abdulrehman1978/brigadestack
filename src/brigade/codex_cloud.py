@@ -754,6 +754,8 @@ def recover_registered_launch(
     if not tagged and check_title and any(not row.get("launch_candidate_id") for row in pending):
         if parse_task_id(task_id) != task_id:
             raise ValueError("invalid Codex Cloud task ID")
+        if reason := codex_cloud_capability.probe(cwd=target):
+            raise RuntimeError(codex_cloud_capability.failure_detail(reason))
         result = proc.run(["codex", "cloud", "status", task_id], cwd=target, timeout=DEFAULT_LIST_TIMEOUT)
         first_line = result.stdout.partition("\n")[0]
         if result.code not in (0, 1) or _verified_status(first_line) is None:
@@ -1450,7 +1452,7 @@ def run_cloud_task(
     reason = codex_cloud_capability.probe(cwd=cwd, timeout=timeout, process_registry=process_registry)
     # Help shares the submission and polling budget.
     timeout -= clock() - help_started
-    if reason is None and timeout <= 0:
+    if timeout <= 0:
         reason = "provider-timeout"
     if reason:
         return fail_result(

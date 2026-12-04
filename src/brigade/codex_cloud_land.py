@@ -913,11 +913,14 @@ def land(
                 result = _land_locked(
                     target, entry, issue, closes, git, root, repo, canonical, resumed=resumed, publication=publication
                 )
-            except BaseException:
-                # Keep a private workspace only when the registry points at it and a
-                # retry can resume from its recorded commit. Cleanup never replaces
-                # the refusal that is already propagating.
-                if not entry.get("landing_commit") or entry.get("landing_workspace") != str(root):
+            except BaseException as exc:
+                # A saved workspace can resume from its commit or retry after a
+                # capability refusal. Cleanup never replaces the original error.
+                capability_refused = isinstance(exc, LandError) and exc.reason is not None
+                keep_workspace = entry.get("landing_workspace") == str(root) and (
+                    bool(entry.get("landing_commit")) or capability_refused
+                )
+                if not keep_workspace:
                     shutil.rmtree(root, ignore_errors=True)
                     if entry.get("landing_workspace") is not None:
                         try:

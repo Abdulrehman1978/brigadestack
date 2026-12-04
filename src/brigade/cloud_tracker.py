@@ -1063,7 +1063,9 @@ def sync_payload(
     observed = now or datetime.now(timezone.utc)
     if observed.tzinfo is None:
         observed = observed.replace(tzinfo=timezone.utc)
-    if provider_observations:
+    codex_observation = (provider_observations or {}).get("codex-cloud")
+    capability_failed = codex_observation is not None and codex_observation.capability_failed
+    if provider_observations and not capability_failed:
         _record_inventory(target, provider_observations, observed, reconciled_codex_tasks)
     status = status_payload(
         target,
@@ -1073,7 +1075,7 @@ def sync_payload(
         cursor_wired=cursor_wired,
         provider_observations=provider_observations,
     )
-    hub_leases = hub_leases if isinstance(hub_leases, list) else []
+    hub_leases = hub_leases if not capability_failed and isinstance(hub_leases, list) else []
 
     active: list[dict[str, Any]] = []
     terminal: list[dict[str, Any]] = []
@@ -1090,7 +1092,6 @@ def sync_payload(
     renewed: list[dict[str, Any]] = []
     released: list[dict[str, Any]] = []
     needs_you: list[dict[str, Any]] = []
-    codex_observation = (provider_observations or {}).get("codex-cloud")
     codex_reachable = codex_observation is None or codex_observation.reachable
     for row in active:
         if row.get("provider") == "codex-cloud" and not codex_reachable:
@@ -1495,7 +1496,13 @@ def _codex_cloud_observation(
     if not unavailable and not inventory.capability_failed and (codex_max_items is not None or not tasks):
         _observe_missing_codex_tasks(target, tasks, bounded=codex_max_items is not None, deadline=deadline)
     if not inventory.ok:
-        return ProviderObservation(not unavailable, False, reason or "provider-error", tasks)
+        return ProviderObservation(
+            not unavailable,
+            False,
+            reason or "provider-error",
+            tasks,
+            capability_failed=inventory.capability_failed or reason == codex_cloud_capability.UNAVAILABLE,
+        )
     return ProviderObservation(True, True, None, tasks, inventory.complete)
 
 
