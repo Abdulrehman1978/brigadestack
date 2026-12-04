@@ -142,7 +142,6 @@ def matches_table(actual: dict, variant: dict) -> bool:
     for name in (
         fleet_hub_status_projection.PAGE_INDEX,
         fleet_hub_status_projection.RECEIPT_INDEX,
-        fleet_hub_status_projection.ACTIVE_INDEX,
         fleet_hub_status_projection.WINNER_INDEX,
     ):
         if name not in actual["indexes"]:
@@ -352,6 +351,13 @@ def databases(directory: Path):
     with closing(fleet_hub.init_db(status_after_path)) as conn:
         assert conn.execute("SELECT * FROM fleet_latest_status").fetchall() == []
         yield "status-after-projection", conn
+    # An older v51 projection may still have the computed receipt index.
+    with closing(fleet_hub.init_db(directory / "status-before-active-index-removal.db")) as conn:
+        conn.execute(
+            "CREATE INDEX fleet_latest_status_active ON fleet_latest_status "
+            "(CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END)"
+        )
+        yield "status-before-active-index-removal", conn
     # This fixture represents a later v51 writer. Current Python startup and
     # same-version repair must leave the roster table absent.
     with closing(fleet_hub.init_db(directory / f"{ROSTER_COMPAT_FIXTURE.stem}.db")) as conn:

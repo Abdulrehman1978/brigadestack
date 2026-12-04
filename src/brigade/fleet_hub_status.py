@@ -239,10 +239,7 @@ def latest_status(
     if has_projection:
         source = "fleet_latest_status AS latest"
         if not include_all:
-            receipt_index = (
-                fleet_hub_status_projection.RECEIPT_INDEX if limit is None else fleet_hub_status_projection.ACTIVE_INDEX
-            )
-            source += f" INDEXED BY {receipt_index}"
+            source += f" INDEXED BY {fleet_hub_status_projection.RECEIPT_INDEX}"
         source_sql = (
             f"SELECT {_LATEST_COLUMNS.replace('received_at', 'latest.received_at')}, scope_key "
             f"FROM {source} JOIN events USING (node_id, run_id, sequence, digest)"
@@ -253,9 +250,15 @@ def latest_status(
                 source_sql += " WHERE latest.received_at >= ?"
                 source_params = (bound,)
             else:
-                expression = fleet_hub_status_projection.ACTIVE_RECEIPT.replace("received_at", "latest.received_at")
-                source_sql += f" WHERE ({expression}) >= julianday(?)"
-                source_params = (active_after.isoformat(),)
+                # Hub receipts use UTC ISO timestamps. A legacy whole-second Z
+                # receipt can sort after a fractional cutoff in the same second.
+                cutoff = active_after.isoformat()
+                source_sql += (
+                    " WHERE latest.received_at >= ? AND "
+                    "(CASE WHEN lower(trim(latest.received_at)) NOT IN ('now', 'subsec', 'subsecond') "
+                    "THEN julianday(latest.received_at) END) >= julianday(?)"
+                )
+                source_params = (cutoff, cutoff)
     else:
         # Direct callers may open pre-projection databases without schema repair.
         page_key = "node_id, run_id, CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node' END, digest"
