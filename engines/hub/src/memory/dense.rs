@@ -50,6 +50,9 @@ impl Matrix {
         })
     }
 
+    /// Whether a stored row for `hash` may score. Only meaningful for hashes
+    /// that have a row in some segment; scoring, listing and compaction walk
+    /// stored rows, so they use this.
     fn has_row(&self, hash: &str) -> bool {
         self.dead.as_ref().is_none_or(|dead| {
             #[cfg(test)]
@@ -58,6 +61,9 @@ impl Matrix {
         })
     }
 
+    /// Whether `hash` is stored and live. Unlike [`Matrix::has_row`], it is
+    /// also correct for a hash with no stored row. Outside tests only the
+    /// refresh path uses it, to decide whether a removed hash was live.
     fn has(&self, hash: &str) -> bool {
         self.has_row(hash) && (self.dead.is_none() || self.contains_row(hash))
     }
