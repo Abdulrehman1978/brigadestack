@@ -38,6 +38,17 @@ from .card_identity import (
 )
 from .templates import template_root
 from .memory_evidence_log import EvidenceLog
+from .memory_care_dates import (
+    FRESHNESS_KEYS,
+    LEGACY_REVIEW_DATE_KEYS,
+    _frontmatter_value as _frontmatter_value,
+    _parse_date as _parse_date,
+    derive_freshness,
+    first_review_date,
+    has_malformed_review_date,
+    past_due_freshness,
+    print_scan_summary,
+)
 from .memory_care_plan import (
     PLANABLE_METADATA_FIXES,
     metadata_plan_blockers,
@@ -82,6 +93,7 @@ class MemoryCareConfig:
     card_roots: tuple[str, ...] = ("memory/cards",)
     index_paths: tuple[str, ...] = ("MEMORY.md",)
     stale_after_days: int = 90
+    created_only_fresh_days: int = 30
     expiry_warning_days: int = 0
     minimum_confidence: str = "medium"
     require_evidence: bool = True
@@ -159,6 +171,7 @@ def _format_config(config: MemoryCareConfig | None = None) -> str:
             f"card_roots = {_toml_value(list(config.card_roots))}",
             f"index_paths = {_toml_value(list(config.index_paths))}",
             f"stale_after_days = {config.stale_after_days}",
+            f"created_only_fresh_days = {config.created_only_fresh_days}",
             f"expiry_warning_days = {config.expiry_warning_days}",
             f"minimum_confidence = {_toml_value(config.minimum_confidence)}",
             f"require_evidence = {_toml_value(config.require_evidence)}",
@@ -244,6 +257,9 @@ def config_from_mapping(data: object) -> MemoryCareConfig:
         card_roots=card_roots,
         index_paths=index_paths,
         stale_after_days=_positive_int(data.get("stale_after_days"), field="stale_after_days", default=90),
+        created_only_fresh_days=_positive_int(
+            data.get("created_only_fresh_days"), field="created_only_fresh_days", default=30, minimum=1
+        ),
         expiry_warning_days=_positive_int(data.get("expiry_warning_days"), field="expiry_warning_days", default=0),
         minimum_confidence=minimum_confidence,
         require_evidence=require_evidence,
@@ -394,18 +410,6 @@ def card_identity_from_text(text: str, rel: str) -> str:
     return card_identity(scalars, rel).card_id
 
 
-def _parse_date(value: object) -> date | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    if "T" in text:
-        text = text.split("T", 1)[0]
-    try:
-        return date.fromisoformat(text)
-    except ValueError:
-        return None
-
-
 def _path_matches(path: str, patterns: tuple[str, ...]) -> bool:
     normalized = path.replace("\\", "/")
     for pattern in patterns:
@@ -467,14 +471,6 @@ def _moved_instructions(meta: dict[str, Any]) -> bool:
     tags = meta.get("tags")
     items = tags if isinstance(tags, (list, tuple)) else re.split(r"[\s,\[\]]+", str(tags or ""))
     return "moved-instructions" in {str(item).strip().strip("'\"") for item in items}
-
-
-def _frontmatter_value(meta: dict[str, Any], *keys: str) -> Any:
-    for key in keys:
-        value = meta.get(key)
-        if value not in (None, ""):
-            return value
-    return None
 
 
 def _has_evidence(meta: dict[str, Any]) -> bool:
@@ -566,7 +562,7 @@ def _issue(
     summary: str,
     evidence: list[str],
     action: str,
-    reviewed: date | None = None,
+    freshness: tuple[str | None, str | None] = (None, None),
 ) -> dict[str, Any]:
     fingerprint = _stable_hash(
         {
@@ -625,7 +621,7 @@ def _issue(
         "source_item_key": f"memory-care:{card_id}:{issue_type}",
     }
     if issue_type in PLANABLE_METADATA_FIXES:
-        blockers = metadata_plan_blockers(issue_type, reviewed=reviewed)
+        blockers = metadata_plan_blockers(issue_type, freshness=freshness)
         record["safe_autofix_plan"] = {
             "mode": "metadata-only",
             "safe_to_apply_automatically": False,
@@ -685,7 +681,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
                     action="Add reviewed frontmatter with topic, confidence, evidence, and review metadata.",
                 )
             )
-        reviewed = _parse_date(_frontmatter_value(meta, "last_reviewed", "last_reviewed_at", "reviewed_at"))
+        reviewed = first_review_date(meta)
         row["last_reviewed"] = reviewed.isoformat() if reviewed else None
         issues.extend(evidence_log.findings(target, config, rel, identity, meta))
         if has_frontmatter and "missing-reviewed" in enabled and reviewed is None:
@@ -714,8 +710,12 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
                     action="Check current sources and refresh the card or extend its review date with evidence.",
                 )
             )
-        expiry = _parse_date(_frontmatter_value(meta, "fresh_until", "expires_at", "expires"))
+        expiry = _parse_date(_frontmatter_value(meta, *FRESHNESS_KEYS))
         row["fresh_until"] = expiry.isoformat() if expiry else None
+        derived, source = derive_freshness(meta, config) if expiry is None else (None, None)
+        if derived is not None and not any(key in meta for key in FRESHNESS_KEYS):
+            row["derived_fresh_until"] = derived
+            row["freshness_derivation"] = source
         if has_frontmatter and "missing-freshness" in enabled and expiry is None:
             issues.append(
                 _issue(
@@ -727,7 +727,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
                     summary=f"{rel} has no freshness date metadata.",
                     evidence=["fresh_until missing"],
                     action="Add a freshness date or document why the card should not expire.",
-                    reviewed=reviewed,
+                    freshness=(None, None) if has_malformed_review_date(meta) else (derived, source),
                 )
             )
         if "expired" in enabled and expiry is not None and (expiry - today).days <= config.expiry_warning_days:
@@ -914,6 +914,7 @@ def _scan_payload(target: Path, config: MemoryCareConfig) -> dict[str, Any]:
         "identity_collisions": identity_collision_aliases(identities),
         "evidence_log": evidence_log.summary,
         "cards": card_rows,
+        "past_due_freshness": past_due_freshness(card_rows, today),
         "issues": issues,
     }
 
@@ -970,16 +971,7 @@ def scan(*, target: Path, json_output: bool = False) -> int:
     if json_output:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
-    print(f"memory care scan: {target}")
-    print(f"scan_path: {scan_path}")
-    print(f"queue_path: {queue_path}")
-    print(f"cards: {payload['card_count']}")
-    print(f"issues: {payload['issue_count']}")
-    for issue_type, count in payload["counts"].items():
-        print(f"{issue_type}: {count}")
-    if payload["issues"]:
-        top = payload["issues"][0]
-        print(f"top_issue: {top['issue_type']} {top['card_file']} {top['safe_summary']}")
+    print_scan_summary(payload)
     return 0
 
 
@@ -1282,8 +1274,8 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
             pending.append((path, rel, text, meta))
 
     for path, rel, text, meta in pending:
-        reviewed = _parse_date(_frontmatter_value(meta, "last_reviewed", "last_reviewed_at", "reviewed_at"))
-        expiry = _parse_date(_frontmatter_value(meta, "fresh_until", "expires_at", "expires"))
+        reviewed = first_review_date(meta)
+        expiry = _parse_date(_frontmatter_value(meta, *FRESHNESS_KEYS))
         has_fingerprint = bool(str(meta.get("fingerprint") or "").strip())
         identity = card_identity(meta, rel)
         care_complete = reviewed is not None and expiry is not None and has_fingerprint
@@ -1302,16 +1294,20 @@ def _backfill_candidates(target: Path, config: MemoryCareConfig) -> tuple[list[d
 
                 derived = _dt.fromtimestamp(path.stat().st_mtime, tz=_tz.utc).date()
                 source = "file-mtime"
-            base_reviewed = reviewed or derived
-            from datetime import timedelta as _td
-
             candidate["source"] = source
-            if reviewed is None:
+            if (
+                reviewed is None
+                and not has_malformed_review_date(meta)
+                and not any(key in meta for key in LEGACY_REVIEW_DATE_KEYS)
+            ):
                 candidate["last_reviewed"] = derived.isoformat()
                 candidate["fields"].append("last_reviewed")
             if expiry is None:
-                candidate["fresh_until"] = (base_reviewed + _td(days=config.stale_after_days)).isoformat()
-                candidate["fields"].append("fresh_until")
+                dates = meta | {"last_reviewed": candidate["last_reviewed"]} if "last_reviewed" in candidate else meta
+                fresh, derivation = derive_freshness(dates, config, strict=True)
+                if fresh is not None:
+                    candidate.update(fresh_until=fresh, derivation=derivation)
+                    candidate["fields"].append("fresh_until")
             if not has_fingerprint:
                 candidate["fingerprint"] = content_fingerprint(text)
                 candidate["fields"].append("fingerprint")

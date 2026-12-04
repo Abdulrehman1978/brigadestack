@@ -1,0 +1,1 @@
+- Memory care recognizes `last_verified` as a review date, derives freshness for created-only cards with a configurable 30-day default, and groups those past-due cards in the scan report. Scans now read `freshness_until` like plans and fixes.
