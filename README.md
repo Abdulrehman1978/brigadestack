@@ -31,11 +31,11 @@ BrigadeStack helps coding agents pick up each other's work and keep that memory 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero-dark.png">
-    <img src="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero.png" alt="Claude Code, Codex, Cursor, OpenCode, OpenClaw, Hermes, ChatGPT dots, Claude Duet, and Any MCP agent connect to BrigadeStack for Memory cards, Handoffs, MCP servers, and Skills. Rex terminal hosts interactive agent sessions. Worker dispatch shows T3 Code and Orca." width="100%">
+    <img src="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero.png" alt="Claude Code, Codex, Cursor, OpenCode, OpenClaw, Hermes, ChatGPT dots, Claude Duet, and Any MCP agent connect to BrigadeStack for Memory cards, Handoffs, MCP servers, and Skills. Rex terminal hosts interactive agent sessions. Worker dispatch shows T3 Code and Orca, which launch child agents while BrigadeStack tracks the task claim and result." width="100%">
   </picture>
 </p>
 
-The resources available depend on the integration. See [More agent tools](https://brigadestack.com/docs/getting-started/connect-your-tools) and [Orchestrators and hosted agents](https://brigadestack.com/docs/getting-started/connect-your-tools#orchestrators-and-hosted-agents).
+The resources available depend on the integration. See [More agent tools](https://brigadestack.com/docs/getting-started/connect-your-tools), [Orchestrators and hosted agents](https://brigadestack.com/docs/getting-started/connect-your-tools#orchestrators-and-hosted-agents), and [Rex terminal](https://github.com/escoffier-labs/brigadestack/blob/main/docs/brigade-in-rex.md).
 
 ## What problem does BrigadeStack solve?
 
@@ -60,6 +60,7 @@ The resources available depend on the integration. See [More agent tools](https:
 
 ```bash
 pipx install brigadestack
+# or
 npm install -g brigadestack
 ```
 
