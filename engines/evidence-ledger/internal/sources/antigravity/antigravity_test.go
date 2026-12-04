@@ -132,6 +132,218 @@ func TestGenerateBounds(t *testing.T) {
 	}
 }
 
+func TestGenerateSkipsNonDirectorySessionPaths(t *testing.T) {
+	for _, component := range []string{"session", systemDir, "logs"} {
+		t.Run(component, func(t *testing.T) {
+			root := t.TempDir()
+			writeTranscript(t, root, parentID, `{"step_index":1}`)
+			path := filepath.Join(root, childID)
+			switch component {
+			case systemDir:
+				path = filepath.Join(path, systemDir)
+			case "logs":
+				path = filepath.Join(path, systemDir, "logs")
+			}
+			writeFile(t, path, "regular file")
+
+			count, err := CountSessions(root)
+			if count != 1 || err != nil {
+				t.Errorf("CountSessions = %d, %v, want 1, nil", count, err)
+			}
+			result, records, _ := generateFixture(t, root, sources.Options{})
+			if len(records) != 1 || records[0].Collection.Name != parentID {
+				t.Fatalf("expected only the valid session, got %v", records)
+			}
+			if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], childID) {
+				t.Fatalf("expected a warning for %s, got %v", childID, result.Warnings)
+			}
+		})
+	}
+}
+
+func TestGenerateSkipsSelfParent(t *testing.T) {
+	root := t.TempDir()
+	writeTranscript(t, root, parentID, `{"step_index":1}`)
+	writeFile(t, descriptorPath(root, parentID, parentID), `{"conversationId":"`+parentID+`"}`)
+
+	result, records, _ := generateFixture(t, root, sources.Options{})
+	meta := metadata(t, records[0].Collection.Metadata)
+	if meta["parent_conversation_id"] != nil || meta["subagent_conversation_ids"] != nil {
+		t.Errorf("self-link in collection metadata: %v", meta)
+	}
+	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], parentID) ||
+		!strings.Contains(result.Warnings[0], "own parent") {
+		t.Fatalf("expected a self-parent warning for %s, got %v", parentID, result.Warnings)
+	}
+}
+
+func TestGenerateKeepsMutualSubagentLinks(t *testing.T) {
+	root := t.TempDir()
+	for _, pair := range [][2]string{{parentID, childID}, {childID, parentID}} {
+		writeTranscript(t, root, pair[0], `{"step_index":1}`)
+		writeFile(t, descriptorPath(root, pair[0], pair[1]), `{"conversationId":"`+pair[1]+`"}`)
+	}
+	result, records, _ := generateFixture(t, root, sources.Options{})
+	if len(records) != 2 || len(result.Warnings) != 0 {
+		t.Fatalf("expected both sessions without warnings, got %+v", result)
+	}
+	for i, rec := range records {
+		otherID := records[1-i].Collection.Name
+		meta := metadata(t, rec.Collection.Metadata)
+		if meta["parent_conversation_id"] != otherID || !reflect.DeepEqual(meta["subagent_conversation_ids"], []any{otherID}) {
+			t.Errorf("expected mutual links for %s, got %v", rec.Collection.Name, meta)
+		}
+	}
+}
+
+func TestDecodeToolCallsSizeBoundary(t *testing.T) {
+	const base = `[{"name":"sample_tool","args":{"text":""}}]`
+	for _, size := range []int{4000, 4001} {
+		padding := strings.Repeat("x", size-len(base))
+		raw := strings.Replace(base, `""`, `"`+padding+`"`, 1)
+		calls, truncated, err := decodeToolCalls(json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("%d bytes: %v", size, err)
+		}
+		if size == 4000 {
+			if truncated || len(calls) != 1 || calls[0].Args["text"] != padding {
+				t.Errorf("expected an intact 4000-byte tool call, got %d calls, truncated = %v", len(calls), truncated)
+			}
+		} else if !truncated || len(calls) != 0 {
+			t.Errorf("expected a dropped 4001-byte tool call, got %d calls, truncated = %v", len(calls), truncated)
+		}
+	}
+}
+
+func TestDecodeToolCallsDepthBoundary(t *testing.T) {
+	raw := json.RawMessage(`[
+		{"name":"keep","args":{"next":[{"next":{"value":"four"}}]}},
+		{"name":"drop","args":{"next":[{"next":{"value":["five"]}}]}}
+	]`)
+	calls, truncated, err := decodeToolCalls(raw)
+	wantArgs := map[string]any{"next": []any{map[string]any{"next": map[string]any{"value": "four"}}}}
+	if err != nil || !truncated || len(calls) != 2 ||
+		calls[0].Name != "keep" || !reflect.DeepEqual(calls[0].Args, wantArgs) ||
+		calls[1].Name != "drop" || calls[1].Args != nil {
+		t.Fatalf("expected the four-level args kept and the five-level args dropped, got %+v, truncated = %v, err = %v", calls, truncated, err)
+	}
+}
+
+func TestGenerateDescriptorSizeBoundary(t *testing.T) {
+	root := t.TempDir()
+	writeTranscript(t, root, parentID, `{"step_index":1}`)
+	for _, test := range []struct {
+		id   string
+		size int
+	}{{childID, 4000}, {missingID, 4001}} {
+		body := `{"conversationId":"` + test.id + `"}`
+		writeFile(t, descriptorPath(root, parentID, test.id), body+strings.Repeat(" ", test.size-len(body)))
+	}
+	result, records, _ := generateFixture(t, root, sources.Options{})
+	meta := metadata(t, records[0].Collection.Metadata)
+	if !reflect.DeepEqual(meta["subagent_conversation_ids"], []any{childID}) ||
+		result.Truncated != 1 || len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], missingID+".json") {
+		t.Fatalf("expected only the 4000-byte descriptor, got %v, result = %+v", meta, result)
+	}
+}
+
+func TestGenerateIgnoresSymlinkedDescriptor(t *testing.T) {
+	root := t.TempDir()
+	writeTranscript(t, root, parentID, `{"step_index":1}`)
+	writeTranscript(t, root, childID, `{"step_index":1}`)
+	target := filepath.Join(root, "descriptor.json")
+	writeFile(t, target, `{"conversationId":"`+childID+`"}`)
+	link := descriptorPath(root, parentID, childID)
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	result, records, _ := generateFixture(t, root, sources.Options{})
+	if len(records) != 2 || len(result.Warnings) != 0 {
+		t.Fatalf("expected both sessions without warnings, got %+v", result)
+	}
+	if parent := metadata(t, records[0].Collection.Metadata); parent["subagent_conversation_ids"] != nil {
+		t.Errorf("symlink supplied children: %v", parent)
+	}
+	if child := metadata(t, records[1].Collection.Metadata); child["parent_conversation_id"] != nil {
+		t.Errorf("symlink supplied a parent: %v", child)
+	}
+}
+
+func TestGenerateFirstParentWins(t *testing.T) {
+	root := t.TempDir()
+	writeTranscript(t, root, missingID, `{"step_index":1}`)
+	writeFile(t, descriptorPath(root, childID, missingID),
+		`{"conversationId":"`+missingID+`","spawnStepIndex":2}`)
+	writeFile(t, descriptorPath(root, parentID, missingID),
+		`{"conversationId":"`+missingID+`","spawnStepIndex":1}`)
+	_, records, _ := generateFixture(t, root, sources.Options{})
+	if len(records) != 1 || records[0].Collection.Name != missingID {
+		t.Fatalf("expected the shared child session, got %v", records)
+	}
+	child := metadata(t, records[0].Collection.Metadata)
+	if child["parent_conversation_id"] != parentID || child["spawn_step_index"] != float64(1) {
+		t.Fatalf("expected metadata from the first parent, got %v", child)
+	}
+}
+
+func TestGenerateSinceIncludesCutoff(t *testing.T) {
+	root := t.TempDir()
+	writeTranscript(t, root, parentID,
+		`{"step_index":1,"created_at":"2026-07-01T08:59:59.999999999Z","content":"before"}`,
+		`{"step_index":2,"created_at":"2026-07-01T09:00:00Z","content":"cutoff"}`,
+		`{"step_index":3,"created_at":"2026-07-01T09:00:00.000000001Z","content":"after"}`,
+		`{"step_index":4,"content":"undated"}`)
+	result, records, _ := generateFixture(t, root, sources.Options{Since: "2026-07-01T09:00:00Z"})
+	if result.Records != 3 || len(records) != 3 || records[0].Item.Text != "cutoff" ||
+		records[1].Item.Text != "after" || records[2].Item.Text != "undated" {
+		t.Fatalf("expected cutoff, after, and undated records, got %v", records)
+	}
+}
+
+func TestGenerateLimit(t *testing.T) {
+	root := t.TempDir()
+	writeTranscript(t, root, parentID,
+		`{"step_index":1,"content":"first"}`,
+		`{"step_index":2,"content":"second"}`)
+	writeTranscript(t, root, childID, `{"step_index":1,"content":"third"}`)
+
+	wantTexts := []string{"first", "second", "third"}
+	for _, limit := range []int{-1, 0, 1, 2, 3} {
+		wantRecords := len(wantTexts)
+		if limit > 0 {
+			wantRecords = limit
+		}
+		result, records, _ := generateFixture(t, root, sources.Options{Limit: limit})
+		if result.Records != wantRecords || len(records) != wantRecords {
+			t.Fatalf("limit %d: got %d records, want %d", limit, len(records), wantRecords)
+		}
+		for i, want := range wantTexts[:wantRecords] {
+			if records[i].Item.Text != want {
+				t.Errorf("limit %d: record %d = %q, want %q", limit, i, records[i].Item.Text, want)
+			}
+		}
+		wantFiles := 1
+		if wantRecords == 3 {
+			wantFiles = 2
+		}
+		if len(result.Files) != wantFiles {
+			t.Errorf("limit %d: scanned %d files, want %d", limit, len(result.Files), wantFiles)
+		}
+	}
+}
+
+func writeTranscript(t *testing.T, root, id string, lines ...string) {
+	t.Helper()
+	writeFile(t, filepath.Join(root, id, logDir, "transcript_full.jsonl"), strings.Join(lines, "\n")+"\n")
+}
+
+func descriptorPath(root, parent, child string) string {
+	return filepath.Join(root, parent, systemDir, "subagents", child+".json")
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

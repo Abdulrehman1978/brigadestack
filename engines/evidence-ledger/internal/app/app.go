@@ -1887,8 +1887,8 @@ func nativeFastPathOptions(db *sql.DB, name string, opts sources.Options) (sourc
 	return opts, nil
 }
 
-// Antigravity collection metadata depends on subagent descriptors in other
-// directories, so transcript hashes alone cannot establish an unchanged import.
+// Antigravity uses subagent descriptors outside the transcript. The native
+// fast path checks transcript hashes only and cannot detect descriptor changes.
 func supportsNativeFastPath(name string) bool {
 	switch name {
 	case "codex", "openclaw", "claude", "pi", "hermes", "opencode", "cursor", "grok":

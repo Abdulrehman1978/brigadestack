@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/escoffier-labs/brigade/engines/evidence-ledger/internal/adapter"
@@ -53,7 +54,8 @@ func CountSessions(path string) (int, error) {
 		return 0, err
 	}
 	defer root.Close()
-	_, sessions, err := listSessions(root)
+	var g generator
+	_, sessions, err := g.listSessions(root)
 	return len(sessions), err
 }
 
@@ -67,11 +69,11 @@ func Generate(path string, opts sources.Options, w io.Writer) (sources.Result, e
 		return sources.Result{}, err
 	}
 	defer root.Close()
-	dirs, sessions, err := listSessions(root)
-	if err != nil {
-		return sources.Result{}, err
-	}
 	g := generator{opts: opts, w: w, since: since, hasSince: hasSince}
+	dirs, sessions, err := g.listSessions(root)
+	if err != nil {
+		return g.result, err
+	}
 	metadata, err := g.collections(root, dirs)
 	if err != nil {
 		return g.result, err
@@ -87,7 +89,7 @@ func Generate(path string, opts sources.Options, w io.Writer) (sources.Result, e
 	return g.result, nil
 }
 
-func listSessions(root *os.Root) ([]string, []session, error) {
+func (g *generator) listSessions(root *os.Root) ([]string, []session, error) {
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return nil, nil, err
@@ -96,10 +98,13 @@ func listSessions(root *os.Root) ([]string, []session, error) {
 	var sessions []session
 	for _, entry := range entries {
 		id := entry.Name()
-		if !entry.IsDir() || !conversationID.MatchString(id) {
+		if !conversationID.MatchString(id) || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		dirs = append(dirs, id)
+		if !entry.IsDir() {
+			g.warn(nil, id, 0, "expected a session directory, skipped")
+			continue
+		}
 		logs := filepath.Join(id, systemDir, "logs")
 		path := filepath.Join(logs, "transcript_full.jsonl")
 		info, err := noSymlinks(root, path)
@@ -107,6 +112,11 @@ func listSessions(root *os.Root) ([]string, []session, error) {
 			path = filepath.Join(logs, "transcript.jsonl")
 			info, err = noSymlinks(root, path)
 		}
+		if errors.Is(err, syscall.ENOTDIR) {
+			g.warn(nil, path, 0, "expected a session directory, skipped")
+			continue
+		}
+		dirs = append(dirs, id)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errSymlink) {
 			continue
 		}
@@ -167,6 +177,10 @@ func (g *generator) collections(root *os.Root, dirs []string) (map[string]map[st
 	for _, id := range dirs {
 		dir := filepath.Join(id, systemDir, "subagents")
 		info, err := noSymlinks(root, dir)
+		if errors.Is(err, syscall.ENOTDIR) {
+			g.warn(nil, dir, 0, "expected a directory in subagent path, skipped")
+			continue
+		}
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errSymlink) {
 			continue
 		}
@@ -187,11 +201,16 @@ func (g *generator) collections(root *os.Root, dirs []string) (map[string]map[st
 				!conversationID.MatchString(strings.TrimSuffix(name, ".json")) {
 				continue
 			}
-			link, ok, err := g.readSubagent(root, filepath.Join(dir, name))
+			path := filepath.Join(dir, name)
+			link, ok, err := g.readSubagent(root, path)
 			if err != nil {
 				return nil, err
 			}
 			if !ok {
+				continue
+			}
+			if link.ConversationID == id {
+				g.warn(nil, path, 0, "session cannot be its own parent, skipped")
 				continue
 			}
 			children[link.ConversationID] = true
