@@ -190,7 +190,7 @@ func (g *generator) collections(root *os.Root, dirs []string) (map[string]map[st
 		if !info.IsDir() {
 			continue
 		}
-		entries, err := fs.ReadDir(root.FS(), dir)
+		entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
 		if err != nil {
 			return nil, err
 		}
