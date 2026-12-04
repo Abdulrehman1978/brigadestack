@@ -48,7 +48,7 @@ from .memory_care_dates import (
     past_due_freshness,
     print_scan_summary,
 )
-from .memory_care_frontmatter import closing_index, fields_still_needed, strip_inline_comment, write_fields
+from .memory_care_frontmatter import closing_index, date_value, fields_still_needed, write_fields
 from .memory_care_plan import (
     PLANABLE_METADATA_FIXES,
     metadata_plan_blockers,
@@ -357,9 +357,10 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], bool]:
             continue
         key, value = raw.split(":", 1)
         key = key.strip()
-        value = strip_inline_comment(value.strip())
+        value = value.strip()
         if not key:
             continue
+        value = date_value(key, value)
         if value.startswith("[") and value.endswith("]"):
             data[key] = bounded_literal_list(value)
         elif value.lower() in {"true", "false"}:
@@ -398,7 +399,7 @@ def card_identity_from_text(text: str, rel: str) -> str:
             if len(raw) > IDENTITY_LINE_MAX_CHARS or ":" not in raw:
                 continue
             key, value = raw.split(":", 1)
-            key, value = key.strip(), strip_inline_comment(value.strip())
+            key, value = key.strip(), value.strip()
             if key not in _IDENTITY_KEYS:
                 continue
             if (value.startswith("[") and value.endswith("]")) or value.lower() in {"true", "false"}:
@@ -1332,11 +1333,11 @@ def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
     fields = fields_still_needed(meta, candidate["file"], candidate, text) if has_frontmatter else {}
     lines = text.split("\n")
     # An existing empty or malformed key line is replaced in place. A new key goes
-    # just before the closing fence. Every other byte stays untouched.
+    # just before the closing fence. Every other line stays as it was.
     updated = write_fields(lines, closing_index(lines), fields) if fields else None
     if updated is None:
         return False
-    write_text_nofollow_atomic(path, "\n".join(updated), newline="")
+    write_text_nofollow_atomic(path, "\n".join(updated))
     return True
 
 

@@ -23,6 +23,9 @@ from .memory_care_dates import (
 
 # A write for one of these fields may land on any key that reads as the same field.
 FIELD_KEYS: dict[str, tuple[str, ...]] = {"last_reviewed": REVIEW_DATE_KEYS, "fresh_until": FRESHNESS_KEYS}
+# The date keys memory care reads for itself. Only these get the inline-comment rule, so the
+# fields that search and recall read (title, tags, id, summary) parse exactly as they always did.
+COMMENT_DATE_KEYS = (*REVIEW_DATE_KEYS, *FRESHNESS_KEYS, "created")
 # These are filled only while empty. A non-empty value is someone's own, so it is never replaced.
 FILL_ONLY_EMPTY = ("id", "fingerprint")
 # Two keys from one group in a card are one field written twice.
@@ -66,6 +69,11 @@ def strip_inline_comment(value: str) -> str:
             quote = char
         index += 1
     return value
+
+
+def date_value(key: str, value: str) -> str:
+    """``value`` without its inline comment when ``key`` is a date key memory care reads."""
+    return strip_inline_comment(value) if key in COMMENT_DATE_KEYS else value
 
 
 def closing_index(lines: list[str]) -> int:

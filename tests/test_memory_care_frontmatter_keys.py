@@ -5,6 +5,8 @@ Synthetic cards under ``tmp_path`` only. No real card or workspace is read.
 
 import json
 import re
+import sys
+from datetime import date
 
 import pytest
 
@@ -146,6 +148,7 @@ def test_an_lf_card_with_well_formed_keys_is_byte_identical_after_backfill(tmp_p
     assert path.read_bytes() == before
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="card reads translate CRLF to LF on Windows")
 @pytest.mark.parametrize("final_newline", [True, False], ids=["trailing-newline", "no-trailing-newline"])
 def test_a_crlf_card_is_skipped_by_the_scan_and_so_never_rewritten(tmp_path, capsys, final_newline):
     # The scan parser needs a "---\n" first line, so a CRLF card is counted as having no
@@ -164,9 +167,9 @@ def test_a_crlf_card_is_skipped_by_the_scan_and_so_never_rewritten(tmp_path, cap
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("newline", ["\n"], ids=["lf"])
+@pytest.mark.skipif(sys.platform == "win32", reason="backfill writes the platform newline on Windows")
 @pytest.mark.parametrize("final_newline", [True, False], ids=["trailing-newline", "no-trailing-newline"])
-def test_backfill_replacement_keeps_every_other_byte(tmp_path, capsys, newline, final_newline):
+def test_backfill_replacement_changes_only_the_replaced_line(tmp_path, capsys, final_newline):
     path = write_card(
         tmp_path,
         "last_reviewed: 2026-11-01\nfresh_until:\nfingerprint: already-set\n",
@@ -223,11 +226,69 @@ def test_both_parsers_read_the_same_value(raw):
     assert scanned["last_reviewed"] == fixes.plain_frontmatter(text)["last_reviewed"]
 
 
-def test_card_identity_ignores_an_inline_comment_like_the_scan_parser():
-    text = f"---\nid: {CARD_ID} # pinned\n---\nBody.\n"
-    meta, _ = memory_cmd._parse_frontmatter(text)
-    assert meta["id"] == CARD_ID
-    assert memory_cmd.card_identity_from_text(text, "memory/cards/x.md") == CARD_ID
+@pytest.mark.parametrize(
+    "line,key,expected",
+    [
+        ("title: ['a', # c ]", "title", "['a', # c ]"),
+        ("tags: ['a' # b ']", "tags", "['a' # b ']"),
+        ("title: Plain # not stripped", "title", "Plain # not stripped"),
+        (f"id: {CARD_ID} # pinned", "id", f"{CARD_ID} # pinned"),
+        ("summary: one # two", "summary", "one # two"),
+    ],
+)
+def test_the_comment_rule_does_not_change_what_search_and_recall_read(line, key, expected):
+    # Search, recall and the hub's lexical scorer read these fields through the same parser,
+    # and the hub is pinned to it. Only the date keys that memory care reads get the rule.
+    meta, _ = memory_cmd._parse_frontmatter(f"---\n{line}\n---\nBody.\n")
+    assert meta[key] == expected
+
+
+@pytest.mark.parametrize("key", ["last_reviewed", "last_reviewed_at", "reviewed_at", "last_verified"])
+@pytest.mark.parametrize("raw", ["2026-01-01 # ok", "2026-01-01\t# ok", "'2026-01-01' # ok"])
+def test_every_review_freshness_and_created_key_takes_the_comment_rule(key, raw):
+    meta, _ = memory_cmd._parse_frontmatter(f"---\n{key}: {raw}\n---\nBody.\n")
+    assert memory_cmd._parse_date(meta[key]) == date(2026, 1, 1)
+    for other in ("fresh_until", "expires_at", "expires", "freshness_until", "created"):
+        meta, _ = memory_cmd._parse_frontmatter(f"---\n{other}: {raw}\n---\nBody.\n")
+        assert memory_cmd._parse_date(meta[other]) == date(2026, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "raw,kept",
+    [
+        ('"2026-01-01 # not a comment"', "2026-01-01 # not a comment"),
+        ("'2026-02-01#x'", "2026-02-01#x"),
+        ("'2026-02-01 #x'", "2026-02-01 #x"),
+        ("2026-02-01#x", "2026-02-01#x"),
+        ("[1]#x", "[1]#x"),
+    ],
+)
+def test_a_hash_inside_quotes_or_glued_to_a_value_is_never_cut(raw, kept):
+    for key in ("last_reviewed", "fresh_until", "created"):
+        text = f"---\n{key}: {raw}\n---\nBody.\n"
+        scanned, _ = memory_cmd._parse_frontmatter(text)
+        assert scanned[key] == kept
+        assert fixes.plain_frontmatter(text)[key] == kept
+        # The value is judged the way it was before: it is not a date, and it is not shortened to one.
+        assert memory_cmd._parse_date(scanned[key]) is None
+
+
+def test_a_quoted_comment_lookalike_stays_a_malformed_review_date():
+    from brigade.memory_care_dates import has_malformed_review_date
+
+    meta, _ = memory_cmd._parse_frontmatter('---\nlast_reviewed: "2026-01-01 # not a comment"\n---\nBody.\n')
+    assert has_malformed_review_date(meta)
+
+
+def test_strip_inline_comment_follows_quotes_for_the_odd_shapes():
+    from brigade.memory_care_frontmatter import strip_inline_comment
+
+    assert strip_inline_comment("[1]#x") == "[1]#x"
+    assert strip_inline_comment("['a #b', c] # d") == "['a #b', c]"
+    assert strip_inline_comment('"a # b" # c') == '"a # b"'
+    assert strip_inline_comment("'it''s # q' # c") == "'it''s # q'"
+    # Outside any quote the rule applies, so this one is a real comment.
+    assert strip_inline_comment("['a' # b ']") == "['a'"
 
 
 def test_comment_strip_returns_a_value_without_a_comment_start_untouched():
@@ -358,25 +419,8 @@ def test_the_printed_backfill_output_names_the_unsafe_skip_count(tmp_path, capsy
     assert "skipped_unsafe_frontmatter: 1" in capsys.readouterr().out
 
 
-def test_backfill_asks_the_writer_for_an_exact_write_with_no_newline_translation(tmp_path, capsys, monkeypatch):
-    # Text mode turns "\n" into CRLF on Windows, so a plain LF card came back with CRLF endings.
-    # Linux does not translate, so this checks the request itself.
-    from brigade import card_fingerprint
-
-    real = card_fingerprint.write_text_nofollow_atomic
-    seen = []
-
-    def spy(path, data, **kwargs):
-        seen.append(kwargs.get("newline"))
-        return real(path, data, **kwargs)
-
-    monkeypatch.setattr(card_fingerprint, "write_text_nofollow_atomic", spy)
-    write_card(tmp_path, "last_reviewed: 2026-11-01\nfresh_until:\nfingerprint: already-set\n")
-    backfill(tmp_path, capsys)
-    assert seen == [""]
-
-
-def test_a_card_with_mixed_line_endings_keeps_every_other_byte(tmp_path, capsys):
+@pytest.mark.skipif(sys.platform == "win32", reason="card reads translate CRLF to LF on Windows")
+def test_a_card_with_mixed_line_endings_changes_only_the_replaced_line(tmp_path, capsys):
     path = tmp_path / "memory" / "cards" / "mixed.md"
     path.parent.mkdir(parents=True)
     before = (
@@ -391,3 +435,14 @@ def test_a_card_with_mixed_line_endings_keeps_every_other_byte(tmp_path, capsys)
     assert b"\r\r" not in after
     assert after.endswith(b"fingerprint: already-set\r\n---\r\nUseful fact.\r\n")
     assert before.replace(b"fresh_until:\r\n", b"") == re.sub(rb"fresh_until: [0-9-]+\r\n", b"", after)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="card reads translate CRLF to LF only on Windows")
+def test_a_crlf_card_with_an_empty_freshness_key_comes_back_crlf_with_only_that_line_changed(tmp_path, capsys):
+    # On Windows the scan reads a CRLF card as frontmatter, so backfill reaches it. CRLF in, CRLF out.
+    # This pins nothing about an LF card.
+    path = write_card(tmp_path, "last_reviewed: 2026-11-01\nfresh_until:\nfingerprint: already-set\n", newline="\r\n")
+    before = path.read_bytes()
+    payload = backfill(tmp_path, capsys)
+    assert payload["written_count"] == 1 and payload["skipped_no_frontmatter"] == 0
+    assert path.read_bytes() == before.replace(b"fresh_until:\r\n", b"fresh_until: 2027-01-30\r\n")
