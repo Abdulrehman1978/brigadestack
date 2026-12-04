@@ -1,4 +1,5 @@
 import re
+import struct
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -60,59 +61,43 @@ def test_readme_header_matches_brigade_tools_brand() -> None:
         assert readme.count(shield_url) == 1
 
 
-def _svg_labels(filename: str, group_id: str | None = None) -> list[str]:
-    root = ElementTree.parse(ROOT / "docs" / "assets" / filename).getroot()
-    if group_id is not None:
-        group = root.find(f".//{SVG_NS}g[@id='{group_id}']")
-        assert group is not None
-        root = group
-    labels = []
-    for element in root.iter(f"{SVG_NS}text"):
-        label = " ".join("".join(element.itertext()).split())
-        if label:
-            labels.append(label)
-    return labels
-
-
-def test_handoff_diagram_labels_appear_in_the_walkthrough() -> None:
+def test_readme_hero_uses_themed_full_width_website_captures() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    how_it_works = readme.split("## How it works\n", 1)[1].split("\n## Install\n", 1)[0]
-    quick_start = readme.split("## Quick start with a shared handoff\n", 1)[1].split("\n## ", 1)[0]
-    walkthrough = how_it_works + quick_start
-    walkthrough = re.sub(r"<!--.*?-->|<picture\b.*?</picture>", "", walkthrough, flags=re.DOTALL)
-    walkthrough = re.sub(r"<(?:img|source)\b[^>]*>", "", walkthrough)
-    walkthrough = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", walkthrough)
-    walkthrough = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", walkthrough)
-    visible = " ".join(walkthrough.replace("`", "").replace("**", "").split())
-
-    dark_labels = _svg_labels("readme-handoff-flow.svg")
-    light_labels = _svg_labels("readme-handoff-flow-light.svg")
-    assert dark_labels and dark_labels == light_labels
-    for label in dark_labels:
-        assert label in visible, label
-
-
-def test_hero_tool_labels_match_the_readme_tables() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    tools = []
-    for section in ("Tools that share memory", "Worker dispatch"):
-        table = readme.split(f"## {section}\n", 1)[1].split("\n## ", 1)[0]
-        for row in table.splitlines():
-            if row.startswith("| ") and not row.startswith(("| Tool ", "| --- ")):
-                first_cell = row.split("|")[1].strip()
-                tools.extend(re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", first_cell).split(", "))
-
-    for filename in ("readme-hero.svg", "readme-hero-dark.svg"):
-        assert _svg_labels(filename, group_id="tools") == tools
-
-
-def test_diagram_variants_share_geometry_and_copy() -> None:
-    assets = ROOT / "docs" / "assets"
-    for light, dark in (
-        ("readme-hero.svg", "readme-hero-dark.svg"),
-        ("readme-handoff-flow-light.svg", "readme-handoff-flow.svg"),
+    asset_url = "https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/"
+    hero = re.search(
+        r'<p align="center">\s*<picture>\s*'
+        rf'<source media="\(prefers-color-scheme: dark\)" srcset="{re.escape(asset_url)}readme-hero-dark\.png">\s*'
+        rf'<img src="{re.escape(asset_url)}readme-hero\.png" alt="([^"]+)" width="100%">\s*'
+        r"</picture>\s*</p>",
+        readme,
+    )
+    assert hero is not None
+    for label in (
+        "Claude Code",
+        "Codex",
+        "Cursor",
+        "OpenCode",
+        "OpenClaw",
+        "Hermes",
+        "ChatGPT dots",
+        "Claude Duet",
+        "Any MCP agent",
+        "BrigadeStack",
+        "Memory cards",
+        "Handoffs",
+        "MCP servers",
+        "Skills",
+        "Rex terminal",
+        "Worker dispatch",
+        "T3 Code",
+        "Orca",
     ):
-        light_source = (assets / light).read_text(encoding="utf-8")
-        dark_source = (assets / dark).read_text(encoding="utf-8")
-        color = r'(?<==")#[0-9a-f]{6}(?=")'
-        assert re.sub(color, "#000000", light_source) == re.sub(color, "#000000", dark_source)
+        assert label in hero.group(1), label
+
+    dimensions = []
+    for name in ("readme-hero.png", "readme-hero-dark.png"):
+        header = (ROOT / "docs" / "assets" / name).read_bytes()[:24]
+        assert header[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+        dimensions.append(struct.unpack(">II", header[16:24]))
+    assert dimensions[0] == dimensions[1]
+    assert dimensions[0][0] >= 2000

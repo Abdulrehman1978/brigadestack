@@ -28,10 +28,12 @@
 
 BrigadeStack helps coding agents pick up each other's work and keep that memory useful over time. Review a handoff, file what should stick as a Markdown card, and the next agent can find it by searching the repository's memory.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero-dark.svg">
-  <img src="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero.svg" alt="Agent tools connect through BrigadeStack to share memory, tasks and claims, check records, MCP servers, and skills. Availability varies by integration.">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero-dark.png">
+    <img src="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero.png" alt="Claude Code, Codex, Cursor, OpenCode, OpenClaw, Hermes, ChatGPT dots, Claude Duet, and Any MCP agent connect to BrigadeStack for Memory cards, Handoffs, MCP servers, and Skills. Rex terminal hosts interactive agent sessions. Worker dispatch shows T3 Code and Orca." width="100%">
+  </picture>
+</p>
 
 The resources available depend on the integration. See [More agent tools](https://brigadestack.com/docs/getting-started/connect-your-tools) and [Orchestrators and hosted agents](https://brigadestack.com/docs/getting-started/connect-your-tools#orchestrators-and-hosted-agents).
 
@@ -45,21 +47,21 @@ The resources available depend on the integration. See [More agent tools](https:
 
 ## How it works
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-handoff-flow.svg">
-  <img src="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-handoff-flow-light.svg" alt="Claude Code drafts the payments retry decision, a reviewer files the approved Markdown card, and Codex finds it by searching for payments retry.">
-</picture>
-
 1. Claude Code drafts a decision about the payments client. Retry transient failures up to three times and skip retries on 4xx responses.
 2. A reviewer files approved content in `memory/cards/` as `payments-retry-policy.md`. Commit the card to share it with another checkout.
 3. Codex searches for `"payments retry"` and reads the filed card before working on the client.
 
 ## Install
 
-| If you use | Requires | Install command |
-| --- | --- | --- |
-| pipx | Python 3.11+ | `pipx install brigadestack` |
-| npm | Node.js 22+ | `npm install -g brigadestack` |
+| If you use | Requires |
+| --- | --- |
+| pipx | Python 3.11+ |
+| npm | Node.js 22+ |
+
+```bash
+pipx install brigadestack
+npm install -g brigadestack
+```
 
 After installing, run `brigadestack`.
 
