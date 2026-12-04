@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -244,6 +244,19 @@ def test_earlier_derived_expiry_stays_in_place(tmp_path, inbox, key):
     assert ingest.run(tmp_path) == 0
     assert existing.read_bytes() == before
     assert receipt(tmp_path)[0]["outcome"] == "already-expired"
+
+
+@requires_automatic_filing
+@pytest.mark.parametrize("key", ["last_reviewed", "created"])
+def test_future_derived_expiry_is_shortened(tmp_path, inbox, key):
+    recent = date.today() - timedelta(days=1)
+    existing = card(tmp_path, f"{key}: {recent}")
+    trusted_handoff(handoff(inbox))
+    assert ingest.run(tmp_path) == 0
+    lines = existing.read_text(encoding="utf-8").splitlines()
+    assert f"{key}: {recent}" in lines
+    assert f"fresh_until: {date.today()}" in lines
+    assert receipt(tmp_path)[0]["outcome"] == "expired"
 
 
 @requires_automatic_filing
