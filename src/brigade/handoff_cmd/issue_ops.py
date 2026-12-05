@@ -343,6 +343,14 @@ def sources_init(
     path.parent.mkdir(parents=True, exist_ok=True)
     if written:
         path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    if harnesses is not None and not force:
+        extra_inboxes = [inbox for inbox in effective_inboxes if inbox not in inbox_values]
+        if extra_inboxes:
+            print(
+                f"note: the existing source file also covers {', '.join(extra_inboxes)}. "
+                "Pass --force to keep only the selected harnesses.",
+                file=sys.stderr,
+            )
     output = {
         "target": str(target),
         "path": str(path),
