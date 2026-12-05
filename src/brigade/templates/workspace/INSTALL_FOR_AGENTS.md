@@ -33,9 +33,9 @@ Make sure the built-in skills are actually loaded in your harness. `brigade-work
 
 ## Scheduled sessions
 
-This workspace may run short scheduled sessions, such as a pipeline standup, a memory sweep, or a morning report. Which ones run, and when, depends on the workspace scheduler. Check it for active jobs and delivery settings instead of assuming fixed times. The OpenClaw adapter ships a sample schedule at `.brigade/openclaw/memory-sweep-cron.openclaw.json`.
+This workspace may run short scheduled sessions, such as a pipeline standup, a memory sweep, or a morning report. Which ones run, and when, depends on the workspace scheduler. Check it for active jobs and delivery settings instead of assuming fixed times. If this workspace uses the OpenClaw adapter, its sample schedule is at `.brigade/openclaw/memory-sweep-cron.openclaw.json`.
 
-You may be invoked as the agent behind any of these. They are isolated sessions; read the prompt, do the job, deliver to the configured channel, exit. Do not pollute the main agent's context.
+You may be invoked as the agent behind any of these. They are isolated sessions. Read the prompt, do the job, deliver to the configured channel, and exit. Do not pollute the main agent's context.
 
 See `memory/cards/pipeline-standups.md` and `memory/cards/memory-scanner.md` for the full job shape.
 
