@@ -419,7 +419,7 @@ def lint_text(
         _issue_ops_mod._lint_no_card_action(sections, errors, workspace=workspace, ingest_routes=not notification)
 
     self_update = handoff_card_overlap.update_target(_card_sections(sections))
-    for name in handoff_card_overlap.superseded_cards(text):
+    for name in handoff_card_overlap.existing_superseded_cards(text, workspace):
         if name != self_update and name not in (inbox_updates or ()):
             errors.append(f"supersedes a claim in {name}; add an update-card for {name} in this inbox")
 

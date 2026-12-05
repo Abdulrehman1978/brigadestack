@@ -1,0 +1,2 @@
+- Handoff lint and ingest now count a "replaces X.md" sentence as a supersedes reference only when `memory/cards/X.md` exists, so naming a file such as README.md no longer needs rewording.
+- The card-match receipt records `skipped-config-unreadable` when a malformed `.brigade/memory-care.toml` blocks an overlap expiry, and `docs/handoff-promotion.md` lists every card-match outcome.
