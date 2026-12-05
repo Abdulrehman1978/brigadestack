@@ -20,9 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Outcome diff now rejects projections containing non-object artifact entries instead of crashing.
 - New workspaces' `INSTALL_FOR_AGENTS.md` now points agents to the workspace scheduler instead of listing fixed session times.
 - `brigade memory care backfill --apply` now writes its receipt when it skips every card as unsafe, so the skip count is recorded there as documented.
-- `brigade memory care backfill --apply` no longer lists a card in the receipt id mapping when the card changed after the plan and nothing was written. The payload, receipt and printed output now report `refused_count` (`refused: N`).
+- `brigade memory care backfill --apply` now builds the receipt id mapping from what each write put in the card. A card that changed after the plan and was not written is no longer mapped, and neither is a card that gained its own id after the plan and was written without the planned one. The payload, receipt and printed output now report `refused_count` (`refused: N`), the planned cards that were not written.
 - `brigade memory care plan-fixes` now shows the `requires-operator-freshness-date` blocker, and no derived `fresh_until`, for a card whose freshness key holds non-date text when tend is disabled, matching repair.
-- `brigade memory topology` no longer reports a dry-run backfill as the latest backfill receipt. On a target whose only backfill receipt is `dry-run-mapping.json`, the backfill edge's `latest_receipt.evidence_state` is now `missing` instead of `present`, and a stamped apply receipt is no longer hidden by a dry-run file.
+- `brigade memory topology` no longer reports a dry-run backfill as the latest backfill receipt. On a target whose only backfill receipt is `dry-run-mapping.json`, the backfill edge's `latest_receipt.evidence_state` is now `missing` instead of `present`, and a stamped apply receipt is no longer hidden by a dry-run file. Other JSON files in the backfills directory, such as a hand-placed `recovered.json`, are ignored, and a newest receipt that is not valid UTF-8 now shows as missing instead of stopping the command.
 - The workspace `MEMORY.md` template no longer lists fixed job times and points at the workspace scheduler instead. The workspace `AGENTS.md` template keeps its typical schedule table and now says the scheduler is the record of what runs and when.
 - The OpenClaw memory-sweep cron path in the workspace install guide is described as a sample fragment, not the live schedule.
 
@@ -4159,7 +4159,9 @@ Initial release.
 - OpenClaw adapter fragments and harness-aware doctor checks.
 - Experimental Hermes adapter fragments.
 
-[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/escoffier-labs/brigadestack/compare/v0.36.1...HEAD
+[0.36.1]: https://github.com/escoffier-labs/brigadestack/compare/v0.36.0...v0.36.1
+[0.36.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/escoffier-labs/brigadestack/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/escoffier-labs/brigadestack/compare/v0.33.0...v0.34.0
