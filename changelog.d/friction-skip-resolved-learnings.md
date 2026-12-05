@@ -1,1 +1,1 @@
-- The friction scan no longer reports lines from `.learnings/*.md` entries whose status is `resolved` or whose logged date is before the scan window. Skipped lines count as rejected noise.
+- The friction scan no longer reports lines from `.learnings/*.md` entries whose own status line reads `resolved`. Open entries are still scanned however old they are, and skipped lines count as rejected noise.

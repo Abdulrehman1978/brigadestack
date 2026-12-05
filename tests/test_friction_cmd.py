@@ -778,18 +778,11 @@ def test_learnings_status_under_details_without_header_status_does_not_count(tmp
     assert payload["rejected_noise"] == 0
 
 
-def test_learnings_out_of_window_entry_skipped_in_window_scanned(tmp_path, monkeypatch):
-    text = _demo_entry("DEMO-A", "pending", logged="2026-01-01") + _demo_entry("DEMO-B", "pending", logged="2026-06-05")
+def test_learnings_old_pending_entry_is_still_scanned(tmp_path, monkeypatch):
+    text = _demo_entry("DEMO-A", "pending", logged="2025-01-01")
     payload = _scan_learnings(tmp_path, monkeypatch, text)
     assert payload["candidate_count"] == 1
-    assert payload["rejected_noise"] == 1
-
-
-def test_learnings_unparsable_or_missing_date_is_in_window(tmp_path, monkeypatch):
-    text = _demo_entry("DEMO-A", "pending", logged="2026-13-45") + _demo_entry("DEMO-B", "pending", logged="soon")
-    payload = _scan_learnings(tmp_path, monkeypatch, text)
     assert payload["rejected_noise"] == 0
-    assert payload["candidate_count"] >= 1
 
 
 def test_learnings_text_before_first_entry_is_scanned(tmp_path, monkeypatch):

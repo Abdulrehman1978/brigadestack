@@ -387,11 +387,10 @@ def _scan_file(path: Path, *, max_line_length: int = 5000) -> list[Match]:
 
 LEARNING_ENTRY_RE = re.compile(r"^## \[[A-Za-z0-9][^\]\n]*\]")
 LEARNING_STATUS_RE = re.compile(r"^\*\*Status\*\*:[ \t]*([A-Za-z_]+)[ \t]*$")
-LEARNING_LOGGED_RE = re.compile(r"^\*\*Logged\*\*:[ \t]*(\d{4}-\d{2}-\d{2})")
 
 
-def _skipped_learning_lines(path: Path, since: datetime) -> set[int]:
-    """Return line numbers of resolved or out-of-window entries in a `.learnings/*.md` file."""
+def _skipped_learning_lines(path: Path) -> set[int]:
+    """Return line numbers of resolved entries in a `.learnings/*.md` file."""
     if path.parent.name != ".learnings" or path.suffix != ".md":
         return set()
     try:
@@ -399,24 +398,18 @@ def _skipped_learning_lines(path: Path, since: datetime) -> set[int]:
             lines = [raw.rstrip("\r\n") for raw in handle]
     except OSError:
         return set()
-    cutoff = since.astimezone(timezone.utc).date()
     starts = [i for i, line in enumerate(lines) if LEARNING_ENTRY_RE.match(line)]
     if not starts:
         return set()
     skipped: set[int] = set()
     for start, end in zip(starts, starts[1:] + [len(lines)], strict=True):
-        status = logged = None
+        status = None
         for line in lines[start + 1 : end]:
             if line.startswith("### "):
                 break
             if status is None and (found := LEARNING_STATUS_RE.match(line)):
                 status = found.group(1).lower()
-            if logged is None and (found := LEARNING_LOGGED_RE.match(line)):
-                try:
-                    logged = datetime.strptime(found.group(1), "%Y-%m-%d").date()
-                except ValueError:
-                    pass
-        if status == "resolved" or (logged is not None and logged < cutoff):
+        if status == "resolved":
             skipped.update(range(start + 1, end + 1))
     return skipped
 
@@ -899,7 +892,7 @@ def scan_payload(
         reject_as_historical = resolved_path in successful_verify_logs
         damp_prose = _should_damp_prose(path)
         matches = _scan_file(path)
-        skipped_lines = _skipped_learning_lines(path, since)
+        skipped_lines = _skipped_learning_lines(path)
         for match in matches:
             if reject_as_historical or match.line_number in skipped_lines:
                 dispositions["regex"]["rejected"] += 1
