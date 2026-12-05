@@ -85,6 +85,25 @@ After normal routing, ingest flags eligible `no-card` overlaps for review by sho
 
 Create-card near-duplicate review and supersedes references produce match records. Native ingest writes matching handoffs, relative card paths, match kinds, and outcomes to `.brigade/handoffs/card-match-runs/`.
 
+A supersedes reference counts only when the named file exists as a regular card in `memory/cards/`. A sentence such as "replaces README.md" with no such card is ordinary prose. A symlinked `memory/cards` directory or a symlinked card file is not counted.
+
+The `outcome` field of a card match records one of these values:
+
+- `recorded`: a supersedes reference to an existing card was noted. No card is edited.
+- `routed-for-review`: a create-card near-duplicate was sent to review.
+- `overlap-check-failed`: the card index could not be read, so the overlap check did not run.
+- `would-check-freshness`: a dry run found an overlap and wrote nothing.
+- `expired`: the matched card's freshness date was set to the ingest date, either added where the card had none or shortened from a later date.
+- `already-expired`: the card's recorded or derived expiry had already arrived, so it was left as is.
+- `already-recorded`: the card already carries this handoff's note, so nothing changed.
+- `skipped-origin`: the handoff failed ingest's origin checks, so no freshness edit was made.
+- `skipped-update-card`: an update-card in the same batch covers the card and takes precedence.
+- `skipped-malformed-date`: the card's frontmatter or date keys were malformed or ambiguous, so it was left untouched.
+- `skipped-card-line-ending`: the card frontmatter uses an unsupported line ending, so it was left untouched.
+- `skipped-card-changed`: the card changed after it was indexed, so the edit was abandoned.
+- `skipped-config-unreadable`: the memory-care config could not be read to derive an expiry, so the card was left untouched.
+- `skipped-card-write`: reading or writing the card failed, so it was left untouched.
+
 ### Publish atomically
 
 A handoff inbox is read while it is written: `brigade ingest`, the draft queue and worktree cleanup all list `<inbox>/*.md`, and cleanup may move or remove files. A writer that opens `<inbox>/<name>.md` and writes into it lets a reader see a half-written file, and a descriptor the writer keeps can write to a file a reader has already moved. So every writer publishes in three steps:

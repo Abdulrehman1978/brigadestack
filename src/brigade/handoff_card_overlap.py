@@ -22,7 +22,7 @@ from .card_fingerprint import (
     index_cards,
     strip_frontmatter,
 )
-from .handoff_ingest_rules import CARDS_RELATIVE, safe_card_name
+from .handoff_ingest_rules import CARDS_RELATIVE, read_card_bytes, safe_card_name
 from .inbox_lock import held_file_lock
 from .memory_care_dates import (
     FRESHNESS_KEYS,
@@ -62,6 +62,15 @@ def superseded_cards(body: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(match.group(1) for match in _CARD_REFERENCE.finditer(body)))
 
 
+def existing_superseded_cards(body: str, workspace: Path | None) -> tuple[str, ...]:
+    """Superseded names that are regular card files in the workspace. Without a workspace, every name counts."""
+    names = superseded_cards(body)
+    if workspace is None:
+        return names
+    # read_card_bytes rejects unsafe names, symlinks and anything that is not a regular file.
+    return tuple(name for name in names if read_card_bytes(workspace, name) is not None)
+
+
 def update_target(sections: dict[str, str]) -> str | None:
     name = sections.get("target card", "").strip()
     return (
@@ -69,6 +78,10 @@ def update_target(sections: dict[str, str]) -> str | None:
         if sections.get("recommended memory action", "").strip().lower() == "update-card" and safe_card_name(name)
         else None
     )
+
+
+class _ConfigUnreadableError(ValueError):
+    """The memory-care config could not be read while deriving a card expiry."""
 
 
 class NearDuplicateConfigError(ValueError):
@@ -153,7 +166,11 @@ def _expiry_patch(text: str, handoff: str, today: date, owner: Path) -> tuple[st
         if "created" in meta or meta.keys() & set(REVIEW_DATE_KEYS):
             from .memory_cmd import _config_or_default
 
-            derived, _ = derive_freshness(meta, _config_or_default(owner))
+            try:
+                config = _config_or_default(owner)
+            except (OSError, ValueError) as exc:
+                raise _ConfigUnreadableError(str(exc)) from exc
+            derived, _ = derive_freshness(meta, config)
             effective = _parse_date(derived)
             if effective is not None and effective <= today:
                 return "already-expired", None
@@ -178,6 +195,8 @@ def _expire(owner: Path, matched: IndexedCard, handoff: str, today: date) -> str
                 if patched is not None:
                     publish(patched.encode("utf-8"), True)
                 return result
+    except _ConfigUnreadableError:
+        return "skipped-config-unreadable"
     except (OSError, TimeoutError, ValueError):
         return "skipped-card-write"
 
@@ -208,7 +227,7 @@ class IngestCardMatches:
         if action.failed or action.kind == "skipped":
             return
         text = snapshot.decode("utf-8")
-        for name in superseded_cards(text):
+        for name in existing_superseded_cards(text, self.owner):
             self._record(path.name, self.owner / CARDS_RELATIVE / name, "supersedes", "recorded")
 
         recommendation = sections.get("recommended memory action", "").strip().lower()
