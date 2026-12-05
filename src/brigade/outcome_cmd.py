@@ -1570,12 +1570,16 @@ def fork(
 
 
 def _load_projection(path: Path) -> dict[str, dict] | None:
-    """The projection's artifacts, or None when the file is missing or not a JSON object."""
+    """The projection's artifacts, or None when the file is missing or invalid."""
     payload = localio.read_json_dict(path)
     if payload is None:
         return None
     artifacts = payload.get("artifacts")
-    return artifacts if isinstance(artifacts, dict) else {}
+    if not isinstance(artifacts, dict):
+        return {}
+    if not all(isinstance(entry, dict) for entry in artifacts.values()):
+        return None
+    return artifacts
 
 
 def diff(*, target: Path, fork_a: Path, fork_b: Path, json_output: bool = False) -> int:

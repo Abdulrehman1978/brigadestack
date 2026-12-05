@@ -286,3 +286,17 @@ def test_diff_treats_an_empty_artifacts_map_as_a_valid_projection(tmp_path, caps
     empty.write_text('{"artifacts": {}}', encoding="utf-8")
     assert outcome_cmd.diff(target=tmp_path, fork_a=empty, fork_b=empty) == 0
     assert "changed: none" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("invalid_entry", [1, "invalid", None, []])
+def test_diff_rejects_non_object_artifact_entries(tmp_path, capsys, invalid_entry):
+    good = tmp_path / "good.json"
+    good.write_text('{"artifacts": {"a": {}}}', encoding="utf-8")
+
+    broken = tmp_path / "broken.json"
+    broken.write_text(json.dumps({"artifacts": {"a": invalid_entry}}), encoding="utf-8")
+
+    for fork_a, fork_b in ((broken, good), (good, broken)):
+        assert outcome_cmd.diff(target=tmp_path, fork_a=fork_a, fork_b=fork_b) == 2
+        captured = capsys.readouterr()
+        assert str(broken) in captured.err
