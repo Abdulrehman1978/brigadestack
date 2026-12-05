@@ -1,0 +1,1 @@
+- New workspaces' `INSTALL_FOR_AGENTS.md` now points agents to the workspace scheduler instead of listing fixed session times.
