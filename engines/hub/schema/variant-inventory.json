@@ -1193,6 +1193,8 @@
         "telemetry-after-pressure",
         "ci-before-local-gates",
         "ci-after-local-gates",
+        "master-roster-before",
+        "master-roster-after",
         "status-before-projection",
         "status-after-projection",
         "status-before-active-index-removal",
@@ -1282,6 +1284,8 @@
         "telemetry-after-pressure",
         "ci-before-local-gates",
         "ci-after-local-gates",
+        "master-roster-before",
+        "master-roster-after",
         "status-before-projection",
         "status-after-projection",
         "status-before-active-index-removal",
@@ -1791,87 +1795,10 @@
   ],
   "fleet_master_roster_revisions": [
     {
-      "differences": {
-        "autoincrement": {
-          "fresh": null,
-          "upgraded": false
-        },
-        "checks": {
-          "fresh": null,
-          "upgraded": [
-            "revision BETWEEN 1 AND 9007199254740991"
-          ]
-        },
-        "column_order": {
-          "fresh": null,
-          "upgraded": [
-            "revision",
-            "document",
-            "digest",
-            "published_by",
-            "published_at"
-          ]
-        },
-        "columns": {
-          "fresh": null,
-          "upgraded": [
-            [
-              "digest",
-              "TEXT",
-              1,
-              null,
-              0,
-              0
-            ],
-            [
-              "document",
-              "TEXT",
-              1,
-              null,
-              0,
-              0
-            ],
-            [
-              "published_at",
-              "TEXT",
-              1,
-              null,
-              0,
-              0
-            ],
-            [
-              "published_by",
-              "TEXT",
-              1,
-              null,
-              0,
-              0
-            ],
-            [
-              "revision",
-              "INTEGER",
-              0,
-              null,
-              1,
-              0
-            ]
-          ]
-        },
-        "foreign_keys": {
-          "fresh": null,
-          "upgraded": []
-        },
-        "indexes": {
-          "fresh": null,
-          "upgraded": {}
-        },
-        "sql": {
-          "fresh": null,
-          "upgraded": "CREATE TABLE fleet_master_roster_revisions (revision INTEGER PRIMARY KEY CHECK (revision BETWEEN 1 AND 9007199254740991), document TEXT NOT NULL, digest TEXT NOT NULL, published_by TEXT NOT NULL, published_at TEXT NOT NULL)"
-        }
-      },
+      "differences": {},
       "sources": [
-        "roster-compat-v51"
+        "fresh",
+        "master-roster-after"
       ]
     }
   ],

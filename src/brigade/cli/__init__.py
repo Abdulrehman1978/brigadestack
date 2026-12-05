@@ -189,8 +189,12 @@ def main(argv=None) -> int:
         # Offline custody must not persist global diagnostics or launch an
         # update refresh, including after invalid scope or a lost return.
         return func(args)
-    if args.command == "fleet" and args.fleet_command == "roster" and args.fleet_roster_command == "preview":
-        # Keep local diagnostics and update refreshes out of the read-only preview.
+    if (
+        args.command == "fleet"
+        and args.fleet_command == "roster"
+        and args.fleet_roster_command in {"preview", "publish", "fetch"}
+    ):
+        # These operations leave local diagnostics and update state untouched.
         return func(args)
     if args.command == "bug" and args.bug_command == "diagnose":
         # A selected-project preview must not persist global failure state or

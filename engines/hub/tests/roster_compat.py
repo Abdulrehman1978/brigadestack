@@ -42,16 +42,14 @@ def managed_front(work):
 
 
 class RosterCompatibility(unittest.TestCase):
-    def test_v51_without_roster(self):
+    def test_v51_first_start_creates_empty_roster(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             with managed_front(work) as hub:
                 self.assert_serving(hub)
             with closing(sqlite3.connect(work / "hub.db")) as conn:
                 self.assert_version(conn)
-                self.assertIsNone(
-                    conn.execute("SELECT 1 FROM sqlite_schema WHERE name='fleet_master_roster_revisions'").fetchone()
-                )
+                self.assertEqual(conn.execute("SELECT * FROM fleet_master_roster_revisions").fetchall(), [])
 
     def test_v51_with_roster_across_restart(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -88,6 +86,7 @@ class RosterCompatibility(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             with closing(fleet_hub.init_db(work / "hub.db")) as conn:
+                conn.execute("DROP TABLE fleet_master_roster_revisions")
                 conn.executescript(DDL.read_text(encoding="utf-8").replace("9007199254740991", "9007199254740990"))
             with self.assertRaisesRegex(hc.ContractError, "native schema gate refused the database"):
                 with managed_front(work):

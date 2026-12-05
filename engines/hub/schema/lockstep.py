@@ -339,6 +339,18 @@ def databases(directory: Path):
         assert conn.execute("PRAGMA user_version").fetchone() == (51,)
         assert conn.execute("SELECT * FROM ci_local_gates").fetchall() == []
         yield "ci-after-local-gates", conn
+    # Existing v51 databases are valid until the Python startup repair adds
+    # the master roster table. The fresh and repaired table must match.
+    roster_path = directory / "master-roster-upgrade.db"
+    with closing(fleet_hub.init_db(roster_path)) as conn:
+        conn.execute("DROP TABLE fleet_master_roster_revisions")
+        conn.commit()
+        yield "master-roster-before", conn
+    with closing(fleet_hub.init_db(roster_path)) as conn, closing(sqlite3.connect(directory / "fresh.db")) as fresh:
+        assert conn.execute("SELECT * FROM fleet_master_roster_revisions").fetchall() == []
+        ddl = "SELECT sql FROM sqlite_schema WHERE name = 'fleet_master_roster_revisions'"
+        assert conn.execute(ddl).fetchone() == fresh.execute(ddl).fetchone()
+        yield "master-roster-after", conn
     # Existing v51 hubs are also readable by Rust before Python adds the
     # latest-status projection and its maintenance trigger.
     status_before_path = directory / "status-before-projection.db"
@@ -358,8 +370,8 @@ def databases(directory: Path):
             "(CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END)"
         )
         yield "status-before-active-index-removal", conn
-    # This fixture represents a later v51 writer. Current Python startup and
-    # same-version repair must leave the roster table absent.
+    # Python startup and same-version repair create the v51 roster table.
+    # The fixture exercises the roster DDL accepted by Rust.
     with closing(fleet_hub.init_db(directory / f"{ROSTER_COMPAT_FIXTURE.stem}.db")) as conn:
         conn.executescript(ROSTER_COMPAT_FIXTURE.read_text(encoding="utf-8"))
         yield ROSTER_COMPAT_FIXTURE.stem, conn
@@ -430,6 +442,7 @@ def generate(directory: Path) -> dict:
         for name, table in fresh["tables"].items()
         if name in snapshots["ci-before-local-gates"]["tables"]
         and name in snapshots["status-before-projection"]["tables"]
+        and name in snapshots["master-roster-before"]["tables"]
     }
     required["triggers"] = {
         name: trigger
@@ -462,12 +475,12 @@ def fixtures(directory: Path) -> None:
         assert compatible(actual, required), f"schema drift: {name}.db"
         if name in {"fresh", "status-after-projection"}:
             assert actual["user_version"] == 51
-            assert ROSTER_TABLE not in actual["tables"], f"Python created the roster table: {name}.db"
+            assert actual["tables"][ROSTER_TABLE] == required["optional"]["tables"][ROSTER_TABLE]
         if name == ROSTER_COMPAT_FIXTURE.stem:
             assert actual["tables"][ROSTER_TABLE] == required["optional"]["tables"][ROSTER_TABLE]
         if name == "lazy":
             for kind, objects in required["optional"].items():
-                assert set(objects) - {ROSTER_TABLE} <= set(actual[kind]), f"unexercised optional {kind}"
+                assert set(objects) <= set(actual[kind]), f"unexercised optional {kind}"
     conn = fleet_hub.init_db(directory / "lazy.db")
     assert snapshot(conn) == actual, "Python reopen changed lazy schema"
     conn.close()

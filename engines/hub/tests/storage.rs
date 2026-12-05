@@ -41,7 +41,7 @@ fn python_lockstep_and_both_sqlite_builds() {
             .unwrap();
     }
     legacy
-        .execute_batch("DROP TABLE fleet_latest_status")
+        .execute_batch("DROP TABLE fleet_latest_status; DROP TABLE fleet_master_roster_revisions")
         .unwrap();
     for table in required["optional"]["tables"].as_object().unwrap().keys() {
         legacy.execute_batch("BEGIN").unwrap();

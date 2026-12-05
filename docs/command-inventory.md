@@ -41,7 +41,7 @@ These groups follow the order in `brigade --help`.
 - `brigade dogfood` (extras): 1 command path(s)
 - `brigade evidence`: 12 command path(s)
 - `brigade extras`: 3 command path(s)
-- `brigade fleet`: 108 command path(s)
+- `brigade fleet`: 110 command path(s)
 - `brigade friction` (extras): 3 command path(s)
 - `brigade governance`: 1 command path(s)
 - `brigade guard`: 1 command path(s)
@@ -294,7 +294,9 @@ These groups follow the order in `brigade --help`.
 - `brigade fleet preference set`
 - `brigade fleet projects sync`
 - `brigade fleet restore`
+- `brigade fleet roster fetch`
 - `brigade fleet roster preview`
+- `brigade fleet roster publish`
 - `brigade fleet roster validate`
 - `brigade fleet serve`
 - `brigade fleet sessions`
