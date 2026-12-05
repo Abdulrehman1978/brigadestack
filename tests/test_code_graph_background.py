@@ -998,3 +998,20 @@ def test_verify_snapshot_sqlite_error_after_sync_timeout(tmp_path, monkeypatch, 
     assert result["stale_graph_used"]
     assert launches == [str(binary)]
     assert "brigade code sync --target ." in result["summary"]
+
+
+def test_incremental_sync_timeout_summary_names_the_next_step(tmp_path, monkeypatch):
+    db = tmp_path / "graph.db"
+    before = {"ok": True, "binary": "graph-bin", "db_path": str(db)}
+
+    def expire(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(code_graph_delta, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(subprocess, "run", expire)
+    run = tmp_path / "receipt"
+    run.mkdir()
+    result = code_graph_delta.capture_after_and_diff(tmp_path, run, before)
+    assert result["status"] == "sync_timed_out"
+    assert "incremental sync timed out" in result["summary"]
+    assert "brigade code sync --target ." in result["summary"]

@@ -979,7 +979,7 @@ def _append_delta_text(text: str, payload: dict[str, Any]) -> str:
     if not isinstance(delta, dict):
         return text
     summary = _one_line(delta.get("summary") or delta.get("status") or "code graph delta present", 200)
-    return f"{text} Code graph delta: {summary}."
+    return f"{text} Code graph delta: {summary}{'' if summary.endswith('.') else '.'}"
 
 
 def _mime_for(path: Path) -> str:
@@ -1721,7 +1721,7 @@ def _index_pending_receipts(
         payload["message"] = "miseledger indexing: import failed (receipts pending)"
         if timed_out and repair is None:
             payload["message"] += (
-                f" The import timed out. Indexing retries automatically on later runs. {receipt_replay.MANUAL_RETRY}"
+                f". The import timed out. Indexing retries automatically on later runs. {receipt_replay.MANUAL_RETRY}"
             )
         if repair is not None:
             payload["reason"] = receipt_replay.OUTDATED
