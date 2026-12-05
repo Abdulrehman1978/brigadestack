@@ -157,11 +157,14 @@ def _git_snapshot(target: Path) -> dict[str, Any]:
 
 CHECKOUT_HINT_BEHIND_COMMITS = 100
 CHECKOUT_HINT_FETCH_DAYS = 7
-_CHECKOUT_HINT_GIT_TIMEOUT = 5
+_CHECKOUT_HINT_BUDGET_SECONDS = 2.0
 
 
-def _hint_git(target: Path, *args: str) -> str | None:
-    """Run one local git read for the checkout hint, or None on any failure or timeout."""
+def _hint_git(target: Path, deadline: float, *args: str) -> str | None:
+    """Run one local git read for the checkout hint, or None on any failure, timeout or spent budget."""
+    remaining = deadline - time_mod.monotonic()
+    if remaining <= 0:
+        return None
     try:
         result = subprocess.run(
             ["git", "-C", str(target), *args],
@@ -170,7 +173,7 @@ def _hint_git(target: Path, *args: str) -> str | None:
             stderr=subprocess.PIPE,
             text=True,
             stdin=subprocess.DEVNULL,
-            timeout=_CHECKOUT_HINT_GIT_TIMEOUT,
+            timeout=remaining,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -179,20 +182,25 @@ def _hint_git(target: Path, *args: str) -> str | None:
 
 def _checkout_hint(target: Path) -> str | None:
     """One line saying the checkout is far behind its remote, from local git reads only (no fetch)."""
-    ref = _hint_git(target, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+    deadline = time_mod.monotonic() + _CHECKOUT_HINT_BUDGET_SECONDS
+    # A detached HEAD (bisect, old tag) has no branch to update, so stay quiet.
+    if _hint_git(target, deadline, "symbolic-ref", "-q", "HEAD") is None:
+        return None
+    ref = _hint_git(target, deadline, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
     if ref is None:
-        ref = _hint_git(target, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        ref = _hint_git(target, deadline, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     if ref is None:
         return None
-    count = _hint_git(target, "rev-list", "--count", f"HEAD..{ref}")
+    count = _hint_git(target, deadline, "rev-list", "--count", f"HEAD..{ref}")
     if count is None or not count.isdigit():
         return None
     behind = int(count)
     days: int | None = None
-    common = _hint_git(target, "rev-parse", "--git-common-dir")
-    if common is not None:
+    # FETCH_HEAD is per worktree, so ask git where this worktree keeps it.
+    fetch_head = _hint_git(target, deadline, "rev-parse", "--git-path", "FETCH_HEAD")
+    if fetch_head is not None:
         try:
-            fetched = (target / common / "FETCH_HEAD").stat().st_mtime
+            fetched = (target / fetch_head).stat().st_mtime
             days = max(0, int((time_mod.time() - fetched) // 86400))
         except OSError:
             days = None
