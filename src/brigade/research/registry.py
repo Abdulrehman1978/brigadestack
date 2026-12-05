@@ -365,7 +365,7 @@ def update_research(target: Path, run_id: str, **fields: Any) -> dict[str, Any]:
         fields.setdefault("updated_at", _now())
         current.update(fields)
         current.setdefault("run_id", run_id)
-        # Explicit None clears cancel stamps (used when reopening a canceled run).
+        # Explicit None clears cancel stamps (used when reopening a cancelled run).
         if fields.get("cancel_requested_at") is None and "cancel_requested_at" in fields:
             current.pop("cancel_requested_at", None)
             current.pop("cancel_requested_by", None)

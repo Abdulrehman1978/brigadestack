@@ -105,7 +105,7 @@ class BatchExecution:
         # Tasks refused at the launch point keep their journal state untouched.
         self.refused: set[str] = set()
         # Declared prerequisites, and dependents never launched because one of
-        # them was canceled. Those stay queued and do not abort later waves.
+        # them was cancelled. Those stay queued and do not abort later waves.
         self.depends_on = {t["task_id"]: tuple(t.get("depends_on") or ()) for t in plan["tasks"]}
         self.prerequisite_cancelled: set[str] = set()
         # Per-task worktrees created and validated before any launch, by task ID.
@@ -237,7 +237,7 @@ class BatchExecution:
                 state.cancel_requested or state.handle.attempt_id is not None or state.status != "queued"
             ):
                 # The existing relaunch fence owns this task. Never prepare a
-                # checkout for it, including one canceled before launch.
+                # checkout for it, including one cancelled before launch.
                 continue
             others = [path for position, path in enumerate(paths) if position != index]
             try:
@@ -719,7 +719,7 @@ class BatchExecution:
             kwargs["remote_transport"] = self._route_recorder(kwargs["remote_transport"])
         with contextlib.ExitStack() as stack:
             # Resume/replay: an intent that survived a crash is journaled, and
-            # the task is recorded as canceled before any checkout or launch.
+            # the task is recorded as cancelled before any checkout or launch.
             self._drain_inbox()
             self.prepare_workspaces(stack)
             stopped = threading.Event()
@@ -855,7 +855,7 @@ class BatchExecution:
                 lines.append(f"{result.task_id}: cancelled")
                 continue
             if str(result.task_id) in self.prerequisite_cancelled:
-                # Never launched because a prerequisite was canceled; it stays queued.
+                # Never launched because a prerequisite was cancelled; it stays queued.
                 lines.append(f"{result.task_id}: prerequisite-cancelled")
                 continue
             lines.append(f"{result.task_id}: {'completed' if result.ok else result.status or 'failed'}")
