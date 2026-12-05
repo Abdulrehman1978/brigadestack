@@ -1148,6 +1148,9 @@ def _render_brief_text(*, target: Path, limit: int, emit: Any) -> int:
             print(f"  {brief_values.status_entry(item)}")
         if len(dirty) > 8:
             print(f"  ... {len(dirty) - 8} more")
+        hint = helpers._checkout_hint(target)
+        if hint is not None:
+            print(brief_values.line(hint))
     else:
         print("git: unavailable")
     warnings = payload.get("overlap_warnings")
