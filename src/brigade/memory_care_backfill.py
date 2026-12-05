@@ -112,7 +112,8 @@ def _backfill_candidates(target: Path, config: care.MemoryCareConfig) -> tuple[l
     return candidates, skipped_no_frontmatter, skipped_unsafe
 
 
-def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
+def _backfill_write_fields(target: Path, candidate: dict[str, Any]) -> dict[str, str]:
+    """Write what the card still needs and return the fields actually written (empty if none)."""
     from .memory_care_card_bytes import card_view, read_card_text, rewrite_card, write_card_atomic
 
     path = target / candidate["file"]
@@ -124,9 +125,13 @@ def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
     # closing fence. Every other byte stays as it was, and a card that is not exact is left alone.
     updated = rewrite_card(text, exact, fields) if fields else None
     if updated is None:
-        return False
+        return {}
     write_card_atomic(path, updated)
-    return True
+    return dict(fields)
+
+
+def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
+    return bool(_backfill_write_fields(target, candidate))
 
 
 def _identity_coverage(target: Path, identity_collisions: dict[str, tuple[str, ...]]) -> dict[str, int]:
@@ -234,10 +239,16 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         skipped_unsafe_frontmatter=skipped_unsafe,
     )
     if apply and candidates:
-        written_candidates = [candidate for candidate in candidates if _backfill_write(target, candidate)]
+        written_candidates: list[dict[str, Any]] = []
+        for candidate in candidates:
+            written_fields = _backfill_write_fields(target, candidate)
+            if not written_fields:
+                continue
+            # The receipt names an id only when this write put it in the card.
+            written_candidates.append(candidate if "id" in written_fields else {**candidate, "id": None})
         written = len(written_candidates)
         refused = len(candidates) - written
-        # A card refused at write time (it changed since the plan) gets no id mapping in the receipt.
+        # A card that changed since the plan and was not written gets no id mapping in the receipt.
         identity_receipt = _identity_mapping_receipt(
             candidates=written_candidates,
             coverage=coverage,

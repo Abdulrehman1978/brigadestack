@@ -1263,6 +1263,7 @@ def _identity_mapping_receipt(
     skipped_no_frontmatter: int,
     stale_after_days: int,
     skipped_unsafe_frontmatter: int = 0,
+    refused_count: int = 0,
 ) -> dict[str, Any]:
     from . import memory_care_backfill
 
@@ -1275,6 +1276,7 @@ def _identity_mapping_receipt(
         skipped_no_frontmatter=skipped_no_frontmatter,
         stale_after_days=stale_after_days,
         skipped_unsafe_frontmatter=skipped_unsafe_frontmatter,
+        refused_count=refused_count,
     )
 
 
