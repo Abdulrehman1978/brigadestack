@@ -188,7 +188,7 @@ Goals:
    `POST /events` requests per second with one TCP connection per request on
    the reference machine, up from about 460. That target is unverified until
    S6 measures it.
-3. Long-poll capacity in the thousands, up from 8 across the whole fleet. The
+3. Long-poll capacity in the thousands, up from 8 across the whole fleet.
    When messages run natively, the Rust hub caps total waiters at 3,072
    ([`engines/hub/src/messages/wake.rs`](../engines/hub/src/messages/wake.rs)),
    and the default `--max-connections` of 4,096 reaches that cap. Messages run
