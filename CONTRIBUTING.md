@@ -63,7 +63,7 @@ CI changes must preserve these behaviors:
 - A documentation-only pull request, merge group, or main push runs the lightweight checks without scheduling the runtime suites.
 - Classification uses the complete event diff. A mixed merge group, unknown path, or uncertain classification cannot authorize skipping tests.
 - The required `ci-gate` rejects failed checks, missing dependencies, and unclassified skips. It accepts only the documented, positively classified skips.
-- Cancelling a superseded run stops dependent jobs so its replacement can proceed. Cleanup steps may still collect artifacts.
+- Canceling a superseded run stops dependent jobs so its replacement can proceed. Cleanup steps may still collect artifacts.
 - A shadow experiment adds observational work until a separately reviewed change makes it gating. Do not count it as a reduction in required tests.
 
 Exercise the event and gate behavior when changing selection. Matching YAML text alone does not establish which jobs GitHub will schedule.

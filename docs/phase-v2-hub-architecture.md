@@ -1968,7 +1968,7 @@ hub copies its semantics from `src/brigade/memory_bm25.py` and
    newest non-flagged head event seq, and flagged cards never replace another
    head. Push collapse uses only eligible heads, members and assertion owners,
    preserving an eligible predecessor when its successor is withheld.
-   Resolved forward and reverse neighbours live on immutable index snapshots.
+   Resolved forward and reverse neighbors live on immutable index snapshots.
    A query walks only components reached from its top hits, probing at most
    512 nodes including its initial candidates. Overflow returns the eligible
    input hits uncollapsed and reports the overflow and uncollapsed-hit count.

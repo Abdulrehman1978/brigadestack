@@ -1059,7 +1059,7 @@ intent then appears as `cancel.too_late: true` in `runs tasks show` and
 registered to that task and attempt, or requests interruption of that exact
 app-server turn. On Windows it uses each subprocess's existing Job Object to
 terminate the owned process tree. A worker or turn registering after the
-watcher wins is also cancelled.
+watcher wins is also canceled.
 
 Once the worker returns, Brigade collects partial worktree changes through
 the usual artifact collection path and records one `cancelled` observation.
@@ -1089,7 +1089,7 @@ a decided outcome for fail-fast, so unrelated tasks in later waves still run.
 Only a cancellation the batch's own watcher performed counts. A worker that
 reports `cancelled` on its own, with no cancel request, is a failure and still
 stops later waves.
-A task that `depends_on` a cancelled task never launches. The batch reports
+A task that `depends_on` a canceled task never launches. The batch reports
 it as `prerequisite-cancelled` and leaves it `queued` in the journal.
 
 An unknown task reports `unknown-task`, and a task that is already terminal

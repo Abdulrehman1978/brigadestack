@@ -680,7 +680,7 @@ The defaults are `--older-than 2h`, `--idle-after 15m`, `--stall-after 30m`,
 when either state appears. Runs are scanned newest first by directory mtime,
 with up to 1,000 run snapshots and 1,000 linked worktrees per patrol. `--limit`
 bounds returned lanes and active claimed ledger tasks after the whole byte-capped
-ledger is read. Finished and cancelled tasks with retained claims are excluded.
+ledger is read. Finished and canceled tasks with retained claims are excluded.
 `--limit` does not bound run inspection cost. Lock and owner observations are
 reused within each workspace. Evidence observation times identify collection
 start, which is also the freshness reference for that scan. Classification uses
@@ -2560,7 +2560,7 @@ Worker error and public download counts are event counts and may be zero.
 Weekly counts mean active sources, not people or installs. Retention is activity
 on 2+ or 3+ distinct days in the same ISO week. Possible upgrades pair versions
 observed in time order within a week, restricted to increasing numeric releases.
-The current week and the oldest week truncated by the 90-day query are labelled partial. Source identities rotate weekly.
+The current week and the oldest week truncated by the 90-day query are labeled partial. Source identities rotate weekly.
 `source_set` contains only `d1`, `worker` and `downloads` for successful reads.
 `digest` is SHA-256 of canonical JSON without `digest` or `snapshot_id`, with
 sorted keys and compact separators. `snapshot_id` equals that digest.

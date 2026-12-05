@@ -224,7 +224,7 @@ seat must declare its own `timeout_seconds`; `research` takes it as a floor that
 raises short engine timings and never lowers generous ones.
 
 Keep this to a single operator machine. Oracle's browser mode is experimental
-and cookie automation of a consumer session is grey against provider terms.
+and cookie automation of a consumer session is gray against provider terms.
 
 ## Validate before trusting
 

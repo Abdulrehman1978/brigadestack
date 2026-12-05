@@ -20,7 +20,7 @@ covers incomplete data, a failed or unconfirmed repair, and invalid arguments.
 | --- | --- |
 | `pr_held` | The operator listed this open PR with `--hold-pr`. The checker excludes it from both repairs. |
 | `green_without_queue` | Both required jobs passed on the current head, the rollup is green, and the PR and main queue views report no membership. The reported age starts at the later gate completion. GitHub does not give the time the PR first lacked a queue entry. |
-| `workflow_guard_cancelled` | The latest identifiable Workflow guard job on the exact head is cancelled. A later pending job supersedes an earlier cancellation. |
+| `workflow_guard_cancelled` | The latest identifiable Workflow guard job on the exact head is canceled. A later pending job supersedes an earlier cancellation. |
 | `one_shot_rearmed` | More than three changes to a one-shot task's `runAt` were observed. The count is a lower bound and misses edits between passes and before the first pass. Execution count is reported separately. |
 | `stale_pr_watch` | More than 30 minutes have elapsed since the newest of the watch start, visible PR and check activity, and the last observed change to the PR fingerprint. A T3 sync timestamp does not measure work. |
 | `watch_repository_out_of_scope` | T3 watches a GitHub PR in another repository. The watch counts as a wake. Its activity is outside the single-repository GitHub snapshot. |
@@ -74,7 +74,7 @@ Supply the full current SHA for each PR authorized for a repair. Repeat
 `--hold-pr NUMBER` to maintain local holds across both report-only and repair
 passes. A hold overrides `--allow-pr` for that PR at any head. For open PRs in
 the GitHub snapshot, the checker emits `pr_held` in place of the green-without-queue
-and cancelled-guard findings.
+and canceled-guard findings.
 
 ```sh
 python3 scripts/check_stuck_work.py --thread "$CONDUCTOR_THREAD_ID" \
@@ -87,7 +87,7 @@ associated with a main queue entry. The entry's merge-group commit can differ
 from the PR head or be absent. This also covers directly queued PRs without
 auto-merge intent, even when the PR-level queue fields both report absence.
 Missing, malformed, truncated, or mismatched queue data blocks repairs.
-A guard repair submits the exact cancelled GitHub Actions job after verifying
+A guard repair submits the exact canceled GitHub Actions job after verifying
 its run, attempt, and PR association. A submitted guard rerun
 defers auto-merge for the rest of that pass. GitHub can reject a rerun if the
 job changed after the snapshot.
