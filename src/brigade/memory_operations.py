@@ -1126,14 +1126,22 @@ def _latest_backfill_receipt(target: Path) -> dict[str, Any] | None:
     receipts_dir = target / ".brigade" / "memory-care" / "backfills"
     if not receipts_dir.is_dir():
         return None
-    candidates = sorted(receipts_dir.glob("*.json"))
-    if not candidates:
-        return None
-    try:
-        payload = json.loads(candidates[-1].read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    return payload if isinstance(payload, dict) else None
+    # A dry run writes no cards, so it is not backfill evidence. "dry-run-mapping.json" sorts after
+    # every stamped name, so leave it out and walk the stamped receipts newest first.
+    candidates = sorted(
+        (p for p in receipts_dir.glob("*.json") if p.name != "dry-run-mapping.json"),
+        reverse=True,
+    )
+    for path in candidates:
+        try:
+            payload = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            # An unreadable newest receipt reports no evidence rather than falling back to an older one.
+            return None
+        if isinstance(payload, dict) and payload.get("dry_run") is True:
+            continue
+        return payload if isinstance(payload, dict) else None
+    return None
 
 
 def _receipt_completion_timestamp(receipt: dict[str, Any]) -> Any:
