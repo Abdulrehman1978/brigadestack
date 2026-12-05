@@ -26,7 +26,7 @@
   <a href="https://github.com/escoffier-labs/brigadestack/blob/main/LICENSE"><img src="https://shieldcn.dev/badge/license-MIT-4e7247.svg?size=xs" alt="MIT license"></a>
 </p>
 
-BrigadeStack helps coding agents pick up each other's work and keep that memory useful over time. Review a handoff, file what should stick as a Markdown card, and the next agent can find it by searching the repository's memory.
+BrigadeStack shows every agent which sessions are live and what files they are changing, and a task one agent claims can't be claimed by another. It also helps agents pick up each other's work and keep that memory useful over time. Review a handoff, file what should stick as a Markdown card, and the next agent can find it by searching the repository's memory.
 
 <p align="center">
   <picture>
@@ -44,6 +44,9 @@ The resources available depend on the integration. See [More agent tools](https:
 | A new session starts without the last decision. | The next agent can search the project’s memory cards by topic. |
 | You switch agents halfway through a task. | A handoff tells the next agent where work stopped and what to pick up. |
 | Saved lessons go stale or pile up. | Reflection checks memory cards for duplicates, newer evidence, and conflicting claims. |
+| Several agents or threads are running and nobody is sure which one has which task. | Agents claim a task before starting it, a second claim is refused, and `brigade fleet sessions` lists live sessions with the files each is changing. |
+
+Live sessions need the Fleet Hub, and `brigade fleet sessions` lists them (see [session presence](https://github.com/escoffier-labs/brigadestack/blob/main/docs/fleet-sync.md#interactive-session-presence)). `brigade work brief` warns when another live session is changing the same files, and the warning does not block. `brigade work claim` claims a task, and `brigade fleet claims` shows claims held across machines (see [claims](https://github.com/escoffier-labs/brigadestack/blob/main/docs/fleet-sync.md#phase-4-claims)).
 
 ## How it works
 
