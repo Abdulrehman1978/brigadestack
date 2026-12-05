@@ -859,3 +859,20 @@ def test_learnings_crlf_matches_lf(tmp_path, monkeypatch):
         payload = _scan_learnings(root, monkeypatch, _boundary_text().replace("\n", newline))
         results.append((_hit_lines(payload), payload["rejected_noise"]))
     assert results[0] == results[1] == ([4], 2)
+
+
+def test_learnings_matching_pending_header_after_resolved_entry_is_scanned(tmp_path, monkeypatch):
+    resolved = _demo_entry("DEMO-A", "resolved")
+    header = "## [ERR-20260101-DEMO-P] Connection refused by upstream"
+    text = resolved + header + "\n**Status**: pending\n"
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert _hit_lines(payload) == [len(resolved.splitlines()) + 1]
+    assert payload["rejected_noise"] == 1
+
+
+def test_learnings_matching_plain_heading_after_resolved_entry_is_scanned(tmp_path, monkeypatch):
+    resolved = _demo_entry("DEMO-A", "resolved")
+    text = resolved + "## Connection refused by upstream\nNothing else here.\n"
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert _hit_lines(payload) == [len(resolved.splitlines()) + 1]
+    assert payload["rejected_noise"] == 1
