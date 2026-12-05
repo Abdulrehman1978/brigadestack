@@ -1,0 +1,1 @@
+- `brigade memory care plan-fixes` now shows the `requires-operator-freshness-date` blocker, and no derived `fresh_until`, for a card whose freshness key holds non-date text when tend is disabled, matching repair.
