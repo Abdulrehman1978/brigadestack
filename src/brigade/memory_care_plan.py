@@ -11,6 +11,8 @@ from .memory_care_frontmatter import care_frontmatter
 from .memory_care_dates import (
     FRESHNESS_KEYS,
     REVIEW_DATE_KEYS,
+    _frontmatter_value,
+    _parse_date,
     derive_freshness,
     derived_fresh_until as derived_fresh_until,
     freshness_blocker,
@@ -79,6 +81,7 @@ def plan_item(
     blockers: list[str] = []
     candidate_fields: dict[str, str] = {}
     fresh = derivation = None
+    operator_text = False
     if not card_file:
         blockers.append("missing-card-path")
     elif not path.is_file():
@@ -94,17 +97,24 @@ def plan_item(
             if not has_frontmatter:
                 blockers.append("card-frontmatter-missing")
             elif issue_type == "missing-freshness":
-                fresh, derivation = derive_freshness(meta, config, strict=True)
+                present = _frontmatter_value(meta, *FRESHNESS_KEYS)
+                if present is not None and _parse_date(present) is None:
+                    # The operator's own non-date text is never replaced, so no derived date is offered.
+                    blockers.append("requires-operator-freshness-date")
+                    operator_text = True
+                else:
+                    fresh, derivation = derive_freshness(meta, config, strict=True)
             elif issue_type == "missing-reviewed" and has_malformed_review_date(meta):
                 blockers.append("requires-operator-freshness-date")
     if issue_type == "missing-reviewed":
         candidate_fields["last_reviewed"] = scan_date
-    elif issue_type == "missing-freshness":
+    elif issue_type == "missing-freshness" and not operator_text:
         if fresh is not None:
             candidate_fields["fresh_until"] = fresh
         elif derivation is None:
             candidate_fields["fresh_until"] = "<operator-selected-date>"
-    blockers.extend(metadata_plan_blockers(issue_type, freshness=(fresh, derivation)))
+    if not operator_text:
+        blockers.extend(metadata_plan_blockers(issue_type, freshness=(fresh, derivation)))
     from .memory_care_tend import load_config
     from .memory_care_fixes import AUTO_FIXES, prepare, FixRefused
 
