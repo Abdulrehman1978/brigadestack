@@ -1873,7 +1873,7 @@ def test_handoff_sources_init_harnesses_merges_without_force_and_replaces_with_f
 
 
 _HARNESSES_NOTE_PREFIX = "note: the existing source file also covers "
-_HARNESSES_NOTE_SUFFIX = ". Pass --force to keep only the selected harnesses."
+_HARNESSES_NOTE_SUFFIX = ". --harnesses adds inboxes and does not remove any."
 
 
 def _write_sources(tmp_path, payload):

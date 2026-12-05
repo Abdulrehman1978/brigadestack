@@ -348,7 +348,7 @@ def sources_init(
         if extra_inboxes:
             print(
                 f"note: the existing source file also covers {', '.join(extra_inboxes)}. "
-                "Pass --force to keep only the selected harnesses.",
+                "--harnesses adds inboxes and does not remove any.",
                 file=sys.stderr,
             )
     output = {
