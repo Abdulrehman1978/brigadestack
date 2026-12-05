@@ -1767,3 +1767,35 @@ def test_bounded_status_call_binds_slow_section_without_sigalrm(monkeypatch):
     assert result == "fallback"
     assert check["status"] == "warn"
     assert "RuntimeError" in check["detail"]
+
+
+def test_daily_approvals_list_rejects_negative_limit(tmp_path, capsys, monkeypatch):
+    from brigade.daily_cmd import telemetry_ops
+
+    for i in (1, 2):
+        approval_dir = tmp_path / ".brigade" / "daily" / "approvals" / f"appr-{i}"
+        approval_dir.mkdir(parents=True)
+        (approval_dir / "approval.json").write_text(
+            json.dumps({"approval_id": f"appr-{i}", "status": "pending", "created_at": f"2026-12-0{i}T00:00:00Z"}),
+            encoding="utf-8",
+        )
+
+    def fail_if_read(*_args, **_kwargs):
+        raise AssertionError("negative limit must be rejected before reading approvals")
+
+    with monkeypatch.context() as m:
+        m.setattr(telemetry_ops._approvals_mod, "_read_approvals", fail_if_read)
+        assert cli.main(["daily", "approvals", "list", "--target", str(tmp_path), "--limit", "-1", "--json"]) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "--limit" in captured.err
+
+    assert cli.main(["daily", "approvals", "list", "--target", str(tmp_path), "--limit", "0", "--json"]) == 0
+    zero = json.loads(capsys.readouterr().out)
+    assert zero["approvals"] == []
+    assert zero["approval_count"] == 2
+
+    assert cli.main(["daily", "approvals", "list", "--target", str(tmp_path), "--limit", "1", "--json"]) == 0
+    one = json.loads(capsys.readouterr().out)
+    assert len(one["approvals"]) == 1
+    assert one["approval_count"] == 2
