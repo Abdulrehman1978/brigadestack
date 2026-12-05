@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 static REQUEST_LINES: Mutex<Vec<(usize, &'static str, String)>> = Mutex::new(Vec::new());
 
 /// Capture the same formatter stderr uses when the log is dropped, including
-/// when a request is cancelled before producing a response.
+/// when a request is canceled before producing a response.
 pub(super) struct CapturedLog(pub RequestLog);
 
 impl Deref for CapturedLog {

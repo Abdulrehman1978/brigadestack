@@ -250,7 +250,7 @@ def delete_file_sharing_readers(path: Path | str) -> bool:
     reader that opened it through :func:`open_shared_delete` no longer keeps the
     directory entry occupied. Returns ``False`` when this Windows build or
     filesystem does not support that, in which case nothing was removed and the
-    caller falls back to its earlier behaviour. The reparse point itself is
+    caller falls back to its earlier behavior. The reparse point itself is
     opened, so deleting a link removes the link rather than its target.
     """
     target = Path(path)

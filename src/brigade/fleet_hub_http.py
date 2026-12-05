@@ -284,7 +284,7 @@ def make_handler(
 
     ``allow_admin_writes`` lets the admin token ``POST /events`` and
     ``POST /claims`` under any ``node_id`` (the pre-#1150 shared-token
-    behaviour); off by default so a migration is an explicit choice.
+    behavior); off by default so a migration is an explicit choice.
     ``deck_config`` is the startup-frozen Command Deck configuration: it is
     captured immutably in the handler closure and never re-read from disk.
     ``trust_tailscale_identity`` enables dashboard authorization from the

@@ -149,14 +149,14 @@ def _fetch_check(target: Path, repository: str, head: str, check_name: str) -> d
             return {"reason": ("The ci-gate check runs for HEAD are untrusted: none came from the GitHub Actions app.")}
         runs = trusted_runs
 
-    # A cancelled run says nothing about the commit. A push to main, for example,
+    # A canceled run says nothing about the commit. A push to main, for example,
     # often starts a second run for a commit the merge queue already tested, and
-    # the next merge cancels it. Decide from the runs that were not cancelled.
+    # the next merge cancels it. Decide from the runs that were not canceled.
     decisive = [
         item for item in runs if not (item.get("status") == "completed" and item.get("conclusion") == "cancelled")
     ]
     if not decisive:
-        # Point at the newest cancelled run so the record explains itself.
+        # Point at the newest canceled run so the record explains itself.
         newest = max(runs, key=lambda item: item["id"])
         url = newest.get("html_url")
         return {

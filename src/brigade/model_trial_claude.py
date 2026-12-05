@@ -148,7 +148,7 @@ ENV_PASSTHROUGH = (
 PROXY_ENV = tuple(key for key in ENV_PASSTHROUGH if key.lower().endswith("_proxy") and key.lower() != "no_proxy")
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 # A random per-cell marker inherited by the arm's children. The leftover scan requires it for
-# signalling on the legacy process-group path. Linux live arms use a cgroup instead.
+# signaling on the legacy process-group path. Linux live arms use a cgroup instead.
 CELL_TOKEN_ENV = "BRIGADE_PAIRED_CELL"
 FIXED_ENV = {
     "BRIGADE_NO_UPDATE_CHECK": "1",  # A cell has no network need and must not spawn a refresh under its home.
@@ -607,7 +607,7 @@ def _drain_arm_group(process: subprocess.Popen[bytes]) -> None:
 
     Called only while the leader is still unreaped, so its pid remains the group and session id and
     cannot be recycled. A descendant that moved to its own group with ``setpgid`` keeps that session
-    id, so a group kill alone misses it. Every live member is signalled through its pinned pidfd on
+    id, so a group kill alone misses it. Every live member is signaled through its pinned pidfd on
     every poll, because a survivor can fork while the scan runs. Raises when a member survives
     SIGKILL or the process table cannot be read: the arm directory must never be removed while
     something it started can still write in it.
@@ -877,7 +877,7 @@ def _stop_strays(
 ) -> tuple[list[int], bool]:
     """Stop token carriers within a bounded wait, and collect other pipe holders for reporting.
 
-    The scan repeats after signalling because a survivor can fork while it runs.
+    The scan repeats after signaling because a survivor can fork while it runs.
     The second element is False when cleanup cannot be confirmed.
     """
     deadline = time.monotonic() + STRAY_DRAIN_SECONDS

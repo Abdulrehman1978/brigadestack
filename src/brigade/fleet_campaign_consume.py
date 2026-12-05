@@ -567,7 +567,7 @@ def _prerequisites(repo_path: Path, worker: str) -> str | None:
 
 
 def _local_task(repo_path: Path, text: str, work_id: str, acceptance: Sequence[str]) -> tuple[str | None, str]:
-    """The one local task for this campaign work id, reopened if an earlier pass cancelled it."""
+    """The one local task for this campaign work id, reopened if an earlier pass canceled it."""
     from .work_cmd import helpers
     from .work_cmd import claiming
     from .work_cmd.ledger import locking, tasks_plans
@@ -650,7 +650,7 @@ def launch_local(
 ) -> Launch:
     """Run one local task for the member through ``work dispatch`` apply, and only it.
 
-    The task is reused per work id and cancelled again unless it is still running, so a failed,
+    The task is reused per work id and canceled again unless it is still running, so a failed,
     refused or timed-out pass leaves nothing a plain ``work dispatch`` could run outside the fence.
     ``deadline_seconds`` is dispatch's own wall-clock budget: it stops the child and fails the intent.
     """

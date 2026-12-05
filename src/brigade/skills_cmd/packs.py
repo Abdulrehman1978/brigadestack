@@ -442,7 +442,7 @@ def pack_archive(*, target: Path, pack_id: str, json_output: bool = False) -> in
                 raise _registry_mod._fallback_mutation_refusal("moves", archive_root)
             # The archived entry is always a validated plain directory
             # directly under the anchored packs root; a manifest-supplied
-            # physical path is never honoured as the move source.
+            # physical path is never honored as the move source.
             try:
                 names = _registry_mod._plain_subdirs_under_anchor(state_anchor, "skills", "packs") or []
             except _registry_mod.SkillsStatePathError:

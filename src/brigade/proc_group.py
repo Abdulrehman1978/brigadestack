@@ -3,12 +3,12 @@
 A supervised run can leave descendants that are still finishing the run's own
 output when the direct child exits. Draining waits, bounded, for them instead
 of reaping the group mid-write, and keeps the leader's pid and process group id
-reserved for the whole wait, so a recycled id can never be probed or signalled
+reserved for the whole wait, so a recycled id can never be probed or signaled
 (#2286).
 
 A descendant that calls ``setsid`` leaves both the group and the session. The
 leftover scan finds processes carrying the run's inherited environment token,
-and ``kill_strays`` rechecks that token before signalling through a pinned pidfd.
+and ``kill_strays`` rechecks that token before signaling through a pinned pidfd.
 Pipe matching is a best-effort detection signal. A descriptor can be shared
 outside the run, so a pipe match provides neither containment nor proof of
 ancestry. Linux paired trial cells use a fresh cgroup v2 instead.
@@ -351,7 +351,7 @@ def _stat_fields(pid: int) -> list[bytes] | None:
         if isinstance(exc, (FileNotFoundError, ProcessLookupError)) or exc.errno in (errno.ENOENT, errno.ESRCH):
             return None
         if isinstance(exc, PermissionError) and not _owned_by_us(pid):
-            # Under hidepid=1 another user's stat is unreadable. Such a process cannot be signalled
+            # Under hidepid=1 another user's stat is unreadable. Such a process cannot be signaled
             # by us, so it is not a member we could drain.
             return None
         raise ProcessGroupUnreadable(f"cannot read the process table for {pid}") from exc
@@ -369,12 +369,12 @@ def _owned_by_us(pid: int) -> bool:
 
 
 def kill_group_members(pgid: int, sig: int) -> int:
-    """Signal every live member of ``pgid``'s group or session; return how many were signalled.
+    """Signal every live member of ``pgid``'s group or session; return how many were signaled.
 
     A descendant that called ``setpgid`` keeps the leader's session id, so a group kill alone misses
     it. Each candidate gets a pidfd before its stat is re-read. The signal goes through that
     descriptor only when the re-read still names the same group or session, the state is not a
-    zombie, and starttime matches the scan, so a pid recycled in between can never be signalled.
+    zombie, and starttime matches the scan, so a pid recycled in between can never be signaled.
     Raises ``ProcessGroupUnreadable`` when the process table cannot be read.
     """
     if pgid <= 0:
@@ -509,7 +509,7 @@ def kill_strays(
 
     The pidfd pins the process itself, so a recycled number cannot redirect the signal. The stat
     re-read drops a pid whose starttime moved or which became a zombie since the scan, and the
-    environment re-read requires the run's token. Returns how many were signalled.
+    environment re-read requires the run's token. Returns how many were signaled.
     Raises ``ProcessGroupUnreadable`` when the process table cannot be read.
     """
     wanted = f"{key}={token}".encode()
@@ -558,7 +558,7 @@ def _carries_token(pid: int, wanted: bytes) -> bool | None:
         if _owned_by_us(pid):
             # A same-user process whose environ cannot be read is not confirmed quiet.
             return None
-        return False  # Another user's process cannot be signalled by us, so it is not our stray.
+        return False  # Another user's process cannot be signaled by us, so it is not our stray.
     return wanted in environ.split(b"\0")
 
 
