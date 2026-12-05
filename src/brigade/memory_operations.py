@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import sys
 import unicodedata
 from datetime import date, datetime, timezone
@@ -1126,16 +1127,17 @@ def _latest_backfill_receipt(target: Path) -> dict[str, Any] | None:
     receipts_dir = target / ".brigade" / "memory-care" / "backfills"
     if not receipts_dir.is_dir():
         return None
-    # A dry run writes no cards, so it is not backfill evidence. "dry-run-mapping.json" sorts after
-    # every stamped name, so leave it out and walk the stamped receipts newest first.
+    # A dry run writes no cards, so it is not backfill evidence. Apply receipts are named by the
+    # stamp backfill writes; any other name ("dry-run-mapping.json", "recovered.json") sorts after
+    # every stamp, so leave it out and walk the stamped receipts newest first.
     candidates = sorted(
-        (p for p in receipts_dir.glob("*.json") if p.name != "dry-run-mapping.json"),
+        (p for p in receipts_dir.glob("*.json") if re.fullmatch(r"\d{8}T\d{6}\.json", p.name)),
         reverse=True,
     )
     for path in candidates:
         try:
             payload = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             # An unreadable newest receipt reports no evidence rather than falling back to an older one.
             return None
         if isinstance(payload, dict) and payload.get("dry_run") is True:
