@@ -6,7 +6,7 @@ probing existence. A live process outside the caller's console answers
 ``ERROR_INVALID_PARAMETER`` (87), which reads exactly like "no such process" and
 used to let a second writer judge a live lock holder stale (issue #2287).
 
-The same lock path needs two more Windows behaviours (issue #2747). NTFS refuses
+The same lock path needs two more Windows behaviors (issue #2747). NTFS refuses
 to rename a directory while any handle to a file inside it is open, even one
 opened with ``FILE_SHARE_DELETE``, and ``runguard`` releases a lock by renaming
 its directory while waiters poll ``pid`` and ``owner.json`` inside it. So those

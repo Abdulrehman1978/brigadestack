@@ -1,5 +1,5 @@
 //! Reader-pool routing at the route boundary, and the request log's
-//! credential label. Both are behaviours `handle` owns, so they are tested
+//! credential label. Both are behaviors `handle` owns, so they are tested
 //! through it with a hub database and native routes wired the way `run` wires
 //! them.
 use super::*;
