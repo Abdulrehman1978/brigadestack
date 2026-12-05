@@ -709,10 +709,10 @@
         "sha256": "5d1cfcb92ba69300e8194bbb7636f64aec1a2a445ac0e2b6e9551aca41323c88"
       },
       {
-        "byte_size": 10520,
+        "byte_size": 10625,
         "dst": "AGENTS.md",
         "rendered": true,
-        "sha256": "44e87955c3ccf1dee448fb2e5ab8357ab587442033fd9a549d3c28fa209e544c"
+        "sha256": "737be9841a7c1e197590a54f5dca1d302557688f7a158405f525ab6b717018e3"
       },
       {
         "byte_size": 1855,
@@ -733,16 +733,16 @@
         "sha256": "f9d92ede54fd60564cb2b39dc776491111498f2b2f45ebbb0c5de759c6f8bd02"
       },
       {
-        "byte_size": 4631,
+        "byte_size": 4754,
         "dst": "INSTALL_FOR_AGENTS.md",
         "rendered": true,
-        "sha256": "11fbeaddcb2f59f5310460f7a2551d8924873174df2120f715b7a8b19071e21b"
+        "sha256": "684b6e961de2cde29cf7553d7afc9676a9c45b883fa547715d6ae5aaf606bacb"
       },
       {
-        "byte_size": 5029,
+        "byte_size": 4985,
         "dst": "MEMORY.md",
         "rendered": true,
-        "sha256": "ca7f05484bfe59a596bd73e622722ed3fc10ff4e6096c2dca018d560528798b9"
+        "sha256": "9e8b2e769f3c60515e16c17eaff6cb6bd55d91463c6fe2bd868e1737eb05c597"
       },
       {
         "byte_size": 6331,
