@@ -1,1 +1,0 @@
-- Outcome diff now rejects projections containing non-object artifact entries instead of crashing.

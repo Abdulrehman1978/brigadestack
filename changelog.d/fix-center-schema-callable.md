@@ -1,1 +1,0 @@
-- `brigade center schema` and `brigade release schema` (and `--json`) no longer fail with "module is not callable" when run as a real CLI process.
