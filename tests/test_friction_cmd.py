@@ -702,3 +702,120 @@ def test_friction_scan_honors_custom_denylist_config(tmp_path, capsys):
     assert payload["candidate_count"] == 1
     assert payload["rejected_noise"] == 1
     assert payload["candidates"][0]["friction_type"] == "network_timeout"
+
+
+_DEMO_FAILURE = "Tool failed with HTTP 403 Authentication error, had to use browser fallback."
+
+
+def _demo_entry(entry_id, status=None, logged="2026-06-01", details=_DEMO_FAILURE, status_in_details=None):
+    lines = [f"## [ERR-20260101-{entry_id}] Demo entry", ""]
+    lines.append(f"**Logged**: {logged}")
+    if status is not None:
+        lines.append(f"**Status**: {status}")
+    lines += ["", "### Summary", "Demo summary.", "", "### Details", details]
+    if status_in_details is not None:
+        lines.append(f"**Status**: {status_in_details}")
+    lines += ["", "### Action", "Demo action.", ""]
+    return "\n".join(lines) + "\n"
+
+
+def _scan_learnings(tmp_path, monkeypatch, text, *, subdir=".learnings", name="ERRORS.md"):
+    monkeypatch.setattr(
+        friction_cmd,
+        "_now",
+        lambda: datetime(2026, 6, 11, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    folder = tmp_path / subdir
+    folder.mkdir()
+    (folder / name).write_text(text)
+    assert cli.main(["friction", "scan", "--target", str(tmp_path), "--days", "30"]) == 0
+    return json.loads((tmp_path / ".brigade" / "friction" / "latest.json").read_text())
+
+
+def _hit_lines(payload):
+    return [item["evidence"]["line"] for item in payload["candidates"]]
+
+
+def test_learnings_resolved_entry_skipped_pending_scanned(tmp_path, monkeypatch):
+    text = _demo_entry("DEMO-A", "resolved") + _demo_entry("DEMO-B", "pending")
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 1
+    assert payload["counts"]["by_source_family"]["regex"]["rejected"] == 1
+    assert _hit_lines(payload) == [24]
+
+
+def test_learnings_resolved_status_is_case_insensitive(tmp_path, monkeypatch):
+    payload = _scan_learnings(tmp_path, monkeypatch, _demo_entry("DEMO-A", "Resolved"))
+    assert payload["candidate_count"] == 0
+    assert payload["rejected_noise"] == 1
+
+
+def test_learnings_entry_without_status_is_scanned(tmp_path, monkeypatch):
+    payload = _scan_learnings(tmp_path, monkeypatch, _demo_entry("DEMO-A", None))
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 0
+
+
+def test_learnings_resolved_word_in_details_does_not_count(tmp_path, monkeypatch):
+    details = _DEMO_FAILURE + " this was resolved"
+    payload = _scan_learnings(tmp_path, monkeypatch, _demo_entry("DEMO-A", "pending", details=details))
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 0
+
+
+def test_learnings_status_line_under_details_does_not_count(tmp_path, monkeypatch):
+    text = _demo_entry("DEMO-A", "pending", status_in_details="resolved")
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 0
+
+
+def test_learnings_status_under_details_without_header_status_does_not_count(tmp_path, monkeypatch):
+    text = _demo_entry("DEMO-A", None, status_in_details="resolved")
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 0
+
+
+def test_learnings_out_of_window_entry_skipped_in_window_scanned(tmp_path, monkeypatch):
+    text = _demo_entry("DEMO-A", "pending", logged="2026-01-01") + _demo_entry("DEMO-B", "pending", logged="2026-06-05")
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 1
+
+
+def test_learnings_unparsable_or_missing_date_is_in_window(tmp_path, monkeypatch):
+    text = _demo_entry("DEMO-A", "pending", logged="2026-13-45") + _demo_entry("DEMO-B", "pending", logged="soon")
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["rejected_noise"] == 0
+    assert payload["candidate_count"] >= 1
+
+
+def test_learnings_text_before_first_entry_is_scanned(tmp_path, monkeypatch):
+    text = _DEMO_FAILURE + "\n\n" + _demo_entry("DEMO-A", "resolved")
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 1
+    assert _hit_lines(payload) == [1]
+
+
+def test_resolved_entry_outside_learnings_dir_is_scanned(tmp_path, monkeypatch):
+    payload = _scan_learnings(
+        tmp_path, monkeypatch, _demo_entry("DEMO-A", "resolved"), subdir="notes", name="ERRORS.md"
+    )
+    assert payload["rejected_noise"] == 0
+
+
+def test_resolved_entry_in_non_markdown_learnings_file_is_scanned(tmp_path, monkeypatch):
+    payload = _scan_learnings(tmp_path, monkeypatch, _demo_entry("DEMO-A", "resolved"), name="ERRORS.txt")
+    assert payload["rejected_noise"] == 0
+
+
+def test_learnings_rejected_counter_rises_by_skipped_matches(tmp_path, monkeypatch):
+    details = _DEMO_FAILURE + "\nconnection refused by upstream\npermission denied on socket"
+    text = _demo_entry("DEMO-A", "resolved", details=details)
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["candidate_count"] == 0
+    assert payload["rejected_noise"] == 3
+    assert payload["counts"]["by_source_family"]["regex"]["rejected"] == 3
