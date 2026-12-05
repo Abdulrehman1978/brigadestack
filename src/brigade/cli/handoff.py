@@ -29,6 +29,7 @@ def register(sub: argparse._SubParsersAction) -> None:
         help=(
             "Comma-separated harness ids whose memory-handoff inboxes to cover, for example claude,codex. "
             "Default: the harnesses selected in Brigade config, otherwise every writer inbox."
+            " Adds to an existing source file unless --force is passed."
         ),
     )
     p_handoff_sources_init.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
