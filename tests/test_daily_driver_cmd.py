@@ -1785,10 +1785,11 @@ def test_daily_approvals_list_rejects_negative_limit(tmp_path, capsys, monkeypat
 
     with monkeypatch.context() as m:
         m.setattr(telemetry_ops._approvals_mod, "_read_approvals", fail_if_read)
-        assert cli.main(["daily", "approvals", "list", "--target", str(tmp_path), "--limit", "-1", "--json"]) == 2
-        captured = capsys.readouterr()
-        assert captured.out == ""
-        assert "--limit" in captured.err
+        for mode in (["--json"], []):
+            assert cli.main(["daily", "approvals", "list", "--target", str(tmp_path), "--limit", "-1", *mode]) == 2
+            captured = capsys.readouterr()
+            assert captured.out == ""
+            assert "--limit must be zero or a positive integer" in captured.err
 
     assert cli.main(["daily", "approvals", "list", "--target", str(tmp_path), "--limit", "0", "--json"]) == 0
     zero = json.loads(capsys.readouterr().out)
@@ -1797,5 +1798,5 @@ def test_daily_approvals_list_rejects_negative_limit(tmp_path, capsys, monkeypat
 
     assert cli.main(["daily", "approvals", "list", "--target", str(tmp_path), "--limit", "1", "--json"]) == 0
     one = json.loads(capsys.readouterr().out)
-    assert len(one["approvals"]) == 1
+    assert [approval["approval_id"] for approval in one["approvals"]] == ["appr-2"]
     assert one["approval_count"] == 2
