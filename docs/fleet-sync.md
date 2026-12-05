@@ -979,7 +979,7 @@ Worker error and public download counts are event counts and may be zero.
 Weekly counts mean active sources, not people or installs. Retention is activity
 on 2+ or 3+ distinct days in the same ISO week. Possible upgrades pair versions
 observed in time order within a week, restricted to increasing numeric releases.
-The current week and the oldest week truncated by the 90-day query are labelled partial.
+The current week and the oldest week truncated by the 90-day query are labeled partial.
 Source identities rotate weekly. Worker counts cover 30 completed UTC days.
 Each malformed version or upgrade cell is omitted individually, preserving valid cells
 subject to weekly suppression. Histograms over 100 versions or 200 upgrade

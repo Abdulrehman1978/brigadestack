@@ -319,9 +319,9 @@ the gate's exit status, so it still allows the push with `enforce` set.
 `brigade work verify push-gate status` shows the effective hook, its version,
 whether it can run, and whether enforcement is effective. Status can confirm
 enforcement for the current managed minimal hook and the shipped full hook.
-For a customised hook that contains the current block, status and install
+For a customized hook that contains the current block, status and install
 say that the block is present and that enforcement cannot be confirmed.
-Install still accepts the current block in a customised hook. Install
+Install still accepts the current block in a customized hook. Install
 requires the current hook block, `brigade`, and a usable `timeout`. `brigade work verify push-gate uninstall` clears the
 clone's mode and removes an unmodified minimal hook if present. It keeps
 the records.
@@ -358,7 +358,7 @@ either is missing, then run `brigade work verify push-gate status`. For an
 evaluation error before Brigade can read the policy, use the printed
 `brigade work verify push-check` command to diagnose the pushed commit.
 
-### Upgrade the block in a customised hook
+### Upgrade the block in a customized hook
 
 The effective pre-push hook must start with a Bash interpreter line. Run
 `brigade work verify push-gate install --block-only --dry-run` to preview
@@ -373,7 +373,7 @@ outside the marked block, including comments, for the literal `push-gate`
 token. The scan does not interpret Bash. If it finds the token, the command
 stops and prints the line numbers. An odd number of trailing backslashes
 continues a line, and the report gives the first physical line of each match.
-Status reports the block version, identifies a customised hook as
+Status reports the block version, identifies a customized hook as
 unverified, and lists any lines with the token outside the block.
 
 ### Known limits

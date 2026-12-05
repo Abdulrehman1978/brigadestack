@@ -1017,7 +1017,7 @@ installed `zenity` entry dialog or `kdialog` input box. Text is displayed as dat
 under a fixed title with the authenticated caller and question ID on the first
 line. The preview is limited to 512 characters and eight lines. The dialog
 points to the full question in the operator's hub inbox. Missing,
-failed, cancelled, or timed-out dialogs fall back to the operator inbox. An
+failed, canceled, or timed-out dialogs fall back to the operator inbox. An
 installed `notify-send` can announce that inbox question. No desktop dependency
 is installed. The operator answers by replying to the question message with
 `fleet_reply` or the existing message CLI.

@@ -202,7 +202,7 @@ the eligible predecessor remains a result.
 A collapsed head's `revision` and `content_hash` describe that head. Its `score`
 and `ranks` belong to the matched chain member that supplied the hit.
 
-Lineage neighbours are resolved when the index publishes a snapshot. Queries
+Lineage neighbors are resolved when the index publishes a snapshot. Queries
 walk only hit components, and an empty hit list does no lineage work. Ordinary
 searches skip the policy lookup and corpus digest. Eval adapters explicitly
 request `eval: true` to obtain both bindings. `lineage_visited` reports the

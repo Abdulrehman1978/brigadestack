@@ -77,7 +77,7 @@ status queued because preparation supplies no evidence of execution.
 A completed observation with active children becomes `waiting-for-children`
 until the task has a terminal result. `wait_timed_out=True` leaves the task
 unchanged and writes no execution fact. Cancellation intent and acknowledgement
-are outside this slice. A cancelled status describes a caller-supplied terminal
+are outside this slice. A canceled status describes a caller-supplied terminal
 observation; it proves no containment.
 
 Containment is a separate observation: `unknown`, `active`, or `quiescent`.

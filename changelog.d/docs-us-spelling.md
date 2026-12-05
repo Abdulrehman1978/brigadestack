@@ -1,0 +1,1 @@
+- Docs now use US spelling: canceled, labeled, customized, catalog and similar words replace their UK forms in prose. Command names, state values and output keys are unchanged.
