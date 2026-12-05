@@ -386,6 +386,7 @@ def _scan_file(path: Path, *, max_line_length: int = 5000) -> list[Match]:
 
 
 LEARNING_ENTRY_RE = re.compile(r"^## \[[A-Za-z0-9][^\]\n]*\]")
+LEARNING_SUBSECTION_RE = re.compile(r"^#{3,6} ")
 LEARNING_STATUS_RE = re.compile(r"^\*\*Status\*\*:[ \t]*([A-Za-z_]+)[ \t]*$")
 
 
@@ -402,10 +403,18 @@ def _skipped_learning_lines(path: Path) -> set[int]:
     if not starts:
         return set()
     skipped: set[int] = set()
-    for start, end in zip(starts, starts[1:] + [len(lines)], strict=True):
+    for start in starts:
+        # An entry ends at the next entry header or any other top-level heading,
+        # so text under a plain `# ` or `## ` heading is never hidden.
+        end = len(lines)
+        for index in range(start + 1, len(lines)):
+            line = lines[index]
+            if LEARNING_ENTRY_RE.match(line) or line.startswith(("# ", "## ")):
+                end = index
+                break
         status = None
         for line in lines[start + 1 : end]:
-            if line.startswith("### "):
+            if LEARNING_SUBSECTION_RE.match(line):
                 break
             if status is None and (found := LEARNING_STATUS_RE.match(line)):
                 status = found.group(1).lower()

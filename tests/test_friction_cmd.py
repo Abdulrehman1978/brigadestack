@@ -797,11 +797,13 @@ def test_resolved_entry_outside_learnings_dir_is_scanned(tmp_path, monkeypatch):
     payload = _scan_learnings(
         tmp_path, monkeypatch, _demo_entry("DEMO-A", "resolved"), subdir="notes", name="ERRORS.md"
     )
+    assert payload["candidate_count"] == 1
     assert payload["rejected_noise"] == 0
 
 
 def test_resolved_entry_in_non_markdown_learnings_file_is_scanned(tmp_path, monkeypatch):
     payload = _scan_learnings(tmp_path, monkeypatch, _demo_entry("DEMO-A", "resolved"), name="ERRORS.txt")
+    assert payload["candidate_count"] == 1
     assert payload["rejected_noise"] == 0
 
 
@@ -812,3 +814,48 @@ def test_learnings_rejected_counter_rises_by_skipped_matches(tmp_path, monkeypat
     assert payload["candidate_count"] == 0
     assert payload["rejected_noise"] == 3
     assert payload["counts"]["by_source_family"]["regex"]["rejected"] == 3
+
+
+def _boundary_text():
+    pending = "\n".join(["## [ERR-20260101-DEMO-P] Pending", "**Status**: pending", "", _DEMO_FAILURE])
+    resolved = "\n".join(
+        [
+            "## [ERR-20260101-DEMO-R] Resolved",
+            "Connection refused by upstream.",
+            "**Status**: resolved",
+            "",
+            _DEMO_FAILURE,
+        ]
+    )
+    return pending + "\n" + resolved + "\n"
+
+
+def test_learnings_entry_boundaries_are_exact(tmp_path, monkeypatch):
+    payload = _scan_learnings(tmp_path, monkeypatch, _boundary_text())
+    assert _hit_lines(payload) == [4]
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 2
+
+
+def test_learnings_plain_heading_after_resolved_entry_is_scanned(tmp_path, monkeypatch):
+    text = _demo_entry("DEMO-A", "resolved") + "## Follow-ups\n" + _DEMO_FAILURE + "\n"
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["rejected_noise"] == 1
+    assert _hit_lines(payload) == [len(text.splitlines())]
+
+
+def test_learnings_status_after_level_four_heading_does_not_count(tmp_path, monkeypatch):
+    text = "\n".join(["## [ERR-20260101-DEMO-A] Demo", "#### Details", "**Status**: resolved", _DEMO_FAILURE, ""])
+    payload = _scan_learnings(tmp_path, monkeypatch, text)
+    assert payload["candidate_count"] == 1
+    assert payload["rejected_noise"] == 0
+
+
+def test_learnings_crlf_matches_lf(tmp_path, monkeypatch):
+    results = []
+    for name, newline in (("lf", "\n"), ("crlf", "\r\n")):
+        root = tmp_path / name
+        root.mkdir()
+        payload = _scan_learnings(root, monkeypatch, _boundary_text().replace("\n", newline))
+        results.append((_hit_lines(payload), payload["rejected_noise"]))
+    assert results[0] == results[1] == ([4], 2)
