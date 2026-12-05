@@ -145,3 +145,60 @@ def test_draft_without_o_nofollow_refuses_a_dangling_symlink(tmp_path: Path, mon
         drafts.build_draft(**kwargs)
     assert not victim.exists()
     assert sorted(p.name for p in inbox.iterdir()) == [path.name]
+
+
+def _card_target(tmp_path: Path) -> Path:
+    (tmp_path / "memory" / "cards").mkdir(parents=True)
+    return tmp_path
+
+
+def test_build_draft_reports_every_missing_argument(tmp_path: Path):
+    with pytest.raises(ValueError) as exc:
+        drafts.build_draft(target=tmp_path, title="", summary="", action="create-card", content="x")
+    assert str(exc.value) == ("--title is required; --summary is required; --target-card is required for card handoffs")
+
+
+def test_build_draft_single_missing_argument_keeps_its_text(tmp_path: Path):
+    with pytest.raises(ValueError) as exc:
+        drafts.build_draft(target=tmp_path, title="", summary="S.", content="x")
+    assert str(exc.value) == "--title is required"
+
+
+def test_build_draft_card_without_content_names_the_card_shape(tmp_path: Path):
+    with pytest.raises(ValueError) as exc:
+        drafts.build_draft(
+            target=_card_target(tmp_path), title="T", summary="S.", action="create-card", target_card="demo.md"
+        )
+    assert str(exc.value) == f"--content or --content-file is required; {drafts.CARD_SHAPE_LINE}"
+
+
+def test_build_draft_no_card_without_content_gets_no_card_shape(tmp_path: Path):
+    with pytest.raises(ValueError) as exc:
+        drafts.build_draft(target=tmp_path, title="T", summary="S.")
+    assert str(exc.value) == "--content or --content-file is required"
+
+
+@pytest.mark.parametrize(
+    ("body", "structural"),
+    [
+        ("Just a body.", "Suggested card content must start with YAML frontmatter"),
+        ("---\ntitle: x\n\nbody", "card content missing YAML frontmatter"),
+    ],
+)
+def test_build_draft_card_without_usable_frontmatter_names_the_card_shape(tmp_path: Path, body: str, structural: str):
+    target = _card_target(tmp_path)
+    inbox = tmp_path / "in"
+    with pytest.raises(drafts.HandoffDraftRefused) as exc:
+        drafts.build_draft(
+            target=target,
+            title="T",
+            summary="S.",
+            action="create-card",
+            target_card="demo.md",
+            content=body,
+            inbox=str(inbox),
+        )
+    problems = exc.value.problems
+    assert any(p.startswith(structural) for p in problems)
+    assert problems.count(drafts.CARD_SHAPE_LINE) == 1
+    assert not inbox.exists() or not list(inbox.iterdir())

@@ -744,6 +744,9 @@ def _render_bullets(items: list[str]) -> str:
     return "\n".join(f"- {item.strip()}" for item in items if item.strip())
 
 
+CARD_SHAPE_LINE = "card content needs YAML frontmatter with `title` (or `topic`), `category` and `tags`"
+
+
 class HandoffDraftRefused(ValueError):
     """The draft would fail ingest. Nothing was written; `problems` holds one line per cause."""
 
@@ -861,27 +864,44 @@ def build_draft(
     update-card fills `Expected card SHA256` from the live card there.
     """
     action = action.strip().casefold()
-    if action not in HANDOFF_ACTIONS:
-        raise ValueError("--action must be one of: " + ", ".join(HANDOFF_ACTIONS))
+    problems: list[str] = []
+    valid_action = action in HANDOFF_ACTIONS
+    if not valid_action:
+        problems.append("--action must be one of: " + ", ".join(HANDOFF_ACTIONS))
     if not title.strip():
-        raise ValueError("--title is required")
+        problems.append("--title is required")
     if not summary.strip():
-        raise ValueError("--summary is required")
-    if action in CARD_ACTIONS:
-        if not target_card:
-            raise ValueError("--target-card is required for card handoffs")
-        target_document = None
-    else:
-        if not target_document:
-            raise ValueError("--target-document is required for no-card handoffs")
-        target_card = None
+        problems.append("--summary is required")
+    if valid_action:
+        if action in CARD_ACTIONS:
+            if not target_card:
+                problems.append("--target-card is required for card handoffs")
+        elif not target_document:
+            problems.append("--target-document is required for no-card handoffs")
     parent = None
-    if causal_parent is not None:
+    if valid_action and causal_parent is not None:
         from ..receipts_lineage import local_subject
 
-        parent = local_subject(causal_parent)
-        if action not in CARD_ACTIONS or parent[0] == "handoff":
-            raise ValueError("--causal-parent requires a card action and a local non-handoff artifact")
+        try:
+            parent = local_subject(causal_parent)
+        except ValueError as exc:
+            problems.append(str(exc))
+        else:
+            if action not in CARD_ACTIONS or parent[0] == "handoff":
+                problems.append("--causal-parent requires a card action and a local non-handoff artifact")
+    # Presence only: the file is read once every argument problem is known.
+    if content and content_file:
+        problems.append("pass --content or --content-file, not both")
+    elif content is None and content_file is None:
+        problems.append("--content or --content-file is required")
+        if valid_action and action in CARD_ACTIONS:
+            problems.append(CARD_SHAPE_LINE)
+    if problems:
+        raise ValueError("; ".join(problems))
+    if action in CARD_ACTIONS:
+        target_document = None
+    else:
+        target_card = None
     suggested_content = _read_suggested_content(
         content, content_file, preserve_whitespace=superseded_preference is not None
     )
@@ -909,7 +929,14 @@ def build_draft(
     )
     preflight = _linting_mod.lint_text(text, path=path, workspace=workspace_root)
     if not preflight.valid:
-        raise HandoffDraftRefused(list(preflight.errors))
+        errors = list(preflight.errors)
+        if any(
+            err == "Suggested card content must start with YAML frontmatter"
+            or err.startswith("card content missing YAML frontmatter")
+            for err in errors
+        ):
+            errors.append(CARD_SHAPE_LINE)
+        raise HandoffDraftRefused(errors)
     inbox_path.mkdir(parents=True, exist_ok=True)
     if force and path.is_symlink():
         raise ValueError(f"handoff draft path is a symlink: {path}")
