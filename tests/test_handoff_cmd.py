@@ -1807,6 +1807,35 @@ def test_handoff_sources_init_harnesses_unknown_id_writes_nothing(tmp_path, caps
     assert not (tmp_path / ".brigade" / "handoff-sources.json").exists()
 
 
+def test_handoff_sources_init_harnesses_skips_ids_without_an_inbox(tmp_path, capsys):
+    assert handoff_cmd.sources_init(target=tmp_path, harnesses=["openclaw,claude"], json_output=True) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    data = json.loads((tmp_path / ".brigade" / "handoff-sources.json").read_text())
+    assert payload["inboxes"] == [".claude/memory-handoffs"]
+    assert data["sources"][0]["inboxes"] == [".claude/memory-handoffs"]
+
+
+def test_handoff_sources_init_harnesses_without_any_inbox_writes_nothing(tmp_path, capsys):
+    assert handoff_cmd.sources_init(target=tmp_path, harnesses=["openclaw"]) == 2
+
+    captured = capsys.readouterr()
+    assert "error: --harnesses names no harness with a memory-handoff inbox: openclaw" in captured.err
+    assert not (tmp_path / ".brigade" / "handoff-sources.json").exists()
+
+
+def test_handoff_sources_init_harnesses_list_and_comma_forms_are_equivalent(tmp_path, capsys):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    assert handoff_cmd.sources_init(target=first, harnesses=["claude", "codex"], json_output=True) == 0
+    list_form = json.loads(capsys.readouterr().out)["inboxes"]
+    assert handoff_cmd.sources_init(target=second, harnesses=["claude,codex"], json_output=True) == 0
+    comma_form = json.loads(capsys.readouterr().out)["inboxes"]
+    assert list_form == comma_form == [".claude/memory-handoffs", ".codex/memory-handoffs"]
+
+
 def test_handoff_sources_init_harnesses_empty_value_is_an_error(tmp_path, capsys):
     for raw in ("", ",", " , "):
         assert handoff_cmd.sources_init(target=tmp_path, harnesses=[raw]) == 2
