@@ -161,4 +161,3 @@ def test_center_readiness_list_limit_validation_and_ordering(tmp_path, capsys, m
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "--limit" in captured.err
-
