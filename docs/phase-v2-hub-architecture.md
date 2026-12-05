@@ -189,10 +189,11 @@ Goals:
    the reference machine, up from about 460. That target is unverified until
    S6 measures it.
 3. Long-poll capacity in the thousands, up from 8 across the whole fleet. The
-   Rust hub caps total waiters at 3,072 when messages run natively
+   When messages run natively, the Rust hub caps total waiters at 3,072
    ([`engines/hub/src/messages/wake.rs`](../engines/hub/src/messages/wake.rs)),
-   the default profile's figure. Proxy mode, which is the default, keeps the
-   Python hub's limit. The 10,000 waiters of the high-capacity
+   and the default `--max-connections` of 4,096 reaches that cap. Messages run
+   in proxy mode unless the hub is started with native messages, and proxy mode
+   keeps the Python hub's limit. The 10,000 waiters of the high-capacity
    profile are a proposed target, not shipped.
 4. Shared memory on the hub that any enrolled principal can read and write,
    curated by a policy that names who may promote what.
