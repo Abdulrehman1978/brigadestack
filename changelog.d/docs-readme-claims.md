@@ -1,0 +1,1 @@
+- The README now says how agents see each other's live sessions and how a claimed task refuses a second claim.
