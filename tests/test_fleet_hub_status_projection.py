@@ -246,8 +246,9 @@ def test_rust_first_upgrade_and_rollback_preserve_the_previous_contract(tmp_path
         reference.executescript(drop)
         encoded = json.dumps(snapshot(reference), sort_keys=True, separators=(",", ":")).encode()
         assert hashlib.sha256(encoded).hexdigest() == previous
-        # Rolling back the projection preserves the separate Rex schema addition.
+        # Rolling back the projection preserves the Rex column and the roster table.
         reference.execute("ALTER TABLE interactive_sessions ADD COLUMN rex_metadata_json TEXT")
+        reference.executescript((schema / "roster-compat-v51.sql").read_text(encoding="utf-8"))
         expected_without_projection = snapshot(reference)
 
     path = tmp_path / "hub.db"
