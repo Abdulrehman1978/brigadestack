@@ -98,7 +98,9 @@ def plan_item(
                 blockers.append("card-frontmatter-missing")
             elif issue_type == "missing-freshness":
                 # Frontmatter keys keep their written case, so read the freshness keys case-insensitively.
-                present = _frontmatter_value({str(k).lower(): v for k, v in meta.items()}, *FRESHNESS_KEYS)
+                present = _frontmatter_value(
+                    {str(k).lower(): v for k, v in meta.items() if v not in (None, "")}, *FRESHNESS_KEYS
+                )
                 if present is not None and _parse_date(present) is None:
                     # The operator's own non-date text is never replaced, so no derived date is offered.
                     blockers.append("requires-operator-freshness-date")

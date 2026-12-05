@@ -90,3 +90,17 @@ def test_scan_to_plan_blocks_non_date_freshness_text(tmp_path, monkeypatch):
     assert items[0]["blockers"] == [BLOCKER]
     assert items[0]["status"] == "blocked"
     assert "fresh_until" not in items[0]["candidate_fields"]
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        "last_reviewed: 2026-11-01\nFresh_Until: never\nfresh_until:\n",
+        "last_reviewed: 2026-11-01\nfresh_until:\nFresh_Until: never\n",
+    ],
+    ids=["text-then-empty", "empty-then-text"],
+)
+def test_disabled_plan_blocks_text_whatever_the_order_of_an_empty_twin(tmp_path, monkeypatch, dates):
+    item = plan_item(tmp_path, monkeypatch, dates, enabled=False)
+    assert item["blockers"] == [BLOCKER]
+    assert "fresh_until" not in item["candidate_fields"]
