@@ -1,0 +1,1 @@
+- `brigade memory care backfill --apply` no longer lists a card in the receipt id mapping when the card changed after the plan and nothing was written. The payload, receipt and printed output now report `refused_count` (`refused: N`).

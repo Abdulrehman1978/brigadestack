@@ -112,7 +112,8 @@ def _backfill_candidates(target: Path, config: care.MemoryCareConfig) -> tuple[l
     return candidates, skipped_no_frontmatter, skipped_unsafe
 
 
-def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
+def _backfill_write_fields(target: Path, candidate: dict[str, Any]) -> dict[str, str]:
+    """Write what the card still needs and return the fields actually written (empty if none)."""
     from .memory_care_card_bytes import card_view, read_card_text, rewrite_card, write_card_atomic
 
     path = target / candidate["file"]
@@ -124,9 +125,13 @@ def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
     # closing fence. Every other byte stays as it was, and a card that is not exact is left alone.
     updated = rewrite_card(text, exact, fields) if fields else None
     if updated is None:
-        return False
+        return {}
     write_card_atomic(path, updated)
-    return True
+    return dict(fields)
+
+
+def _backfill_write(target: Path, candidate: dict[str, Any]) -> bool:
+    return bool(_backfill_write_fields(target, candidate))
 
 
 def _identity_coverage(target: Path, identity_collisions: dict[str, tuple[str, ...]]) -> dict[str, int]:
@@ -154,6 +159,7 @@ def _identity_mapping_receipt(
     skipped_no_frontmatter: int,
     stale_after_days: int,
     skipped_unsafe_frontmatter: int = 0,
+    refused_count: int = 0,
 ) -> dict[str, Any]:
     mappings = [
         {
@@ -169,6 +175,7 @@ def _identity_mapping_receipt(
         "dry_run": dry_run,
         "generated_at": care._utc_iso(),
         "written_count": written_count,
+        "refused_count": refused_count,
         "skipped_no_frontmatter": skipped_no_frontmatter,
         "skipped_unsafe_frontmatter": skipped_unsafe_frontmatter,
         "stale_after_days": stale_after_days,
@@ -218,6 +225,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         return 2
     candidates, skipped_no_frontmatter, skipped_unsafe = _backfill_candidates(target, config)
     written = 0
+    refused = 0
     receipt_path: Path | None = None
     receipts_dir = target / ".brigade" / "memory-care" / "backfills"
     identity_receipt = _identity_mapping_receipt(
@@ -231,10 +239,27 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         skipped_unsafe_frontmatter=skipped_unsafe,
     )
     if apply and candidates:
+        written_candidates: list[dict[str, Any]] = []
         for candidate in candidates:
-            written += _backfill_write(target, candidate)
-        identity_receipt["dry_run"] = False
-        identity_receipt["written_count"] = written
+            written_fields = _backfill_write_fields(target, candidate)
+            if not written_fields:
+                continue
+            # The receipt names an id only when this write put it in the card.
+            written_candidates.append(candidate if "id" in written_fields else {**candidate, "id": None})
+        written = len(written_candidates)
+        refused = len(candidates) - written
+        # A card that changed since the plan and was not written gets no id mapping in the receipt.
+        identity_receipt = _identity_mapping_receipt(
+            candidates=written_candidates,
+            coverage=coverage,
+            identity_collisions=identity_collisions,
+            dry_run=False,
+            written_count=written,
+            skipped_no_frontmatter=skipped_no_frontmatter,
+            stale_after_days=config.stale_after_days,
+            skipped_unsafe_frontmatter=skipped_unsafe,
+            refused_count=refused,
+        )
         receipts_dir.mkdir(parents=True, exist_ok=True)
         from .localio import utc_now, write_json
 
@@ -252,6 +277,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         "apply": apply,
         "candidate_count": len(candidates),
         "written_count": written,
+        "refused_count": refused,
         "skipped_no_frontmatter": skipped_no_frontmatter,
         "skipped_unsafe_frontmatter": skipped_unsafe,
         "stale_after_days": config.stale_after_days,
@@ -269,6 +295,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
     print(f"apply: {apply}")
     print(f"candidates: {len(candidates)}")
     print(f"written: {written}")
+    print(f"refused: {refused}")
     print(f"skipped_no_frontmatter: {skipped_no_frontmatter}")
     print(f"skipped_unsafe_frontmatter: {skipped_unsafe}")
     for candidate in candidates[:10]:
