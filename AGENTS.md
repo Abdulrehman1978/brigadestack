@@ -8,12 +8,13 @@ Tests, lints and CI enforce formatting, types, version sync, changelog fragment
 format, private-data scans, module size limits and protected workflow paths.
 Their failure messages say how to fix them. These rules have no check:
 
-- **Definition of done:** `brigade work verify required --worktree --json` prints the plan.
-  Run its `run_argv` (`./scripts/verify-focused -- <selectors>`) through
-  `brigade work verify run --target . --argv-json '<run_argv>' --capture brigade-work`.
-  Required `ci-gate` on the head commit is the suite evidence. Run the full
-  `./scripts/verify` only when the operator asks, never in a review lane or on
-  `main`. Exit 75 means another full gate holds the slot: do not retry.
+- **Definition of done:** run
+  `brigade work verify run --target . --argv-json '["./scripts/verify-focused","--","tests/<file>.py"]' --capture brigade-work`
+  with the test files you touched. `brigade work verify required --worktree --json`
+  lists the full plan. Required `ci-gate` on the head commit is the suite
+  evidence. Run the full `./scripts/verify` only when the operator asks, never
+  in a review lane or on `main`. Exit 75 means another full gate holds the slot:
+  do not retry.
 - **Failing tests:** fix the code. Never weaken, skip or delete a test to get
   green; if the test is wrong, say why and get agreement first.
 - **Pushing and hooks:** push a feature branch and open a PR. Never push to
