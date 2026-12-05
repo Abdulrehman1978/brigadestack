@@ -154,6 +154,7 @@ def _identity_mapping_receipt(
     skipped_no_frontmatter: int,
     stale_after_days: int,
     skipped_unsafe_frontmatter: int = 0,
+    refused_count: int = 0,
 ) -> dict[str, Any]:
     mappings = [
         {
@@ -169,6 +170,7 @@ def _identity_mapping_receipt(
         "dry_run": dry_run,
         "generated_at": care._utc_iso(),
         "written_count": written_count,
+        "refused_count": refused_count,
         "skipped_no_frontmatter": skipped_no_frontmatter,
         "skipped_unsafe_frontmatter": skipped_unsafe_frontmatter,
         "stale_after_days": stale_after_days,
@@ -218,6 +220,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         return 2
     candidates, skipped_no_frontmatter, skipped_unsafe = _backfill_candidates(target, config)
     written = 0
+    refused = 0
     receipt_path: Path | None = None
     receipts_dir = target / ".brigade" / "memory-care" / "backfills"
     identity_receipt = _identity_mapping_receipt(
@@ -231,10 +234,21 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         skipped_unsafe_frontmatter=skipped_unsafe,
     )
     if apply and candidates:
-        for candidate in candidates:
-            written += _backfill_write(target, candidate)
-        identity_receipt["dry_run"] = False
-        identity_receipt["written_count"] = written
+        written_candidates = [candidate for candidate in candidates if _backfill_write(target, candidate)]
+        written = len(written_candidates)
+        refused = len(candidates) - written
+        # A card refused at write time (it changed since the plan) gets no id mapping in the receipt.
+        identity_receipt = _identity_mapping_receipt(
+            candidates=written_candidates,
+            coverage=coverage,
+            identity_collisions=identity_collisions,
+            dry_run=False,
+            written_count=written,
+            skipped_no_frontmatter=skipped_no_frontmatter,
+            stale_after_days=config.stale_after_days,
+            skipped_unsafe_frontmatter=skipped_unsafe,
+            refused_count=refused,
+        )
         receipts_dir.mkdir(parents=True, exist_ok=True)
         from .localio import utc_now, write_json
 
@@ -252,6 +266,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
         "apply": apply,
         "candidate_count": len(candidates),
         "written_count": written,
+        "refused_count": refused,
         "skipped_no_frontmatter": skipped_no_frontmatter,
         "skipped_unsafe_frontmatter": skipped_unsafe,
         "stale_after_days": config.stale_after_days,
@@ -269,6 +284,7 @@ def backfill(*, target: Path, apply: bool = False, json_output: bool = False) ->
     print(f"apply: {apply}")
     print(f"candidates: {len(candidates)}")
     print(f"written: {written}")
+    print(f"refused: {refused}")
     print(f"skipped_no_frontmatter: {skipped_no_frontmatter}")
     print(f"skipped_unsafe_frontmatter: {skipped_unsafe}")
     for candidate in candidates[:10]:
