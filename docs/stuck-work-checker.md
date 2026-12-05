@@ -74,7 +74,7 @@ Supply the full current SHA for each PR authorized for a repair. Repeat
 `--hold-pr NUMBER` to maintain local holds across both report-only and repair
 passes. A hold overrides `--allow-pr` for that PR at any head. For open PRs in
 the GitHub snapshot, the checker emits `pr_held` in place of the green-without-queue
-and cancelled-guard findings.
+and canceled-guard findings.
 
 ```sh
 python3 scripts/check_stuck_work.py --thread "$CONDUCTOR_THREAD_ID" \
