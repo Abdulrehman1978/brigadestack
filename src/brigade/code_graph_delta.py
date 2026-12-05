@@ -24,6 +24,7 @@ SIDECAR_NAME = "graph-delta.json"
 CHANGED_SYMBOL_LIMIT = 20
 CODE_REFERENCE_NODE_LIMIT = 20
 _INLINE_COMMAND_STREAM_CHARS = 16 * 1024
+SYNC_TIMEOUT_NEXT_STEP = "The next verify run retries the sync. To refresh now, run `brigade code sync --target .`."
 _DIGEST_TIMEOUT_SECONDS = 0.75
 # engines/code-graph/src/query/digest.rs::FORMAT_VERSION
 _DIGEST_FORMAT_VERSION = 2
@@ -148,7 +149,11 @@ def capture_before(
         if stale and not ready:
             if busy:
                 return _status("sync_deferred", "code graph delta deferred to background sync", **details)
-            return _status("sync_timed_out", f"code graph sync timed out after {sync_budget:g}s", **details)
+            return _status(
+                "sync_timed_out",
+                f"code graph sync timed out after {sync_budget:g}s. {SYNC_TIMEOUT_NEXT_STEP}",
+                **details,
+            )
         if not db_path.is_file():
             return _status("no_database", "code graph sync did not create a database", **details)
 
@@ -161,7 +166,7 @@ def capture_before(
                     details["background_refresh"] = refresh
                 return _status(
                     "sync_timed_out",
-                    f"code graph sync timed out after {sync_budget:g}s",
+                    f"code graph sync timed out after {sync_budget:g}s. {SYNC_TIMEOUT_NEXT_STEP}",
                     stale_graph_used=True,
                     **details,
                 )
@@ -371,11 +376,12 @@ def capture_after_and_diff(
         if not stale_after and sync is not None and sync["returncode"] != 0:
             timed_out = sync.get("timed_out")
             reason = f"timed out after {sync_budget:g}s" if timed_out else f"failed ({sync['returncode']})"
+            next_step = f". {SYNC_TIMEOUT_NEXT_STEP}" if timed_out else ""
             payload = _failure_payload(
                 target,
                 before,
                 "sync_timed_out" if timed_out else "sync_failed",
-                summary=f"code graph delta unavailable: incremental sync {reason}",
+                summary=f"code graph delta unavailable: incremental sync {reason}{next_step}",
                 after_sync=sync,
             )
             return _write_and_compact(run_dir, payload, snapshot_path=snapshot_path)
@@ -419,7 +425,7 @@ def capture_after_and_diff(
                     target,
                     before,
                     "sync_timed_out",
-                    summary="code graph snapshot unavailable after sync timed out",
+                    summary=f"code graph snapshot unavailable after sync timed out. {SYNC_TIMEOUT_NEXT_STEP}",
                     after_sync=sync,
                 )
             elif isinstance(exc, TimeoutError):

@@ -2298,6 +2298,34 @@ def test_index_timeout_retains_export_for_clean_replay(tmp_path, monkeypatch):
     assert receipts_cmd.index_miseledger_receipts(target=tmp_path, quiet=True)["status"] == "nothing-new"
 
 
+def test_index_timeout_message_names_the_next_step(tmp_path, monkeypatch):
+    _write_verify_export_receipt(tmp_path, "timeout-next-step", started_at="2026-07-08T12:00:00Z")
+    monkeypatch.setattr(receipts_cmd.component_bins, "resolve", lambda _: "fake-ledger")
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 120)
+
+    monkeypatch.setattr(receipts_cmd.subprocess, "run", timeout)
+    message = receipts_cmd.index_miseledger_receipts(target=tmp_path, quiet=True)["message"]
+    assert "miseledger indexing: import failed (receipts pending). The import timed out." in message
+    assert "The import timed out. Indexing retries automatically on later runs." in message
+    assert "brigade receipts export evidence --new-only --import" in message
+
+
+def test_index_non_timeout_failure_gets_no_retry_sentence(tmp_path, monkeypatch):
+    _write_verify_export_receipt(tmp_path, "exit-failure", started_at="2026-07-08T12:00:00Z")
+    monkeypatch.setattr(receipts_cmd.component_bins, "resolve", lambda _: "fake-ledger")
+    monkeypatch.setattr(
+        receipts_cmd.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 1, "", "boom"),
+    )
+    message = receipts_cmd.index_miseledger_receipts(target=tmp_path, quiet=True)["message"]
+    assert "miseledger indexing: import failed (receipts pending)" in message
+    assert "The import timed out" not in message
+    assert "brigade receipts export evidence" not in message
+
+
 def test_overlapping_export_cursor_updates_keep_both_completed_sets(tmp_path):
     assert receipts_cmd._advance_miseledger_cursor(tmp_path, set(), ["sha256:first"]) == 0
     # Both exporters took their snapshot before the first completion.
@@ -2794,3 +2822,10 @@ def test_healthy_import_timeout_exceeds_engine_busy_wait():
     setting = re.search(r"^const BusyTimeoutSeconds = (\d+)$", engine_db.read_text(encoding="utf-8"), re.MULTILINE)
     assert setting is not None and int(setting[1]) == 10
     assert receipts_cmd.receipt_replay.AUTO_HEALTHY_IMPORT_TIMEOUT > int(setting[1])
+
+
+@pytest.mark.parametrize("summary", ["sync timed out. Run `brigade code sync --target .`.", "sync timed out"])
+def test_append_delta_text_ends_with_exactly_one_period(summary):
+    text = receipts_cmd._append_delta_text("Receipt.", {"code_graph_delta": {"summary": summary}})
+    assert text.endswith(summary.rstrip(".") + ".")
+    assert not text.endswith("..")
