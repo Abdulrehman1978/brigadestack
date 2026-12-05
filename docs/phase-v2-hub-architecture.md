@@ -188,8 +188,11 @@ Goals:
    `POST /events` requests per second with one TCP connection per request on
    the reference machine, up from about 460. That target is unverified until
    S6 measures it.
-3. Long-poll capacity in the thousands: 3,072 waiters in the default profile
-   and 10,000 in a high-capacity profile, up from 8 across the whole fleet.
+3. Long-poll capacity in the thousands, up from 8 across the whole fleet. The
+   shipped hub caps total waiters at 3,072
+   ([`engines/hub/src/messages/wake.rs`](../engines/hub/src/messages/wake.rs)),
+   the default profile's figure. The 10,000 waiters of the high-capacity
+   profile are a proposed target, not shipped.
 4. Shared memory on the hub that any enrolled principal can read and write,
    curated by a policy that names who may promote what.
 5. Ranked retrieval that beats the current BM25 on
