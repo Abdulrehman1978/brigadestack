@@ -214,22 +214,27 @@ def run(
     )
     previous = _stop_on_sigterm()
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            held = _hold_stop_signals()
+            sweeper_stop.set()
+            sweeper_thread.join(timeout=5)
+            stats_thread.join(timeout=5)
+            events_thread.join(timeout=5)
+            server.server_close()
+            for signum, handler in held.items():
+                # A normal return or direct KeyboardInterrupt can leave the
+                # temporary stop handler active. Keep ignoring through the print.
+                if handler is signal.SIG_IGN:
+                    signal.signal(signum, handler)
+        # Container recipes check for this line after `docker stop` and a host shutdown.
+        print("brigade fleet hub stopped cleanly", flush=True)
     finally:
-        held = _hold_stop_signals()
-        sweeper_stop.set()
-        sweeper_thread.join(timeout=5)
-        stats_thread.join(timeout=5)
-        events_thread.join(timeout=5)
-        server.server_close()
-        for signum, handler in held.items():
-            signal.signal(signum, handler)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-    # Container recipes check for this line after `docker stop` and a host shutdown.
-    print("brigade fleet hub stopped cleanly", flush=True)
     return 0
 
 
