@@ -1,0 +1,2 @@
+- Workspace templates now point at the workspace scheduler instead of stating fixed job times.
+- The OpenClaw memory-sweep cron path in the workspace install guide is described as a sample fragment, not the live schedule.
