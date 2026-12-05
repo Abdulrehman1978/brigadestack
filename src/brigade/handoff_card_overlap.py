@@ -168,7 +168,7 @@ def _expiry_patch(text: str, handoff: str, today: date, owner: Path) -> tuple[st
 
             try:
                 config = _config_or_default(owner)
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 raise _ConfigUnreadableError(str(exc)) from exc
             derived, _ = derive_freshness(meta, config)
             effective = _parse_date(derived)

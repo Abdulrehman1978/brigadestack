@@ -85,7 +85,7 @@ After normal routing, ingest flags eligible `no-card` overlaps for review by sho
 
 Create-card near-duplicate review and supersedes references produce match records. Native ingest writes matching handoffs, relative card paths, match kinds, and outcomes to `.brigade/handoffs/card-match-runs/`.
 
-A supersedes reference counts only when the named file exists as a regular card in `memory/cards/`. A sentence such as "replaces README.md" with no such card is ordinary prose, and symlinks are never followed.
+A supersedes reference counts only when the named file exists as a regular card in `memory/cards/`. A sentence such as "replaces README.md" with no such card is ordinary prose. A symlinked `memory/cards` directory or a symlinked card file is not counted.
 
 The `outcome` field of a card match records one of these values:
 
@@ -93,7 +93,7 @@ The `outcome` field of a card match records one of these values:
 - `routed-for-review`: a create-card near-duplicate was sent to review.
 - `overlap-check-failed`: the card index could not be read, so the overlap check did not run.
 - `would-check-freshness`: a dry run found an overlap and wrote nothing.
-- `expired`: the matched card's freshness date was shortened to the ingest date.
+- `expired`: the matched card's freshness date was set to the ingest date, either added where the card had none or shortened from a later date.
 - `already-expired`: the card's recorded or derived expiry had already arrived, so it was left as is.
 - `already-recorded`: the card already carries this handoff's note, so nothing changed.
 - `skipped-origin`: the handoff failed ingest's origin checks, so no freshness edit was made.

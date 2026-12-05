@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from datetime import date, timedelta
 
 import pytest
@@ -401,6 +402,34 @@ def test_unreadable_memory_care_config_is_named_in_the_outcome(tmp_path, inbox):
 
 @requires_automatic_filing
 def test_replaces_a_name_that_is_not_a_card_is_ordinary_prose(tmp_path, inbox, capsys):
+    path = trusted_handoff(handoff(inbox, fact="This replaces the old notes in README.md."))
+    assert lint(tmp_path, capsys, path)[0] == 0
+    assert ingest.run(tmp_path) == 0
+    rows = [row for run in (tmp_path / RECEIPTS).glob("*.json") for row in json.loads(run.read_text())["card_matches"]]
+    assert not [row for row in rows if row["kind"] == "supersedes"]
+
+
+@requires_automatic_filing
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permission bits and a non-root user")
+def test_config_file_that_cannot_be_read_is_named_in_the_outcome(tmp_path, inbox):
+    existing = card(tmp_path, f"created: {EARLIER}")
+    config = tmp_path / ".brigade/memory-care.toml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("[freshness]\n", encoding="utf-8")
+    before = existing.read_bytes()
+    trusted_handoff(handoff(inbox))
+    config.chmod(0o000)
+    try:
+        assert ingest.run(tmp_path) == 0
+    finally:
+        config.chmod(0o600)
+    assert existing.read_bytes() == before
+    assert receipt(tmp_path)[0]["outcome"] == "skipped-config-unreadable"
+
+
+@requires_automatic_filing
+def test_replaces_a_name_beside_a_different_card_is_ordinary_prose(tmp_path, inbox, capsys):
+    card(tmp_path)
     path = trusted_handoff(handoff(inbox, fact="This replaces the old notes in README.md."))
     assert lint(tmp_path, capsys, path)[0] == 0
     assert ingest.run(tmp_path) == 0
