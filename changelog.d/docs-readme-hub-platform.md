@@ -1,0 +1,1 @@
+- The README now says the native Fleet Hub also runs on Windows under Task Scheduler, and that the container hub is a Linux-only preview.
