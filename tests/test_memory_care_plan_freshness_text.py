@@ -53,3 +53,40 @@ def test_disabled_plan_still_derives_when_no_freshness_key(tmp_path, monkeypatch
     item = plan_item(tmp_path, monkeypatch, "last_reviewed: 2026-11-01\n", enabled=False)
     assert item["blockers"] == []
     assert "fresh_until" in item["candidate_fields"]
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        "last_reviewed: 2026-11-01\nFresh_Until: never\n",
+        "last_reviewed: 2026-11-01\nEXPIRES: never\n",
+    ],
+)
+def test_disabled_plan_reads_freshness_keys_case_insensitively(tmp_path, monkeypatch, dates):
+    item = plan_item(tmp_path, monkeypatch, dates, enabled=False)
+    assert item["blockers"] == [BLOCKER]
+    assert "fresh_until" not in item["candidate_fields"]
+
+
+def test_disabled_plan_derives_over_an_empty_freshness_key(tmp_path, monkeypatch):
+    item = plan_item(tmp_path, monkeypatch, "last_reviewed: 2026-11-01\nfresh_until:\n", enabled=False)
+    assert item["blockers"] == []
+    assert "fresh_until" in item["candidate_fields"]
+
+
+def test_scan_to_plan_blocks_non_date_freshness_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(care, "_today", lambda: TODAY)
+    path = tmp_path / "memory/cards/example.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"---\ntopic: example\nlast_reviewed: 2026-11-01\nfresh_until: never\n---\nExample fact.\n")
+    config_file = care.config_path(tmp_path)
+    config_file.parent.mkdir(exist_ok=True)
+    config_file.write_text("[tend]\nenabled = false\n", encoding="utf-8")
+    config = care._config_or_default(tmp_path)
+    scan = care._scan_payload(tmp_path, config)
+    payload = planner.plan_payload(tmp_path, config, scan)
+    items = [item for item in payload["items"] if item["issue_type"] == "missing-freshness"]
+    assert len(items) == 1
+    assert items[0]["blockers"] == [BLOCKER]
+    assert items[0]["status"] == "blocked"
+    assert "fresh_until" not in items[0]["candidate_fields"]
