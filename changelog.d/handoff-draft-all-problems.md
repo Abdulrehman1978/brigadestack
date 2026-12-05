@@ -1,1 +1,1 @@
-- `brigade handoff draft` now reports every missing argument in one refusal, and names the card frontmatter shape when card content is missing or has no usable frontmatter.
+- `brigade handoff draft` reports its argument problems together instead of one per attempt, and names the card frontmatter shape when card content is missing or has no usable frontmatter.
