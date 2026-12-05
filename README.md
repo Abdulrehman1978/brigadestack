@@ -180,7 +180,7 @@ Agents on several machines share memory through a hub service you run on a netwo
 
 ## Limits
 
-A handoff is a draft until someone files it as a card. The packaged hub and the Dot listener are Linux only. Dot and Duet are not woken instantly: each checks for work when a session or scheduled run starts.
+A handoff is a draft until someone files it as a card. The container hub image is a Linux-only preview. The native Python hub also runs on Windows under Task Scheduler, as the [Windows runbook](https://github.com/escoffier-labs/brigadestack/blob/main/docs/runbooks/fleet-hub-windows.md) describes. The Dot listener is Linux only. Dot and Duet are not woken instantly: each checks for work when a session or scheduled run starts.
 
 ## Optional verification
 
