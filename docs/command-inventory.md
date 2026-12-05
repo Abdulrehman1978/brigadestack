@@ -13,6 +13,17 @@ brigade roadmap commands --write
 Commands marked `(extras)` register only when the extras surface is
 enabled: run `brigade extras on` once, or set `BRIGADE_EXTRAS=1`.
 
+## Help groups
+
+These groups follow the order in `brigade --help`.
+
+- **Start**: `version`, `init`, `doctor`, `status`, `work`, `handoff`, `ingest`, `memory`
+- **Memory and receipts**: `handoff-template`, `receipts`
+- **Daily operator loop**: `operator`, `daily`, `care`, `friction`, `workflow`, `center`, `runbook`, `budgets`, `notifications`
+- **Components and tools**: `add`, `setup`, `update`, `profiles`, `components`, `skills`, `harness`, `tools`, `mcp`, `projection`, `evidence`, `code`, `search`, `tokens`, `pantry`
+- **Review, security, and research**: `bug`, `security`, `guard`, `scrub`, `untrusted`, `research`, `learn`, `chat`, `context`, `projects`
+- **Advanced**: `fleet`, `node`, `hub`, `roster`, `run`, `route`, `runs`, `t3`, `orca`, `model`, `governance`, `outcome`, `dogfood`, `release`, `roadmap`, `repos`, `reconfigure`, `completions`, `extras`
+
 ## Command Groups
 
 - `brigade add`: 1 command path(s)

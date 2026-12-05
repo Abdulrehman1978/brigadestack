@@ -17,6 +17,8 @@ from brigade import fleet_hub, fleet_hub_status_projection  # noqa: E402 - repos
 ROOT = Path(__file__).resolve().parents[3]
 REQUIRED = Path(__file__).with_name("required.json")
 DROP_STATUS_PROJECTION = Path(__file__).with_name("drop-status-projection.sql")
+ROSTER_COMPAT_FIXTURE = Path(__file__).with_name("roster-compat-v51.sql")
+ROSTER_TABLE = "fleet_master_roster_revisions"
 
 
 _SQL_SPACE = " \t\n\r\x0b\x0c"
@@ -140,7 +142,6 @@ def matches_table(actual: dict, variant: dict) -> bool:
     for name in (
         fleet_hub_status_projection.PAGE_INDEX,
         fleet_hub_status_projection.RECEIPT_INDEX,
-        fleet_hub_status_projection.ACTIVE_INDEX,
         fleet_hub_status_projection.WINNER_INDEX,
     ):
         if name not in actual["indexes"]:
@@ -362,6 +363,18 @@ def databases(directory: Path):
     with closing(fleet_hub.init_db(status_after_path)) as conn:
         assert conn.execute("SELECT * FROM fleet_latest_status").fetchall() == []
         yield "status-after-projection", conn
+    # An older v51 projection may still have the computed receipt index.
+    with closing(fleet_hub.init_db(directory / "status-before-active-index-removal.db")) as conn:
+        conn.execute(
+            "CREATE INDEX fleet_latest_status_active ON fleet_latest_status "
+            "(CASE WHEN lower(trim(received_at)) NOT IN ('now', 'subsec', 'subsecond') THEN julianday(received_at) END)"
+        )
+        yield "status-before-active-index-removal", conn
+    # Python startup and same-version repair create the v51 roster table.
+    # The fixture exercises the roster DDL accepted by Rust.
+    with closing(fleet_hub.init_db(directory / f"{ROSTER_COMPAT_FIXTURE.stem}.db")) as conn:
+        conn.executescript(ROSTER_COMPAT_FIXTURE.read_text(encoding="utf-8"))
+        yield ROSTER_COMPAT_FIXTURE.stem, conn
     # Existing regression builders remove additive columns from a current DB.
     # Replay their complete old-table shapes, rather than accepting column-wise unions.
     drops = {
@@ -440,8 +453,12 @@ def generate(directory: Path) -> dict:
         kind: {name: value for name, value in lazy[kind].items() if name not in required[kind]}
         for kind in ["tables", "triggers"]
     }
+    roster = snapshots[ROSTER_COMPAT_FIXTURE.stem]["tables"][ROSTER_TABLE]
+    required["optional"]["tables"][ROSTER_TABLE] = roster
     variants = {}
-    for actual in snapshots.values():
+    for source, actual in snapshots.items():
+        if source == ROSTER_COMPAT_FIXTURE.stem:
+            continue
         for name, table in actual["tables"].items():
             values = variants.setdefault(name, [])
             if table not in values:
@@ -456,6 +473,11 @@ def fixtures(directory: Path) -> None:
     for name, conn in databases(directory):
         actual = snapshot(conn)
         assert compatible(actual, required), f"schema drift: {name}.db"
+        if name in {"fresh", "status-after-projection"}:
+            assert actual["user_version"] == 51
+            assert actual["tables"][ROSTER_TABLE] == required["optional"]["tables"][ROSTER_TABLE]
+        if name == ROSTER_COMPAT_FIXTURE.stem:
+            assert actual["tables"][ROSTER_TABLE] == required["optional"]["tables"][ROSTER_TABLE]
         if name == "lazy":
             for kind, objects in required["optional"].items():
                 assert set(objects) <= set(actual[kind]), f"unexercised optional {kind}"

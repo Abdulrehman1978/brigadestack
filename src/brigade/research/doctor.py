@@ -452,17 +452,13 @@ def doctor_payload(
                     browser_lane=fallback_agent.name if fallback_agent.cli == "oracle" else None,
                     browser_model=fallback_agent.model if fallback_agent.cli == "oracle" else None,
                 )
-                if fallback_seat is None:
+                if fallback_seat is None or healthy:
                     fallback_seat = name
                     fallback_status = "ok" if healthy else "fail"
                     projection = fallback_probe.get("_browser_preflight_projection")
-                    if isinstance(projection, dict):
-                        fallback_browser_preflight = projection
+                    fallback_browser_preflight = projection if isinstance(projection, dict) else None
                 if healthy:
                     allowed_fallback_healthy = True
-                    fallback_seat = name
-                    fallback_status = "ok"
-                    fallback_browser_preflight = None
                     break
 
         if primary_healthy:

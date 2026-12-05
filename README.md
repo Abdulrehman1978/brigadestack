@@ -28,9 +28,14 @@
 
 BrigadeStack helps coding agents pick up each other's work and keep that memory useful over time. Review a handoff, file what should stick as a Markdown card, and the next agent can find it by searching the repository's memory.
 
-![Where agents run and what they share through BrigadeStack. Claude Code, Codex, Cursor, OpenCode, OpenClaw, Hermes, ChatGPT dots, Claude Duet, and any MCP agent appear alongside the T3 Code and Orca orchestrators. Shared resources include memory, tasks and claims, check records, MCP servers, and skills.](docs/assets/readme-where-agents-run.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero-dark.png">
+    <img src="https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-hero.png" alt="Claude Code, Codex, Cursor, OpenCode, OpenClaw, Hermes, ChatGPT dots, Claude Duet, and Any MCP agent connect to BrigadeStack for Memory cards, Handoffs, MCP servers, and Skills. Rex terminal hosts interactive agent sessions. Worker dispatch shows T3 Code and Orca, which launch child agents while BrigadeStack tracks the task claim and result." width="100%">
+  </picture>
+</p>
 
-The resources available depend on the integration. See [More agent tools](https://brigadestack.com/docs/getting-started/connect-your-tools) and [Orchestrators and hosted agents](https://brigadestack.com/docs/getting-started/connect-your-tools#orchestrators-and-hosted-agents).
+The resources available depend on the integration. See [More agent tools](https://brigadestack.com/docs/getting-started/connect-your-tools), [Orchestrators and hosted agents](https://brigadestack.com/docs/getting-started/connect-your-tools#orchestrators-and-hosted-agents), and [Rex terminal](https://github.com/escoffier-labs/brigadestack/blob/main/docs/brigade-in-rex.md).
 
 ## What problem does BrigadeStack solve?
 
@@ -40,39 +45,42 @@ The resources available depend on the integration. See [More agent tools](https:
 | You switch agents halfway through a task. | A handoff tells the next agent where work stopped and what to pick up. |
 | Saved lessons go stale or pile up. | Reflection checks memory cards for duplicates, newer evidence, and conflicting claims. |
 
-Install with pipx (Python 3.11 or newer) or npm (Node.js 22 or newer). The command is `brigadestack`. `brigadestack` on PyPI is the Python package. The `brigade-cli` PyPI package (the same code under the old name) and the `@escoffier-labs/brigade` npm compatibility package install the same CLI as `brigade`, so existing users keep their command and `pipx upgrade brigade-cli` keeps working.
+## How it works
+
+1. Claude Code drafts a decision about the payments client. Retry transient failures up to three times and skip retries on 4xx responses.
+2. A reviewer files approved content in `memory/cards/` as `payments-retry-policy.md`. Commit the card to share it with another checkout.
+3. Codex searches for `"payments retry"` and reads the filed card before working on the client.
+
+## Install
+
+| If you use | Requires |
+| --- | --- |
+| pipx | Python 3.11+ |
+| npm | Node.js 22+ |
 
 ```bash
 pipx install brigadestack
+# or
 npm install -g brigadestack
 ```
 
-Install only one npm package globally. `brigadestack` and `@escoffier-labs/brigade` both link `brigade`, so npm stops with `EEXIST` on the second one. If `@escoffier-labs/brigade` is installed and you want the new name, run `npm uninstall --global @escoffier-labs/brigade` first, then `npm install --global brigadestack`. Keeping `@escoffier-labs/brigade` and running `npm update --global @escoffier-labs/brigade` also works.
+After installing, run `brigadestack`.
 
-## Contributing
+<details>
+<summary>Package names, upgrades, and npm migration</summary>
 
-Start with a reserved issue and follow the [contributor guide](CONTRIBUTING.md#your-first-pr). These issues are for human contributors, including people working with coding agents. Comment on an issue to claim it or ask a question.
+The primary package is `brigadestack` on PyPI and npm. The `brigade-cli` PyPI package and the `@escoffier-labs/brigade` npm package install the same CLI as `brigade`. To upgrade either compatibility package in place, use `pipx upgrade brigade-cli` or `npm update --global @escoffier-labs/brigade`.
 
-| Good first issues | Help wanted |
-| --- | --- |
-| [Clarify quickstart scheduler behavior](https://github.com/escoffier-labs/brigadestack/issues/3169) | [Add a historical approval example](https://github.com/escoffier-labs/brigadestack/issues/1619) |
-| [Add a memory search example](https://github.com/escoffier-labs/brigadestack/issues/3170) | [Refresh the npm first-run walkthrough](https://github.com/escoffier-labs/brigadestack/issues/3174) |
-| [Validate context pack limits](https://github.com/escoffier-labs/brigadestack/issues/3171) | |
-| [Validate memory search limits](https://github.com/escoffier-labs/brigadestack/issues/3172) | |
-| [Reject an empty receipt selector](https://github.com/escoffier-labs/brigadestack/issues/3173) | |
+Install only one npm package globally. Both packages link `brigade`, so installing the second returns `EEXIST`. To move from `@escoffier-labs/brigade` to `brigadestack`, run these commands in order.
 
-## Quick start with a shared handoff
-
-```mermaid
-flowchart TD
-  draft["Claude Code<br/>drafts handoff"] --> review["Memory owner<br/>reviews and files card"]
-  review --> search["Codex finds<br/>the card"]
-
-  accTitle: Shared handoff walkthrough
-  accDescr: Claude Code drafts a handoff. The memory owner reviews and files the Markdown card. Codex searches memory and reads the filed card. Use the same checkout, or commit and share the card with another checkout.
+```bash
+npm uninstall --global @escoffier-labs/brigade
+npm install --global brigadestack
 ```
 
-See the [detailed payments retry handoff](https://raw.githubusercontent.com/escoffier-labs/brigadestack/main/docs/assets/readme-handoff-flow.svg).
+</details>
+
+## Quick start with a shared handoff
 
 Start in a scratch Git repository and set up the agent tools you use. Add `--dry-run` to preview the setup. This walkthrough skips installing the care schedule.
 
@@ -115,6 +123,13 @@ brigadestack memory search "payments retry"
 
 The search returns `memory/cards/payments-retry-policy.md`. Codex can read the card before changing the client.
 
+## Contributing
+
+Start with a reserved issue and follow the [contributor guide](CONTRIBUTING.md#your-first-pr). These issues are for human contributors, including people working with coding agents. Comment on an issue to claim it or ask a question.
+
+- [Good first issues](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-humans%20label%3A%22good%20first%20issue%22)
+- [Help wanted](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-humans%20label%3A%22help%20wanted%22)
+
 ## Keep memory useful over time
 
 Memory care scans cards for issues that need review. Reflection compares cards with newer evidence, finds exact duplicates, proposes adding supporting evidence, and flags conflicting claims for review. Preview the candidates with `brigadestack memory reflect run --dry-run --target .`.
@@ -124,6 +139,8 @@ When you install the daily reflection schedule, it runs those checks without a s
 ```mermaid
 flowchart TD
   inputs["Cards and cited evidence"] --> reflect["Run reflection"]
+  reflect --> conflict["Conflict"]
+  conflict --> manual["Manual review"]
   reflect --> proposal["Propose evidence or<br/>exact duplicate merge"]
   proposal -->|"Approved"| applied["Apply card update"]
   proposal -->|"Held"| unchanged["Card unchanged"]

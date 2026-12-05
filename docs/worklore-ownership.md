@@ -307,6 +307,24 @@ explicit `Idempotency-Key`. Ownership revisions are separate from item versions.
 | `release` | `generation` | Current holder | Owned or handoff-pending to unowned |
 | `recover` | `generation`, `holder_quiesced: true`, `evidence_ref` | Admin or configured operator node, campaign members only | Owned or handoff-pending to unowned, increments generation |
 
+The same transitions as a diagram:
+
+```mermaid
+stateDiagram-v2
+    state "handoff-pending" as handoff_pending
+    [*] --> unowned
+    unowned --> offered: offer (admin or operator)
+    offered --> unowned: withdraw (admin or operator)
+    offered --> owned: accept (named target node, generation + 1)
+    owned --> owned: checkpoint or report (holder)
+    owned --> handoff_pending: handoff (holder)
+    handoff_pending --> owned: accept (named target node, generation + 1)
+    owned --> unowned: release (holder)
+    handoff_pending --> unowned: release (holder)
+    owned --> unowned: recover (admin or operator, campaign members only, generation + 1)
+    handoff_pending --> unowned: recover (admin or operator, campaign members only, generation + 1)
+```
+
 These per-item offer and handoff rules apply to noncampaign items. Campaign members
 use the bounded campaign offer and `take` described in [fleet campaigns](fleet-campaigns.md).
 
@@ -557,6 +575,8 @@ authority, checkpoint scope, and report. Old capabilities cannot write or releas
 It retains the existing 201-event ceiling and never deletes history. An exact
 replay returns its original result without clearing a newer holder or incrementing
 again. Conflicting replay is refused. No real fleet recovery is performed by tests.
+
+To read an item's Worklore history page by page, see [Reading Worklore history for recovery](worklore-recovery.md).
 
 Atomic checkpoint path admission is implemented as described in the
 phase document (historical `phase-worklore-path-scope-admission.md` in git history). Dependencies,

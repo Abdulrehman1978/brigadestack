@@ -165,7 +165,8 @@ def register(sub: argparse._SubParsersAction) -> None:
         default=None,
         help="Pin hook work to this wired workspace. Sessions outside it no-op.",
     )
-    p_work_presence_hook = work_sub.add_parser("presence-hook", help=argparse.SUPPRESS)
+    # Leave help unset so argparse omits the hook from the parent help.
+    p_work_presence_hook = work_sub.add_parser("presence-hook")
     p_work_presence_hook.add_argument("--target", "-t", type=Path, default=None)
     p_work_presence_hook.add_argument("--harness", required=True)
     p_work_presence_hook.add_argument("--session", default=None)

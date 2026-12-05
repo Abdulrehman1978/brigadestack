@@ -141,6 +141,24 @@ strings, fragments and download URLs are omitted. The projection never follows
 a link, contacts GitHub, or persists the metadata. Steps, runner labels,
 download links, logs, transcripts and arbitrary provider fields are excluded.
 
+### Collecting through the node-local reader
+
+`brigade.claude_actions_collector.collect_action_metadata(reader, run, limits=...)`
+accepts a caller-confirmed run and a `GitHubReader` bound to its repository.
+Public readers must have fallback disabled. The collector requests attempt jobs
+first, then run artifacts, using the reader's existing route and quota ledger.
+The listings share request, object and byte budgets. Each has its own page budget
+and 100-input-row cap.
+
+A next link must name the same listing, preserve the page size and advance by
+one page. GitHub's numeric repository route is accepted when the run supplies
+that repository ID. The caller-configured repository path is used for every
+request. Each result includes the projected page and its source with the
+unqueried endpoint, last upstream HTTP status, reader state and any collection
+stop reason. If a later read fails, earlier verified rows remain partial and
+the source retains the terminal outcome. Successful execution leaves review,
+findings and merge readiness unknown.
+
 ## Remaining #1602 acceptance
 
 - Workflow definition resolution, job and artifact persistence and readouts,
@@ -166,8 +184,9 @@ provides the run/attempt metadata contract. The
 [attempt job listing](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
 and [run artifact listing](https://docs.github.com/en/rest/actions/artifacts#list-workflow-run-artifacts)
 provide the response shapes for the offline metadata projection. These two
-references were retrieved on 2026-12-02. Discovery and importer correctness
-remain future verification responsibilities.
+references were retrieved on 2026-12-02.
+[GitHub REST pagination](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api)
+documents Link header formats. Workflow discovery remains a future responsibility.
 
 Regression tests live in `tests/test_claude_actions_evidence.py`. The focused
 development gate is `./scripts/verify-focused tests/test_claude_actions_evidence.py`,

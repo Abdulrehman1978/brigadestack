@@ -201,6 +201,31 @@ def test_bounded_records_and_report(push_repo, capsys, monkeypatch):
     )
 
 
+def test_hook_provenance_is_optional_for_report(push_repo, monkeypatch, capsys):
+    from brigade.work_cmd import push_gate_log
+
+    tip = _git(push_repo, "rev-parse", "HEAD")
+    assert _evaluate_hook(push_repo, tip, "warn", monkeypatch, capsys) == (0, "")
+    [row] = _log_rows(push_repo)
+    assert "brigade_source_commit" in row
+    assert row["brigade_install_source"] in {"vcs", "editable", "archive", "index", "unknown"}
+
+    legacy = {
+        key: value for key, value in row.items() if key not in {"brigade_source_commit", "brigade_install_source"}
+    }
+    log = push_gate_log.log_path(push_repo / ".git")
+    for rows in ([legacy, legacy], [legacy, row]):
+        log.write_text("".join(json.dumps(entry) + "\n" for entry in rows), encoding="utf-8")
+        assert _gate(push_repo, "report", "--json") == 0
+        output = capsys.readouterr()
+        assert output.err == ""
+        if rows[1] is legacy:
+            legacy_report = json.loads(output.out)
+            assert legacy_report["total"] == 2
+        else:
+            assert json.loads(output.out) == legacy_report
+
+
 @cache
 def _gate_bash():
     return _hook_shell()
@@ -1647,6 +1672,11 @@ def test_block_only_reports_token_on_hash_initial_line_inside_quoted_text(push_r
     assert "Brigade gate command is mentioned on line 5 outside the marked block." in capsys.readouterr().err
     assert custom_hook.read_bytes() == original
     assert not list(custom_hook.parent.glob("pre-push.*.bak"))
+
+
+def test_outside_gate_lines_matches_literal_token():
+    raw = b"# push-gate\n# push gate\n# push-gatekeeper\n"
+    assert push_gate._outside_gate_lines(raw, []) == [1]
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])

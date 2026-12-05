@@ -10,9 +10,11 @@ import subprocess
 import sys
 import tarfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
+
+from brigade import component_paths
 
 SOURCE = Path(__file__).resolve().parents[1] / "npm/feasibility/prepare.py"
 spec = importlib.util.spec_from_file_location("npm_prepare", SOURCE)
@@ -21,7 +23,7 @@ prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
 
 
-def test_npm_version_check_acceptance_offline(tmp_path):
+def test_npm_version_check_acceptance_offline(tmp_path, monkeypatch):
     import json
     import os
     import shutil
@@ -45,7 +47,14 @@ def test_npm_version_check_acceptance_offline(tmp_path):
         f"import sys; sys.path.insert(0, {source!r}); import brigade.distribution as d; d._name = 'npm'\n"
     )
     out = tmp_path / "receipt"
-    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+    localappdata = tmp_path / "localappdata"
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "inherited-localappdata"))
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "LOCALAPPDATA": str(localappdata),
+    }
     result = subprocess.run(
         [
             node,
@@ -67,6 +76,9 @@ def test_npm_version_check_acceptance_offline(tmp_path):
     assert receipt["status"] == "passed"
     assert len(receipt["checks"]) == 2  # normal and isolated respawns
     assert all(check["exit"] == 0 for check in receipt["checks"])
+    assert component_paths.cache_root(env=env, system="windows") == str(PureWindowsPath(localappdata))
+    if sys.platform == "win32":
+        assert (localappdata / "brigade" / "update-notify.json").is_file()
 
 
 def wheel(tmp_path, *, metadata="", extra=None, version="0.31.0.dev1", distribution="brigade-cli"):

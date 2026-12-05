@@ -14,6 +14,28 @@ The receipt records the command, exit status, log paths, and the fingerprint of 
 
 ![A check record showing the command, exit code, log paths, and tree fingerprint](assets/readme-check-record.svg)
 
+## How a check counts
+
+A receipt counts when the run finished on a stable tree and, if the repository declares a required check, the run meets that check. [The local verify gate](#the-local-verify-gate) and [Limits](#limits) give the full rules.
+
+```mermaid
+flowchart TD
+    A["brigade work verify run records the<br/>command, exit code, session and tree"] --> B{"Run completed and tree<br/>unchanged while it ran?"}
+    B -->|no| X["Receipt does not count"]
+    B -->|yes| C{"Repository declares a<br/>required check?"}
+    C -->|no| E["Receipt counts<br/>(audit-only repository)"]
+    C -->|yes| D{"Run meets the declared<br/>required check?"}
+    D -->|no| X
+    D -->|yes| G["Receipt counts"]
+    E --> S["Stop hook, strict mode only:<br/>same session and target,<br/>started after the last write"]
+    G --> S
+    G --> P["Push check, declared check only:<br/>a receipt for the pushed tree;<br/>warn mode advises, enforce mode blocks"]
+```
+
+With plan coverage off, a completed manifest run on a stable tree also counts, as [Limits](#limits) notes.
+
+Required CI is separate. No code compares a local receipt with the `ci-gate` result. [`brigade work verify ci`](verify-ci.md) reads that result for `HEAD` and records it under `.brigade/work/verify-ci/`.
+
 ## The local verify gate
 
 A strict Claude Stop hook checks for a completed verify receipt from the same
@@ -309,6 +331,13 @@ Git directory at `brigade/push-gate.jsonl`. Entries include the UTC time, ref,
 commit, tree, verdict, reason code, check duration, Brigade version, worktree,
 and mode. Enforce entries record whether the push was blocked. When a push
 updates several refs, each row records the same push outcome.
+Verify receipts and push-gate rows record the installed Brigade build and its
+source commit, for information only: no verdict depends on them. The build is
+read from the package metadata next to the running `brigade` package, with a
+size limit, and the commit is `null` when that metadata does not name one.
+A reused receipt carries the build of the run it reuses, not the build that
+wrote the reuse.
+
 Use `brigade work verify push-gate report` for branch-tip counts and timings, optionally
 with `--since YYYY-MM-DD` for an inclusive UTC date filter or `--json`.
 The log records outcomes only when the gate can start and write the log.
@@ -339,9 +368,10 @@ configuration. It saves a timestamped backup beside the hook and prints a
 Bash command to restore it. If the hook has no block, pass
 `--confirm-insert` to insert it immediately after its single
 `STDIN_REFS="$(cat)"` line. An upgrade requires exactly one gate invocation
-inside the markers. Block-only install and dry run stop when the gate
-command is mentioned anywhere outside the marked block, including in a
-comment, and print the line numbers. An odd number of trailing backslashes
+inside the markers. Block-only install and dry run scan logical lines
+outside the marked block, including comments, for the literal `push-gate`
+token. The scan does not interpret Bash. If it finds the token, the command
+stops and prints the line numbers. An odd number of trailing backslashes
 continues a line, and the report gives the first physical line of each match.
 Status reports the block version, identifies a customised hook as
 unverified, and lists any lines with the token outside the block.

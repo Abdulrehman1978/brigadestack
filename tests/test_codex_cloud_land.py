@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from brigade import cli, cloud_tracker, codex_cloud, codex_cloud_land, fleet_client, proc
+from brigade import cli, cloud_tracker, codex_cloud, codex_cloud_capability, codex_cloud_land, fleet_client, proc
 from tests._home import set_home
 
 
@@ -31,6 +31,7 @@ def git(root, *args):
 
 @pytest.fixture
 def landing(tmp_path, monkeypatch):
+    monkeypatch.setattr(codex_cloud_capability, "probe", lambda **kwargs: None)
     if os.name != "posix":
         pytest.skip("Landing private-directory and descriptor guarantees require POSIX")
     remote = tmp_path / "remote"
@@ -2952,3 +2953,88 @@ def test_staging_fork_refuses_ambiguous_origin(fork_landing):
         codex_cloud_land.land(caller, "task_example", staging_fork=STAGING_FORK)
     assert not calls
     assert not state["pushes"] and not state["pr_creates"]
+
+
+def test_fresh_landing_reports_retired_cli_before_fetching_artifacts(landing, monkeypatch, capsys):
+    caller, _, calls = landing
+    before = cloud_tracker.load_registry(caller)
+
+    def unavailable(**kwargs):
+        assert Path(kwargs["executable"]).name == "codex"
+        assert kwargs["cwd"].name == "repository"
+        return codex_cloud_capability.UNAVAILABLE
+
+    monkeypatch.setattr(codex_cloud_capability, "probe", unavailable)
+    assert (
+        cli.main(
+            [
+                "run",
+                "cloud",
+                "land",
+                "--provider",
+                "codex-cloud",
+                "--target",
+                str(caller),
+                "--task-id",
+                "task_example",
+                "--json",
+            ]
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().out) == {
+        "ok": False,
+        "reason": "codex-cloud-unavailable",
+        "detail": "Codex Cloud lane unavailable",
+    }
+    assert not any(argv[0] == "codex" or argv[:2] == ["git", "fetch"] for argv, _ in calls)
+    assert cloud_tracker.load_registry(caller) == before
+
+
+def test_recorded_landing_commit_can_resume_without_codex(interrupted_publication, monkeypatch):
+    caller, state, calls, entry, _ = interrupted_publication
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, **kwargs: None if name == "codex" else real_which(name, **kwargs))
+
+    def unexpected(**kwargs):
+        pytest.fail("resuming a recorded commit should not probe the Codex CLI")
+
+    monkeypatch.setattr(codex_cloud_capability, "probe", unexpected)
+    before = len(calls)
+    result = codex_cloud_land.land(caller, "task_example", 2473)
+    assert result["pr_url"].endswith("/123")
+    assert state["remote_sha"] == entry["landing_commit"]
+    assert not any(argv[0] == "codex" for argv, _ in calls[before:])
+
+
+def test_missing_prepared_commit_requires_available_cli_to_rebuild(interrupted_publication, monkeypatch):
+    caller, _, calls, entry, publication = interrupted_publication
+    repository = publication.parent / "repository"
+    git(repository, "worktree", "remove", "--force", str(publication))
+    git(repository, "update-ref", "-d", f"refs/heads/{entry['landing_branch']}")
+    monkeypatch.setattr(codex_cloud_capability, "probe", lambda **kwargs: codex_cloud_capability.UNAVAILABLE)
+
+    before = len(calls)
+    with pytest.raises(codex_cloud_land.LandError, match="Codex Cloud lane unavailable") as refusal:
+        codex_cloud_land.land(caller, "task_example", 2473)
+    assert refusal.value.reason == "codex-cloud-unavailable"
+    assert cloud_tracker.load_registry(caller)["entries"][0]["landing_commit"] == entry["landing_commit"]
+    assert not any(argv[0] == "codex" for argv, _ in calls[before:])
+
+
+def test_probe_refusal_preserves_saved_workspace_without_commit(landing, monkeypatch):
+    caller, state, _ = landing
+    root = state["runtime"] / "brigade-cloud-land-retry"
+    root.mkdir(mode=0o700)
+    saved_artifact = root / "saved.txt"
+    saved_artifact.write_text("existing landing evidence\n", encoding="utf-8")
+    (entry,) = cloud_tracker.load_registry(caller)["entries"]
+    codex_cloud_land._update(caller, entry, landing_workspace=str(root))
+    monkeypatch.setattr(codex_cloud_capability, "probe", lambda **kwargs: codex_cloud_capability.UNAVAILABLE)
+
+    with pytest.raises(codex_cloud_land.LandError, match="Codex Cloud lane unavailable"):
+        codex_cloud_land.land(caller, "task_example", 2473)
+
+    assert root.is_dir()
+    assert saved_artifact.read_text(encoding="utf-8") == "existing landing evidence\n"
+    assert cloud_tracker.load_registry(caller)["entries"][0]["landing_workspace"] == str(root)

@@ -28,7 +28,7 @@ from .. import (
     receipt_schema,
     receipt_signing,
 )
-from .. import verification_contract, verify_manifest, verify_manifest_git, verify_trial
+from .. import install_provenance, verification_contract, verify_manifest, verify_manifest_git, verify_trial
 from ..agent_identity import stamp_verify_identity as _stamp_harness_session
 from ..claude_hooks import producer_session as hook_producer
 from ..verify_command import split_verify_command
@@ -1165,7 +1165,8 @@ def _receipt_capture_artifact_id(receipt: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _stamp_verify_causal_receipt(receipt: dict[str, Any]) -> None:
+def _stamp_verify_provenance(receipt: dict[str, Any], reused_from: dict[str, Any] | None = None) -> None:
+    install_provenance.stamp(receipt, reused_from)
     verify_id = receipt.get("run_id")
     if not isinstance(verify_id, str) or not verify_id:
         return
@@ -1265,12 +1266,12 @@ def _verify_receipts(target: Path) -> list[dict[str, Any]]:
 
 
 def _resolve_verify_receipt(target: Path, run_id: str) -> tuple[dict[str, Any] | None, str | None]:
-    receipts = _verify_receipts(target)
+    receipts = _verify_receipts(target) if run_id else []
     if run_id == "latest":
         return (receipts[0], None) if receipts else (None, "verification run not found: latest")
     matches = [run for run in receipts if str(run.get("run_id") or "").startswith(run_id)]
     if not matches:
-        return None, f"verification run not found: {run_id}"
+        return None, f"verification run not found: {run_id}" if run_id else "verification run id cannot be empty"
     if len(matches) > 1:
         return None, f"verification run id is ambiguous: {run_id}"
     return matches[0], None
@@ -1534,7 +1535,7 @@ def _run_verify_commands(
             receipt["producer_work_session_id"] = _active_work_session_id(target)
         else:
             receipt.update(producer_run_id=batch_receipt.root.parent.name, producer_attempt_id=batch_receipt.attempt_id)
-        _stamp_verify_causal_receipt(receipt)
+        _stamp_verify_provenance(receipt)
         _stamp_outcome_capture(receipt, capture, capture_kind, capture_meta)
         try:
             if batch_receipt is None:
@@ -1718,7 +1719,7 @@ def _write_reused_receipt(
     if state is not None:
         state.owned_receipt = (target, run_dir, receipt, started)
     receipt_schema.stamp_optional_producer_run_id(receipt)
-    _stamp_verify_causal_receipt(receipt)
+    _stamp_verify_provenance(receipt, latest)
     _stamp_harness_session(receipt, target)
     receipt["producer_work_session_id"] = _active_work_session_id(target)
     _stamp_outcome_capture(receipt, capture, capture_kind, capture_meta)

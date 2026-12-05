@@ -767,6 +767,65 @@ def test_doctor_surfaces_only_its_own_browser_fallback_projection(
     assert "fallback browser preflight blocker: ownership-conflict" in synth["detail"]
 
 
+@pytest.mark.parametrize("fallback_cli", ["oracle", "codex"])
+def test_doctor_reports_selected_healthy_fallback_preflight(monkeypatch, tmp_path: Path, fallback_cli: str) -> None:
+    from dataclasses import replace
+
+    monkeypatch.setattr("brigade.research.doctor.shutil.which", lambda name: name)
+    roster = doctor_roster()
+    candidate = roster.agents["gemini_browser" if fallback_cli == "oracle" else "luna"]
+    roster.agents["selected"] = replace(candidate, name="selected", capabilities=("research.synthesize",))
+    (tmp_path / ".brigade").mkdir()
+    (tmp_path / ".brigade" / "research.toml").write_text(
+        '[profiles.grounded]\nsynthesizer = ["luna", "gemini_browser", "selected"]\n',
+        encoding="utf-8",
+    )
+
+    def probe(agent: Agent) -> dict[str, object]:
+        if agent.name == "luna":
+            return {"auth_status": "unauthenticated", "executable": "codex"}
+        return {
+            "auth_status": "authenticated",
+            "executable": agent.cli,
+            "browser_preflight": {
+                "browser_identity": "synthetic-browser",
+                "lane": agent.name,
+                "owner": "synthetic-owner",
+                "expected_owner": "other-owner" if agent.name == "gemini_browser" else "synthetic-owner",
+                "login_status": "authenticated",
+                "mode": "deep-research",
+                "model": agent.model,
+                "collector_status": "available",
+                "status": "resumable",
+                "session_ref": "synthetic-session",
+                "output_receipt": "synthetic-receipt",
+                "ws_endpoint": "synthetic-endpoint",
+            },
+        }
+
+    payload = doctor_payload(tmp_path, roster=roster, profile_name="grounded", probe=probe)
+    synth = next(lane for lane in payload["lanes"] if lane["capability"] == "research.synthesize")
+    assert synth["seat"] == "luna"
+    assert synth["status"] == "warn"
+    assert synth["fallback_seat"] == "selected"
+    assert synth["fallback_status"] == "ok"
+    assert "ownership-conflict" not in synth["detail"]
+    if fallback_cli == "oracle":
+        assert synth.get("fallback_browser_preflight") == {
+            "status": "resumable",
+            "blocker": None,
+            "login_status": "authenticated",
+            "mode": "deep-research",
+            "collector_status": "available",
+            "lane": "selected",
+            "model": candidate.model,
+            "session_ref_present": True,
+            "output_receipt_present": True,
+        }
+    else:
+        assert "fallback_browser_preflight" not in synth
+
+
 def test_doctor_redacts_secret_keys_recursively(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr("brigade.research.doctor.shutil.which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr("brigade.research.llm.shutil.which", lambda name: f"/usr/bin/{name}")

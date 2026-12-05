@@ -8,7 +8,7 @@ from pathlib import Path
 
 def register(sub: argparse._SubParsersAction) -> None:
     # handoff
-    p_handoff = sub.add_parser("handoff", help="Inspect memory handoff inbox health.")
+    p_handoff = sub.add_parser("handoff", help="Draft, lint and inspect memory handoffs.")
     handoff_sub = p_handoff.add_subparsers(dest="handoff_command", metavar="<handoff-command>")
     handoff_sub.required = True
     p_handoff_sources = handoff_sub.add_parser("sources", help="Manage local handoff source coverage.")

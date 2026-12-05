@@ -206,11 +206,11 @@ pub fn status_projection_ready(tx: &dyn crate::writer::ReadTx) -> rusqlite::Resu
     let rows = tx.query(
         "SELECT COUNT(*) FROM sqlite_schema WHERE
          (type='table' AND name='fleet_latest_status') OR
-         (type='index' AND name IN ('fleet_latest_status_page','fleet_latest_status_received','fleet_latest_status_active','events_status_winner')) OR
+         (type='index' AND name IN ('fleet_latest_status_page','fleet_latest_status_received','events_status_winner')) OR
          (type='trigger' AND name IN ('fleet_latest_status_insert','fleet_latest_status_update','fleet_latest_status_delete'))",
         &[],
     )?;
-    Ok(matches!(rows[0][0], rusqlite::types::Value::Integer(8)))
+    Ok(matches!(rows[0][0], rusqlite::types::Value::Integer(7)))
 }
 
 // Compare everything exactly except for missing indexes from the projection
@@ -223,7 +223,6 @@ fn matches_table(snapshot: &Value, variant: &Value) -> bool {
     for name in [
         "fleet_latest_status_page",
         "fleet_latest_status_received",
-        "fleet_latest_status_active",
         "events_status_winner",
     ] {
         if snapshot["indexes"].get(name).is_none() {
