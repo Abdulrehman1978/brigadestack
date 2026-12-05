@@ -9,7 +9,7 @@ The root README is a short landing page. Every topic that left the earlier READM
 
 | Old README topic | Durable home |
 | --- | --- |
-| Kitchen scene / social banner / demo SVG (historical topic labels) | Preserved as assets under `docs/assets/`, not linked from README. Current project identity and description: [overview](overview.md#project-identity) |
+| Kitchen scene / social banner / demo SVG (historical topic labels) | Kept as assets under `docs/assets/`. The README links none of them. Current project identity and description: [overview](overview.md#project-identity) |
 | Badge row (CI, PyPI, Python, Rust, Go, license) | Restored below the README's primary links |
 | "The loop" five-step circuit | [overview](overview.md#verified-work-loop) |
 | Agent paste-ready install prompt | [agents guide](agents-guide.md#paste-ready-install-prompt), [agent-assisted setup](agent-assisted-setup.md#paste-ready-install-prompt) |
@@ -30,7 +30,7 @@ The root README is a short landing page. Every topic that left the earlier READM
 | Shared memory workflow diagram | [memory care](memory-care.md), [memory operations](memory-operations.md), assets under `docs/assets/` |
 | Outcome rank / capture / reconcile / explain | [outcome scoring](outcome-scoring.md) |
 | Optional components table (Pantry, Token Glace, Skillet, Bootstrap Doctor, notifications) | Left the README. Component descriptions are in the [overview](overview.md) and the [component contract](station-contract.md) |
-| Short "why not something else" bullets | Left the README. Detailed tables are in [comparison](comparison.md), linked from the primary links |
+| Short "why not something else" bullets | Left the README. Detailed tables are in [comparison](comparison.md). The README's Compare link opens the comparison page on the website |
 | "What Brigade is not" / name collisions | [execution model](execution-model.md) and project identity in the README footer |
 | "Why I built this" origin story | [overview](overview.md#why-this-exists), Cookbook link retained there |
 | Public vs historical names | Current project identity: [overview](overview.md#project-identity). Historical names: [technical guide](technical-guide.md) |
@@ -52,14 +52,14 @@ The root README is a short landing page. Every topic that left the earlier READM
 | Tools that share memory | [MCP sync](mcp-sync.md), [skill registry](skill-registry.md), [ChatGPT Dot](grokbot-dot.md), [Claude Duet](duet-connector.md), [agents guide](agents-guide.md) |
 | Worker dispatch | [T3 governed delegation](t3-governed-delegation.md), [Orca governed delegation](orca-governed-delegation.md), [Dot connector](grokbot-dot.md) |
 | Across machines | [fleet sync](fleet-sync.md), [Linux hub quickstart](fleet-hub-linux-quickstart.md) |
-| Limits | [execution model](execution-model.md), [security](security.md) |
+| Limits | [execution model](execution-model.md), [security](security.md), [Windows hub runbook](runbooks/fleet-hub-windows.md), [container hub runbook](runbooks/fleet-hub-containers.md), [ChatGPT Dot](grokbot-dot.md) |
 | Optional verification | [verify gate](verify-gate.md), [verify required](verify-required.md), [code intelligence](code-intelligence.md) |
 | MCP servers | [memory MCP tools](agent-plugin.md#tools), [skill registry](skill-registry.md), [technical guide](technical-guide.md#streamable-http-for-the-mcp-servers) |
 | Contributors | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 
 ## Kept off the front page
 
-- Terminal demo recordings and decorative illustrations. The README keeps one hero image and a reflection flowchart, and nothing else as chrome
+- Terminal demo recordings and decorative illustrations. The README keeps its wordmark, badge row, one hero image and a reflection flowchart
 - JSON receipt dumps and YAML/TOML configuration samples. Short install and verification commands remain in the README
 - Claims that memory learns or rewrites itself without review. The "Keep memory useful over time" section describes reflection as proposals, with automatic application only when a Hub is configured and the policy allows it
 - Framing Brigade as a required daemon, hosted memory service, distributed task database, or full autonomous fleet runtime
