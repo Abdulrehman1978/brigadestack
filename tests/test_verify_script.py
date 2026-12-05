@@ -109,6 +109,30 @@ def test_verify_focused_runs_the_module_size_ratchet_before_the_slice(tmp_path, 
     ]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Bash verification entrypoint")
+def test_verify_focused_stops_when_the_module_size_ratchet_fails(tmp_path, monkeypatch):
+    tool_dir, log_path = _fake_tool_dir(tmp_path)
+    failing_pytest = tool_dir / "pytest"
+    failing_pytest.write_text(
+        failing_pytest.read_text()
+        + """if [ "$1" = "-q" ] && [ "$2" = "tests/test_module_size_ratchet.py" ]; then exit 1; fi
+"""
+    )
+    monkeypatch.setenv("PY", str(tool_dir))
+    monkeypatch.setenv("VERIFY_LOG", str(log_path))
+    completed = subprocess.run(
+        [str(ROOT / "scripts/verify-focused"), "tests/test_verify_script.py"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ.copy(),
+    )
+    assert completed.returncode != 0
+    pytest_lines = [line for line in log_path.read_text().splitlines() if line.startswith("pytest\t")]
+    assert pytest_lines == ["pytest\t-q\ttests/test_module_size_ratchet.py"]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="fcntl is POSIX")
 def test_verify_full_gate_fails_fast_when_another_gate_holds_the_lock(tmp_path, monkeypatch):
     import fcntl
