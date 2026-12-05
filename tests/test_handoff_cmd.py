@@ -1781,6 +1781,87 @@ def test_handoff_sources_init_writes_all_writer_inboxes(tmp_path, capsys):
     assert ".hermes/memory-handoffs" in data["sources"][0]["inboxes"]
 
 
+def test_handoff_sources_init_harnesses_limits_inboxes_in_order(tmp_path, capsys):
+    assert handoff_cmd.sources_init(target=tmp_path, harnesses=["claude,codex"], json_output=True) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    data = json.loads((tmp_path / ".brigade" / "handoff-sources.json").read_text())
+    expected = [".claude/memory-handoffs", ".codex/memory-handoffs"]
+    assert payload["inboxes"] == expected
+    assert data["sources"][0]["inboxes"] == expected
+
+
+def test_handoff_sources_init_harnesses_collapses_duplicates(tmp_path, capsys):
+    assert handoff_cmd.sources_init(target=tmp_path, harnesses=["codex, claude,codex,,claude"], json_output=True) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["inboxes"] == [".codex/memory-handoffs", ".claude/memory-handoffs"]
+
+
+def test_handoff_sources_init_harnesses_unknown_id_writes_nothing(tmp_path, capsys):
+    assert handoff_cmd.sources_init(target=tmp_path, harnesses=["claude,nope"]) == 2
+
+    captured = capsys.readouterr()
+    assert "unknown harness id(s) for --harnesses: nope" in captured.err
+    assert "Valid ids:" in captured.err
+    assert not (tmp_path / ".brigade" / "handoff-sources.json").exists()
+
+
+def test_handoff_sources_init_harnesses_empty_value_is_an_error(tmp_path, capsys):
+    for raw in ("", ",", " , "):
+        assert handoff_cmd.sources_init(target=tmp_path, harnesses=[raw]) == 2
+        assert "--harnesses needs at least one harness id" in capsys.readouterr().err
+    assert not (tmp_path / ".brigade" / "handoff-sources.json").exists()
+
+
+def test_handoff_sources_init_harnesses_overrides_config_selection(tmp_path, capsys):
+    from brigade.install import install_selection
+    from brigade.selection import Selection
+
+    install_selection(tmp_path, Selection(depth="repo", harnesses=["codex"], owner="codex", includes=[]))
+    capsys.readouterr()
+    assert handoff_cmd.sources_init(target=tmp_path, force=True, harnesses=["claude"], json_output=True) == 0
+    assert json.loads(capsys.readouterr().out)["inboxes"] == [".claude/memory-handoffs"]
+
+
+def test_handoff_sources_init_harnesses_merges_without_force_and_replaces_with_force(tmp_path, capsys):
+    path = tmp_path / ".brigade" / "handoff-sources.json"
+    assert handoff_cmd.sources_init(target=tmp_path, harnesses=["claude"], json_output=True) == 0
+    capsys.readouterr()
+
+    assert handoff_cmd.sources_init(target=tmp_path, harnesses=["codex"], json_output=True) == 0
+    capsys.readouterr()
+    assert json.loads(path.read_text())["sources"][0]["inboxes"] == [
+        ".claude/memory-handoffs",
+        ".codex/memory-handoffs",
+    ]
+
+    assert handoff_cmd.sources_init(target=tmp_path, force=True, harnesses=["codex"], json_output=True) == 0
+    capsys.readouterr()
+    assert json.loads(path.read_text())["sources"][0]["inboxes"] == [".codex/memory-handoffs"]
+
+
+def test_handoff_sources_init_rejects_inboxes_with_harnesses(tmp_path, capsys):
+    rc = handoff_cmd.sources_init(target=tmp_path, inboxes=[".codex/memory-handoffs"], harnesses=["claude"])
+
+    assert rc == 2
+    assert "--harnesses" in capsys.readouterr().err
+    assert not (tmp_path / ".brigade" / "handoff-sources.json").exists()
+
+
+def test_cli_handoff_sources_init_harnesses_flag_is_wired(tmp_path, capsys):
+    assert (
+        cli.main(["handoff", "sources", "init", "--target", str(tmp_path), "--harnesses", "claude,codex", "--json"])
+        == 0
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["inboxes"] == [".claude/memory-handoffs", ".codex/memory-handoffs"]
+
+    assert cli.main(["handoff", "sources", "init", "--target", str(tmp_path), "--harnesses", "claude,nope"]) == 2
+    assert "nope" in capsys.readouterr().err
+
+
 def test_handoff_sources_init_makes_installed_grok_ready(tmp_path, capsys):
     from brigade.install import install_selection
     from brigade.operator_cmd.health import verify_harness_payload

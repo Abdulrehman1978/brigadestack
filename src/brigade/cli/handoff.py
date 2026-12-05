@@ -23,6 +23,14 @@ def register(sub: argparse._SubParsersAction) -> None:
         "--target", "-t", type=Path, default=Path("."), help="Repo or workspace to update."
     )
     p_handoff_sources_init.add_argument("--force", action="store_true", help="Overwrite an existing source config.")
+    p_handoff_sources_init.add_argument(
+        "--harnesses",
+        default=None,
+        help=(
+            "Comma-separated harness ids whose memory-handoff inboxes to cover, for example claude,codex. "
+            "Default: the harnesses selected in Brigade config, otherwise every writer inbox."
+        ),
+    )
     p_handoff_sources_init.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
     p_handoff_doctor = handoff_sub.add_parser("doctor", help="Check handoff inboxes against local source config.")
     p_handoff_doctor.add_argument("--target", "-t", type=Path, default=Path("."), help="Repo or workspace to inspect.")
@@ -293,7 +301,12 @@ def _dispatch_impl(args) -> int:
 
     if args.handoff_command == "sources":
         if args.handoff_sources_command == "init":
-            return handoff_cmd.sources_init(target=args.target, force=args.force, json_output=args.json)
+            return handoff_cmd.sources_init(
+                target=args.target,
+                force=args.force,
+                harnesses=None if args.harnesses is None else [args.harnesses],
+                json_output=args.json,
+            )
         args._brigade_parser.error(f"unknown handoff sources command: {args.handoff_sources_command}")
         return 2
     if args.handoff_command == "doctor":

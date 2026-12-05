@@ -607,8 +607,11 @@ A repo-adjacent setup is:
 ```bash
 brigade init --target ./my-repo --depth repo --harnesses openclaw,codex,claude,opencode,antigravity,pi,cursor,aider,goose,continue,copilot,qwen,kimi,adal,openhands,grok,amp,crush
 brigade handoff sources init --target ./my-repo
+brigade handoff sources init --target ./my-repo --harnesses claude,codex
 brigade handoff doctor --target ./my-repo
 ```
+
+`--harnesses` limits coverage to those harnesses' inboxes. Without `--force` it merges them into an existing source file, and with `--force` it rewrites the file with only those inboxes.
 
 An OpenClaw workspace setup does not need to be inside a code repo:
 

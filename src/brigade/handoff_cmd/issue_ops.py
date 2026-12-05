@@ -254,15 +254,42 @@ def _merge_local_source_inboxes(
     return payload, True, None, merged
 
 
+def _harness_inboxes(harnesses: list[str]) -> tuple[list[str], str | None]:
+    """Map --harnesses values to inbox paths, or return an error message."""
+    ids = list(dict.fromkeys(h.strip() for raw in harnesses for h in raw.split(",") if h.strip()))
+    if not ids:
+        return [], "--harnesses needs at least one harness id"
+    unknown = [h for h in ids if h not in _WRITER_INBOX_MAP]
+    if unknown:
+        return [], (
+            f"unknown harness id(s) for --harnesses: {', '.join(unknown)}. "
+            f"Valid ids: {', '.join(sorted(_WRITER_INBOX_MAP))}"
+        )
+    return [_WRITER_INBOX_MAP[h] for h in ids], None
+
+
 def sources_init(
-    *, target: Path, force: bool = False, inboxes: list[str] | None = None, json_output: bool = False
+    *,
+    target: Path,
+    force: bool = False,
+    inboxes: list[str] | None = None,
+    harnesses: list[str] | None = None,
+    json_output: bool = False,
 ) -> int:
     target = target.expanduser().resolve()
     if not target.is_dir():
         print(f"error: --target is not a directory: {target}", file=sys.stderr)
         return 2
     path = default_sources_path(target)
-    if inboxes is not None:
+    if harnesses is not None and inboxes is not None:
+        print("error: pass either inboxes or --harnesses, not both", file=sys.stderr)
+        return 2
+    if harnesses is not None:
+        inbox_values, harness_error = _harness_inboxes(harnesses)
+        if harness_error:
+            print(f"error: {harness_error}", file=sys.stderr)
+            return 2
+    elif inboxes is not None:
         inbox_values = list(inboxes)
     else:
         inbox_values = list(WRITER_INBOXES)
