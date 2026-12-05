@@ -21,6 +21,9 @@ Their failure messages say how to fix them. These rules have no check:
   `main`. Never bypass a hook with `--no-verify`; fix what it flags or add a
   reviewed inline allow-tag (`<!-- content-guard: allow <rule-id> -->`).
 - **User-visible change:** add `changelog.d/<pr-or-slug>.md` with `- ` bullets.
+- **Docs:** when you change behavior, `git grep` the `docs/` tree for the command,
+  flag, field or message you touched, and update each page that describes it in
+  the same change.
 - **Isolation:** never run `ingest`, `init`, `operator` or `quickstart` against
   a real home or operator workspace; use `tmp_target` or `mktemp -d`.
 - **Scope gates:** a new harness, depth or include needs an approved issue
