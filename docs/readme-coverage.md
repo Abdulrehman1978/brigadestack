@@ -1,9 +1,9 @@
 # README coverage map
 
 Migration date: 2026-08-13
-README structure refreshed: 2026-10-26
+README structure refreshed: 2026-12-05
 
-The root README is a short landing page. Every topic that left the previous README has a durable home below. Claims intentionally retired from the front page are listed at the end.
+The root README is a short landing page. Every topic that left the earlier README has a durable home below. The current README sections and the docs that go deeper are mapped after the topic table, and claims kept off the front page are listed at the end.
 
 ## Topic mapping
 
@@ -29,29 +29,44 @@ The root README is a short landing page. Every topic that left the previous READ
 | MCP sync walkthrough and per-tool table | [mcp-sync](mcp-sync.md) |
 | Shared memory workflow diagram | [memory care](memory-care.md), [memory operations](memory-operations.md), assets under `docs/assets/` |
 | Outcome rank / capture / reconcile / explain | [outcome scoring](outcome-scoring.md) |
-| Optional components table (Pantry, Token Glace, Skillet, Bootstrap Doctor, notifications) | [overview](overview.md), [component contract](station-contract.md) |
-| Short "why not something else" bullets | Detailed tables in [comparison](comparison.md), linked from the README |
+| Optional components table (Pantry, Token Glace, Skillet, Bootstrap Doctor, notifications) | Left the README. Component descriptions are in the [overview](overview.md) and the [component contract](station-contract.md) |
+| Short "why not something else" bullets | Left the README. Detailed tables are in [comparison](comparison.md), linked from the primary links |
 | "What Brigade is not" / name collisions | [execution model](execution-model.md) and project identity in the README footer |
 | "Why I built this" origin story | [overview](overview.md#why-this-exists), Cookbook link retained there |
-| Public vs historical names | Current project identity: [overview](overview.md#project-identity); historical names: [technical guide](technical-guide.md) |
+| Public vs historical names | Current project identity: [overview](overview.md#project-identity). Historical names: [technical guide](technical-guide.md) |
 | Harness matrix | [technical guide](technical-guide.md) |
 | Brigadeclaw Q&A pointer | [https://brigade.tools/brigadeclaw](https://brigade.tools/brigadeclaw) (site). Not required on README |
-| Docs index and license | README Reference section |
+| Docs index and license | Left the README as a section. The Docs link in the README's primary links and the MIT license link in the footer remain. The full list of pages is in [docs/README.md](README.md) |
 | Project identity (GitHub, site, PyPI, command) | README identity footer. Also [overview](overview.md#project-identity) |
 
-## Intentionally retired from the front page
+## Current README sections
 
-- Product art, terminal demo, and memory-workflow illustrations as README chrome
+| README section | Docs that go deeper |
+| --- | --- |
+| What problem does BrigadeStack solve? | [overview](overview.md), [fleet sync](fleet-sync.md#interactive-session-presence), [claims](fleet-sync.md#phase-4-claims), [work closeout](work-closeout.md) |
+| How it works | [handoff promotion](handoff-promotion.md), [memory operations](memory-operations.md) |
+| Install | [QUICKSTART.md](../QUICKSTART.md), [first 10 minutes](first-10-minutes.md), [update channels](update-channels.md) |
+| Quick start with a shared handoff | [handoff promotion](handoff-promotion.md#draft-queue-review), [new-user quickstart](new-user-quickstart.md), [first 10 minutes](first-10-minutes.md) |
+| Contributing | [CONTRIBUTING.md](../CONTRIBUTING.md#your-first-pr) |
+| Keep memory useful over time | [memory care](memory-care.md), [scheduled care](scheduled-care.md), [memory operations](memory-operations.md) |
+| Tools that share memory | [MCP sync](mcp-sync.md), [skill registry](skill-registry.md), [ChatGPT Dot](grokbot-dot.md), [Claude Duet](duet-connector.md), [agents guide](agents-guide.md) |
+| Worker dispatch | [T3 governed delegation](t3-governed-delegation.md), [Orca governed delegation](orca-governed-delegation.md), [Dot connector](grokbot-dot.md) |
+| Across machines | [fleet sync](fleet-sync.md), [Linux hub quickstart](fleet-hub-linux-quickstart.md) |
+| Limits | [execution model](execution-model.md), [security](security.md) |
+| Optional verification | [verify gate](verify-gate.md), [verify required](verify-required.md), [code intelligence](code-intelligence.md) |
+| MCP servers | [memory MCP tools](agent-plugin.md#tools), [skill registry](skill-registry.md), [technical guide](technical-guide.md#streamable-http-for-the-mcp-servers) |
+| Contributors | [CONTRIBUTING.md](../CONTRIBUTING.md) |
+
+## Kept off the front page
+
+- Terminal demo recordings and decorative illustrations. The README keeps one hero image and a reflection flowchart, and nothing else as chrome
 - JSON receipt dumps and YAML/TOML configuration samples. Short install and verification commands remain in the README
-- Autonomous or "reflective memory learning" claims
+- Claims that memory learns or rewrites itself without review. The "Keep memory useful over time" section describes reflection as proposals, with automatic application only when a Hub is configured and the policy allows it
 - Framing Brigade as a required daemon, hosted memory service, distributed task database, or full autonomous fleet runtime
 - Claiming every Brigade command writes a receipt
 - One-checkout performance snapshots, source line numbers, and outcome scores that become stale as the repository changes
 - The volatile memory-card count from the origin story
 
-## Stable vs 0.32 beta labeling
+## Version labeling
 
-| Line | Meaning |
-| --- | --- |
-| Stable v0.31.0 | Published release `brigade-cli==0.31.0` on PyPI, `@escoffier-labs/brigade@0.31.0` on npm, and `brigadestack` 0.31.0 |
-| Current main / 0.32 beta | Features on origin/main after v0.31.0 and `0.32.0.devYYYYMMDD` wheels. Labeled beside README capabilities and in this docs set |
+The README describes the current release. The [CHANGELOG](../CHANGELOG.md) lists what each version added, and [update channels](update-channels.md) explains stable and beta installs. This map names no version number, so it does not go stale at a release.
