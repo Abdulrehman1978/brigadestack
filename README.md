@@ -44,9 +44,9 @@ The resources available depend on the integration. See [More agent tools](https:
 | A new session starts without the last decision. | The next agent can search the project’s memory cards by topic. |
 | You switch agents halfway through a task. | A handoff tells the next agent where work stopped and what to pick up. |
 | Saved lessons go stale or pile up. | Reflection checks memory cards for duplicates, newer evidence, and conflicting claims. |
-| Several agents or threads are running and nobody is sure which one has which task. | Agents claim a task before starting it, a second claim is refused, and `brigade fleet sessions` lists live sessions with the files each is changing. |
+| Several agents or threads are running and nobody is sure which one has which task. | Agents claim a task before starting it, a second claim is refused, and `brigade fleet sessions --json` lists live sessions with the files each is changing. |
 
-Live sessions need the Fleet Hub, and `brigade fleet sessions` lists them (see [session presence](https://github.com/escoffier-labs/brigadestack/blob/main/docs/fleet-sync.md#interactive-session-presence)). `brigade work brief` warns when another live session is changing the same files, and the warning does not block. `brigade work claim` claims a task in the workspace's task ledger, and a second claim on that task is refused. Across machines, each `brigade run` holds a Fleet Hub claim on its checkout, and `brigade fleet claims` lists those claims (see [claims](https://github.com/escoffier-labs/brigadestack/blob/main/docs/fleet-sync.md#phase-4-claims)).
+Live sessions from Claude Code, Codex or T3 Code, and Cursor need the Fleet Hub, and `brigade fleet sessions` lists them (see [session presence](https://github.com/escoffier-labs/brigadestack/blob/main/docs/fleet-sync.md#interactive-session-presence)). `brigade work brief` warns when another live session is changing the same files, and the warning does not block. `brigade work claim` claims a task in the workspace's task ledger, and a second claim on that task is refused. Across machines, each `brigade run` claims its checkout on the Fleet Hub when one is configured, and `brigade fleet claims` lists those claims (see [claims](https://github.com/escoffier-labs/brigadestack/blob/main/docs/fleet-sync.md#phase-4-claims)).
 
 ## How it works
 
