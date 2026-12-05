@@ -1,1 +1,0 @@
-- Code comments, docstrings and help text now use US spelling. Identifiers, state values and output keys are unchanged.

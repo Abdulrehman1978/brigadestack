@@ -1,1 +1,0 @@
-- `brigade memory care backfill --apply` now writes its receipt when it skips every card as unsafe, so the skip count is recorded there as documented.
