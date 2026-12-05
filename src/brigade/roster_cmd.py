@@ -16,6 +16,7 @@ from . import seat_health
 from . import templates
 
 from . import toml_format
+from .station import CheckStatus
 
 DEFAULT_ROSTER_REL = ".brigade/roster.toml"
 
@@ -338,7 +339,7 @@ def init(
     return 0
 
 
-def _doctor_health_status(result: seat_health.SeatHealthResult) -> str:
+def _doctor_health_status(result: seat_health.SeatHealthResult) -> CheckStatus:
     """Healthy seats stay OK. Expected incomplete probes stay INFO; real failures stay WARN."""
     if result.status == "healthy":
         return doctor_mod.OK
