@@ -1719,6 +1719,10 @@ def _index_pending_receipts(
         receipt_replay.record_replay(target, state, engine, result, kind=kind)
     if import_failed:
         payload["message"] = "miseledger indexing: import failed (receipts pending)"
+        if timed_out and repair is None:
+            payload["message"] += (
+                f" The import timed out. Indexing retries automatically on later runs. {receipt_replay.MANUAL_RETRY}"
+            )
         if repair is not None:
             payload["reason"] = receipt_replay.OUTDATED
             payload["repair"] = repair

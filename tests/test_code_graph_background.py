@@ -315,6 +315,7 @@ def test_ready_graph_ignores_old_exit_and_observes_without_git(
 
     assert delta["status"] == "sync_failed"
     assert "background_refresh_last_exit" not in delta
+    assert "brigade code sync" not in delta["summary"]
     assert localio.read_json_dict(reservation) == old_claim
     assert lock.with_suffix(".exit.json").exists() is has_old_exit
 
@@ -996,3 +997,4 @@ def test_verify_snapshot_sqlite_error_after_sync_timeout(tmp_path, monkeypatch, 
     assert result["status"] == "sync_timed_out"
     assert result["stale_graph_used"]
     assert launches == [str(binary)]
+    assert "brigade code sync --target ." in result["summary"]
