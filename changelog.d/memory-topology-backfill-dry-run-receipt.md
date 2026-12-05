@@ -1,0 +1,1 @@
+- `brigade memory topology` no longer reports a dry-run backfill as the latest backfill receipt. A target whose only backfill receipt is `dry-run-mapping.json` now shows that evidence as missing, and a stamped apply receipt is no longer hidden by it.
