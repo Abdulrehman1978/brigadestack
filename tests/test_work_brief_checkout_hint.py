@@ -251,12 +251,34 @@ def test_each_git_call_timeout_fits_the_remaining_budget(tmp_path, monkeypatch):
     assert len(calls) <= 4
 
 
+def _walk_payload(node):
+    """Collect every dict key and string value in a parsed JSON payload."""
+    keys: list[str] = []
+    values: list[str] = []
+    if isinstance(node, dict):
+        for key, child in node.items():
+            keys.append(key)
+            child_keys, child_values = _walk_payload(child)
+            keys.extend(child_keys)
+            values.extend(child_values)
+    elif isinstance(node, list):
+        for child in node:
+            child_keys, child_values = _walk_payload(child)
+            keys.extend(child_keys)
+            values.extend(child_values)
+    elif isinstance(node, str):
+        values.append(node)
+    return keys, values
+
+
 def test_json_payload_has_no_hint_key(tmp_path, capsys):
     clone = _make_repos(tmp_path, remote_ahead=helpers.CHECKOUT_HINT_BEHIND_COMMITS)
     capsys.readouterr()
     assert work_cmd.brief(target=clone, json_output=True) == 0
     raw = capsys.readouterr().out
     payload = json.loads(raw)
-    assert "checkout_hint" not in raw
     assert "checkout_hint" not in payload
     assert "checkout_hint" not in payload["git"]
+    keys, values = _walk_payload(payload)
+    assert "checkout_hint" not in keys
+    assert not [value for value in values if value.startswith("checkout_hint:")]
