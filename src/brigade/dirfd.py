@@ -67,7 +67,7 @@ def directory_flags(*, nofollow: bool = True) -> int:
     Fail-closed on platforms without ``O_DIRECTORY`` (Windows has neither
     ``O_DIRECTORY`` nor ``O_NOFOLLOW``): raises the module's typed
     :func:`unavailable` ``OSError`` instead of ``AttributeError`` so callers
-    can map it to their own error type. POSIX behaviour is unchanged.
+    can map it to their own error type. POSIX behavior is unchanged.
     """
     o_directory = getattr(os, "O_DIRECTORY", 0)
     o_nofollow = getattr(os, "O_NOFOLLOW", 0)

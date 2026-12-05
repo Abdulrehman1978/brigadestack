@@ -75,7 +75,7 @@ _IDLE_RANK = len(BUCKET_RANK)
 
 @dataclass(frozen=True)
 class DashboardQuery:
-    """Sanitised view of the dashboard's query string."""
+    """Sanitized view of the dashboard's query string."""
 
     view: str = DEFAULT_VIEW
     sort: str = DEFAULT_SORT

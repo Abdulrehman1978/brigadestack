@@ -698,7 +698,7 @@ def strip_for_export(run_dir: Path) -> None:
 
 
 def assert_export_safe(root: Path) -> None:
-    """Archive/evidence builders refuse bodies, even falsely labelled metadata."""
+    """Archive/evidence builders refuse bodies, even falsely labeled metadata."""
     try:
         with store.directory(root) as parent:
             if dirfd.child_names(parent, 1):

@@ -621,7 +621,7 @@ def stop_hub(hub: Hub) -> None:
     """Stop the hub's whole process group, even when a `--hub-cmd` launcher already exited.
 
     A launcher can start the real server and return, or the server can ignore
-    SIGTERM; either way the group is signalled, then killed if members remain.
+    SIGTERM; either way the group is signaled, then killed if members remain.
     """
     process = hub.process
     if process is not None:

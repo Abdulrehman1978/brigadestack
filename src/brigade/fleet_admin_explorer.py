@@ -67,7 +67,7 @@ def tone(text: str) -> str:
 
 
 def pill(text: str, kind: str = "") -> str:
-    """A small status pill. Colour follows the status word unless *kind* (warn/ok/muted) is given."""
+    """A small status pill. Color follows the status word unless *kind* (warn/ok/muted) is given."""
     return (
         f'<span class="pill pill--{kind if kind in {"warn", "ok", "muted"} else tone(text)}">{html.escape(text)}</span>'
     )

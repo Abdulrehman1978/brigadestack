@@ -20,7 +20,7 @@ need none of that. The stdio transport answers ``server/discover`` with
 reject the stateless reply, but fall back to ``initialize`` on that error. A station can add capabilities and JSON-RPC methods (for
 example MCP Events) through ``McpExtension`` without touching this module.
 
-Both transports honour ``notifications/cancelled``: a running call is signalled
+Both transports honor ``notifications/cancelled``: a running call is signaled
 through ``current_cancellation()`` and answered with error ``-32800`` instead of
 a result, so a station's long wait can stop opening new work for a caller that
 has gone away.
@@ -424,7 +424,7 @@ class _StdioItem:
 
 
 def _read_stdio(stream: Any, pending: queue.Queue[_StdioItem], registry: CancellationRegistry) -> None:
-    """Read stdin for ``serve_stdio``, signalling cancellations as they arrive.
+    """Read stdin for ``serve_stdio``, signaling cancellations as they arrive.
 
     The loop thread cannot read stdin while it runs a tool call, so this thread
     reads ahead and hands messages over. Only an id-less

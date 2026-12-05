@@ -31,7 +31,7 @@ LEARNING_IMPORT_SOURCES = {
 
 # Importer for the structured `.learnings/` markdown log format that some
 # operator workflows already keep on disk. Each entry is a level-two heading
-# carrying a typed id (ERR/LRN/FEAT), followed by labelled fields and prose
+# carrying a typed id (ERR/LRN/FEAT), followed by labeled fields and prose
 # sections. The importer reads those entries and proposes one local work-import
 # per entry so historical logs are not stranded. It never edits the log files
 # and never writes canonical memory.
