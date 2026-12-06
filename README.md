@@ -212,6 +212,7 @@ See [verification modes and receipts](docs/verify-gate.md) for recording checks,
   <a href="https://github.com/ArnabTechiee"><img src="https://github.com/ArnabTechiee.png?size=128" width="64" height="64" alt="ArnabTechiee"></a>
   <a href="https://github.com/Adityakg05"><img src="https://github.com/Adityakg05.png?size=128" width="64" height="64" alt="Adityakg05"></a>
   <a href="https://github.com/niksam11"><img src="https://github.com/niksam11.png?size=128" width="64" height="64" alt="niksam11"></a>
+  <a href="https://github.com/abhijitshyamal005"><img src="https://github.com/abhijitshyamal005.png?size=128" width="64" height="64" alt="abhijitshyamal005"></a>
 </p>
 
 <p align="center">
