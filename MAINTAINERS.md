@@ -26,7 +26,7 @@ Brigade is early-stage open-source infrastructure. The repository is public, MIT
 
 When a first-time contributor's pull request merges to `main`:
 
-1. Post one welcome comment on the merged pull request. Name one specific thing their change does, link the [open good first issues](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-humans%20label%3A%22good%20first%20issue%22), and add at most one line saying a star helps other people find the project if it is useful to them. Wait for the merge before posting it. A returning contributor gets a short, specific thanks and no star line.
+1. Post one welcome comment on the merged pull request. Name one specific thing their change does, link the [open good first issues](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-contributors%20label%3A%22good%20first%20issue%22), and add at most one line saying a star helps other people find the project if it is useful to them. Wait for the merge before posting it. A returning contributor gets a short, specific thanks and no star line.
 2. Add their square to the `## Contributors` section of `README.md`. Copy the form of an existing line and append it in merge order. People credited only through a `Co-authored-by` trailer count. Bots and agent accounts do not.
 
 Several squares can share one small README pull request, but nobody waits more than a week for theirs.
