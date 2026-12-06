@@ -128,10 +128,10 @@ The search returns `memory/cards/payments-retry-policy.md`. Codex can read the c
 
 ## Contributing
 
-Start with a reserved issue and follow the [contributor guide](CONTRIBUTING.md#your-first-pr). These issues are for human contributors, including people working with coding agents. Comment on an issue to claim it or ask a question.
+Start with a reserved issue and follow the [contributor guide](CONTRIBUTING.md#your-first-pr). These issues are left for outside contributors, with or without coding agents. Comment on an issue to claim it or ask a question.
 
-- [Good first issues](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-humans%20label%3A%22good%20first%20issue%22)
-- [Help wanted](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-humans%20label%3A%22help%20wanted%22)
+- [Good first issues](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-contributors%20label%3A%22good%20first%20issue%22)
+- [Help wanted](https://github.com/escoffier-labs/brigadestack/issues?q=is%3Aissue%20is%3Aopen%20label%3Areserved-for-contributors%20label%3A%22help%20wanted%22)
 
 ## Keep memory useful over time
 
