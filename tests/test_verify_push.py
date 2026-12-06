@@ -222,7 +222,7 @@ def test_commit_changes_verified_tree(push_repo, capsys):
     _commit(push_repo)
     code, result = _single(push_repo, capsys)
     assert (code, result["status"]) == (1, "missing_receipt")
-    assert "tests/test_example.py" in result["remedy"]
+    assert verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER in result["remedy"]
     assert "brigade work verify required --worktree" in result["remedy"]
 
 
@@ -538,7 +538,7 @@ def test_rejects_ineligible_command(push_repo, capsys, argv, passed, reason):
     code, result = _single(push_repo, capsys)
     assert (code, result["status"]) == (1, "rejected")
     assert reason in result["reason"]
-    assert json.dumps([*PREFIX, "tests/test_example.py"]) in result["remedy"]
+    assert json.dumps([*PREFIX, verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER]) in result["remedy"]
 
 
 def test_rejection_prefers_latest_required_check(push_repo, capsys):
@@ -1976,3 +1976,23 @@ def test_declared_env_assignment_is_ambiguous():
     invocation = verify_push._Invocation()
     assert verify_push._required_identity(prefix, prefix, windows=False, invocation=invocation) == "ambiguous"
     assert invocation.variables == {"PY"}
+
+
+def test_remedy_without_declaration_shows_command_placeholder(tmp_path):
+    policy = verify_gate._GatePolicy("audit_only", "audit_only")
+    plain = verify_push._remedy(tmp_path, policy, {})
+    fresh = verify_push._remedy(tmp_path, policy, {}, fresh=True)
+    assert plain.endswith(" --command '<your test command>'")
+    assert fresh == plain + " --no-reuse"
+    assert "tests/test_example.py" not in plain
+    assert "--argv-json" not in plain
+
+
+def test_remedy_with_declaration_shows_prefix_and_placeholder(tmp_path):
+    policy = verify_gate._GatePolicy("required_check", "ok", tuple(PREFIX), needs_arguments=True)
+    remedy = verify_push._remedy(tmp_path, policy, {})
+    assert json.dumps([*PREFIX, verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER]) in remedy
+    assert "brigade work verify required --worktree" in remedy
+    planned = verify_push._remedy(tmp_path, policy, {}, argv=[*PREFIX, "tests/test_real.py"])
+    assert json.dumps([*PREFIX, "tests/test_real.py"]) in planned
+    assert verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER not in planned

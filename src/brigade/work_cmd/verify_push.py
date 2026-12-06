@@ -501,7 +501,13 @@ def _remedy(
         prefix = policy.argv_prefix
         if len(argv) > len(prefix) and tuple(argv[: len(prefix)]) == prefix:
             return render(argv) + (" --no-reuse" if fresh else "")
-    command = render(verify_gate._suggested_argv(policy))
+    if policy.mode != "required_check":
+        command = (
+            f"brigade work verify run --target {push_gate_display.shell_arg(str(target))} "
+            f"--command {push_gate_display.shell_arg(verify_gate.NO_DECLARATION_COMMAND)}"
+        )
+    else:
+        command = render(verify_gate._suggested_argv(policy))
     if fresh:
         command += " --no-reuse"
     if policy.needs_arguments:
