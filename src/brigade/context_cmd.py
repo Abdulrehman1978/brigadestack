@@ -73,7 +73,7 @@ def _parse_iso_datetime(value: object) -> datetime | None:
 
 def _short(text: object, limit: int = 160) -> str:
     value = " ".join(str(text or "").split())
-    return value if len(value) <= limit else value[: limit - 1].rstrip() + "..."
+    return value if len(value) <= limit else value[: limit - 3].rstrip() + "..."
 
 
 def _doc_summary(target: Path) -> list[dict[str, Any]]:
