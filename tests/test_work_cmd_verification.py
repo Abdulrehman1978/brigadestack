@@ -3171,7 +3171,10 @@ def test_work_closeout_required_check(tmp_path, closeout_check, capsys, monkeypa
         assert reason in blocker
         command = shlex.split(blocker.split("`")[1])
         assert command[command.index("--target") + 1] == str(tmp_path)
-        assert json.loads(command[command.index("--argv-json") + 1]) == [*expected_prefix, "tests/test_example.py"]
+        assert json.loads(command[command.index("--argv-json") + 1]) == [
+            *expected_prefix,
+            verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER,
+        ]
 
 
 @pytest.mark.parametrize(
@@ -3308,7 +3311,10 @@ def test_work_closeout_enforces_fallback_declaration(tmp_path, closeout_check, c
     (blocker,) = json.loads(capsys.readouterr().out)["blockers"]
     assert "did not run the required check" in blocker
     command = shlex.split(blocker.split("`")[1])
-    assert json.loads(command[command.index("--argv-json") + 1]) == [*prefix, "tests/test_example.py"]
+    assert json.loads(command[command.index("--argv-json") + 1]) == [
+        *prefix,
+        verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER,
+    ]
 
 
 def test_work_closeout_accepts_manifest_under_required_check(tmp_path, closeout_check, capsys):

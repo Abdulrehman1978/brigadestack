@@ -251,7 +251,7 @@ def test_shallow_clone_uses_default_branch_tip(repo, valid):
     if valid:
         _verdict(receipt, "required_check", False, "not_the_required_check")
         assert receipt["gating"]["base_commit"] == tip
-        assert gate.command() == PREFIX + ["tests/test_example.py"]
+        assert gate.command() == PREFIX + [verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER]
     else:
         _verdict(receipt, "unresolved", False, "declaration_invalid")
         assert DECLARATION in gate.block_guidance("", None)
@@ -480,7 +480,7 @@ def test_stop_guidance_round_trips_argv(repo, monkeypatch):
     command = reason.split("`")[1]
     words = shlex.split(command)
     assert "POSIX shell" in reason
-    assert json.loads(words[words.index("--argv-json") + 1]) == prefix + ["tests/test_example.py"]
+    assert json.loads(words[words.index("--argv-json") + 1]) == prefix + [verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER]
 
 
 @pytest.mark.parametrize(
@@ -563,3 +563,19 @@ def test_policy_source_change_invalidates_same_declaration(repo, monkeypatch, ca
     assert "reused_from" not in rerun
     assert rerun["gating"]["declaration_sha256"] == first["gating"]["declaration_sha256"]
     assert "fallback_source" not in rerun["gating"]
+
+
+def test_stop_guidance_without_declaration_shows_command_placeholder(repo, monkeypatch):
+    _commit(repo)
+    stop, _ = _start(repo, monkeypatch)
+    reason = runtime.handle_payload("Stop", stop)["reason"]
+    assert "--command '<your test command>'" in reason
+    assert "tests/test_example.py" not in reason
+    assert verify_gate.StopGate(repo).command() == verify_gate.NO_DECLARATION_COMMAND
+
+
+def test_suggested_argv_uses_placeholder_only_when_arguments_are_needed():
+    needs = verify_gate._GatePolicy("required_check", "ok", tuple(PREFIX), needs_arguments=True)
+    bare = verify_gate._GatePolicy("required_check", "ok", tuple(PREFIX))
+    assert verify_gate._suggested_argv(needs) == [*PREFIX, verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER]
+    assert verify_gate._suggested_argv(bare) == PREFIX

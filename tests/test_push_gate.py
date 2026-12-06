@@ -18,7 +18,7 @@ import pytest
 
 from brigade import doctor
 from brigade.cli import main
-from brigade.work_cmd import push_gate, push_gate_hook, verify_push
+from brigade.work_cmd import push_gate, push_gate_hook, verify_gate, verify_push
 from tests._home import set_home
 from tests.test_pre_push_hook import HELPER_TIMEOUT_SECONDS, _hook_shell
 from tests.test_verify_push import (
@@ -519,7 +519,7 @@ def test_evaluator_failure_is_a_gate_error(push_repo, monkeypatch, failure):
     [
         ("missing", "missing_receipt", "No local verification receipt matches this tree."),
         ("unrelated", "rejected", "required check"),
-        ("empty-pytest", "rejected", "tests"),
+        ("empty-pytest", "rejected", "did not complete successfully"),
         ("scan-cap", "indeterminate", "receipt scan reached its limit"),
         ("deadline", "gate_error", "two-second time limit"),
         ("crash", "gate_error", "could not evaluate verification receipts"),
@@ -580,7 +580,7 @@ def test_hook_mode_verdicts(push_repo, monkeypatch, capsys, mode, case, result, 
             repair = next(line for line in err.splitlines() if line.startswith("brigade work verify run "))
             argv = shlex.split(repair)
             assert argv[:4] == ["brigade", "work", "verify", "run"]
-            assert json.loads(argv[argv.index("--argv-json") + 1])[-1] == "tests/test_example.py"
+            assert json.loads(argv[argv.index("--argv-json") + 1])[-1] == verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER
 
 
 @pytest.mark.parametrize(("mode", "block"), [("warn", False), ("enforce", True)])

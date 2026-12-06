@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from brigade.cli import main
-from brigade.work_cmd import push_gate_display, push_gate_hook
+from brigade.work_cmd import push_gate_display, push_gate_hook, verify_gate
 from tests.test_pre_push_hook import HELPER_TIMEOUT_SECONDS
 from tests.test_verify_push import (
     CHECK_ENV_NAMES,
@@ -321,7 +321,7 @@ def test_wrapped_or_aliased_required_check_in_real_push(
         ) in pushed.stderr
         remedy = (
             f"brigade work verify run --target {push_gate_display.shell_arg(str(push_repo))} "
-            f"--argv-json {push_gate_display.shell_arg(json.dumps([*argv[:2], 'tests/test_example.py']))} --no-reuse"
+            f"--argv-json {push_gate_display.shell_arg(json.dumps([*argv[:2], verify_gate.REQUIRED_TEST_FILES_PLACEHOLDER]))} --no-reuse"
         )
         assert remedy in pushed.stderr
 
