@@ -402,8 +402,8 @@ phone over Tailscale:
 
 - `GET /` and `GET /view/machines` — one card per observed `node_id` (never a
   hardcoded host list): live run count, when the hub last heard from it, the
-  claims it holds, and a table of its runs (run, repo, seat/harness, state,
-  elapsed, last event).
+  claims it holds, a GitHub Actions runners section, and a table of its
+  Brigade runs (run, repo, seat/harness, state, elapsed, last event).
 - `GET /view/repos` — one row per observed repo: where it is running (node,
   seat/harness, state, elapsed), its claim (owner node, conductor, TTL
   remaining), its last outcome, and neutral `parallel activity` details when
@@ -435,6 +435,41 @@ phone over Tailscale:
   never authorizes a JSON API or an HTML mutation, even with valid CSRF and
   Origin headers. CLI edits remain available through `fleet models set`,
   `fleet preference set` and `fleet policy` commands.
+
+### GitHub Actions runner telemetry
+
+The Machines board shows runner samples for machines already visible to the
+reader. A node collector uses an operator-approved list of install paths and
+service units and samples those runners every 60 seconds. The Hub accepts
+samples only through authenticated `brigade fleet policy observe` telemetry
+and attributes them to the configured node bound to the bearer credential.
+
+- **Idle** means the runner reports that it is connected and has no active job.
+- **Busy** means the runner reports an active job. The board shows the runner
+  name, repository, workflow, job name, run ID and run link only when the CI
+  board has confirmed the repository is public. Otherwise, the runner entry
+  shows only **Busy** and its tooltip. The Hub keeps these details out of the
+  policy JSON responses.
+- **Offline** requires an inactive or failed service or an explicit
+  disconnected reading.
+- **Stale** means the sample is more than five minutes old.
+- **Unknown** means the state or timestamp could not be determined, including
+  a sample more than five seconds ahead of the Hub clock.
+- **No runner reported** means the node supplied no runner samples. Silence
+  and failed telemetry never establish that a runner is offline.
+
+The optional `github_runners` field accepts up to eight runner records per
+snapshot. Each record has a `name`, a positive integer or null `agent_id`,
+a `service_state` (`active`, `inactive`, `failed` or `unknown`), booleans or
+nulls for `connected` and `busy`, and a UTC ISO 8601 `sampled_at`. The name
+uses up to 128 ASCII letters, digits, spaces, dots, underscores, slashes and
+hyphens and begins with a letter or digit. An optional `job` has a GitHub
+`repository` in `owner/name` form, `workflow` and `name` strings up to 128
+characters without control characters, a positive integer `run_id`, and a
+`run_url` of the form `https://github.com/owner/name/actions/runs/<run_id>`.
+The URL must match the repository and run ID. Unknown fields are ignored.
+Invalid jobs lose their details. Invalid runner records and oversized lists
+are discarded without rejecting the machine snapshot.
 
 ### Browser enrollment and lost-device revocation
 

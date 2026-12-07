@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlencode
 from . import fleet_command_deck
 from .fleet_center_links import render_center_link
 from .fleet_command_deck import is_terminal_state
+from .fleet_machine_runners import RunnerDisplay, render_runners
 
 REFRESH_SECONDS = 10
 MACHINE_CARD_LIMIT = 200
@@ -548,6 +549,7 @@ def _machine_card(
     unread_count: int = 0,
     truncated_history: bool = False,
     center_url: str | None = None,
+    runners: list[RunnerDisplay] | None = None,
 ) -> str:
     last_seen = _parse_stamp((node_info or {}).get("last_received_at"))
     last_age = (now - last_seen).total_seconds() if last_seen is not None else None
@@ -577,7 +579,7 @@ def _machine_card(
         f'<h2 class="machine-card-title" title="{esc(node_id)}">{esc(short_node(node_id))}</h2>'
         f'<div class="machine-card-line">{esc(" · ".join(meta))}{center_html}</div>'
         f"{_count_strip(rows)}</div></header>"
-        f"{holds}{history_note}{table}</article>"
+        f"{render_runners(runners or [])}{holds}{history_note}{table}</article>"
     )
 
 
@@ -656,6 +658,7 @@ def _machine_board(
     complete_base_node_ids: set[str] | None = None,
     truncated_node_ids: set[str] | None = None,
     center_urls: dict[str, str] | None = None,
+    runners: dict[str, list[RunnerDisplay]] | None = None,
 ) -> str:
     info = {str(node.get("node_id") or ""): node for node in nodes}
     by_node: dict[str, list[RunRow]] = {}
@@ -687,6 +690,7 @@ def _machine_board(
                 unread_count=unread_counts.get(node_id, 0),
                 truncated_history=node_id in (truncated_node_ids or set()),
                 center_url=(center_urls or {}).get(node_id),
+                runners=(runners or {}).get(node_id),
             )
         )
     if not cards:
@@ -843,6 +847,7 @@ def render_page(
     complete_base_node_ids: set[str] | None = None,
     truncated_node_ids: set[str] | None = None,
     center_urls: dict[str, str] | None = None,
+    runners: dict[str, list[RunnerDisplay]] | None = None,
 ) -> str:
     """Render the full dashboard document for one board.
 
@@ -877,6 +882,7 @@ def render_page(
             complete_base_node_ids=complete_base_node_ids,
             truncated_node_ids=truncated_node_ids,
             center_urls=center_urls,
+            runners=runners,
         )
         board += _agent_board(agent_unread_counts or {}, agent_unread_more)
         title = "Fleet: Machines"

@@ -1,0 +1,1 @@
+- Show GitHub Actions runner status on Machines cards. Busy runners show job details only for repositories confirmed public by the CI board.
