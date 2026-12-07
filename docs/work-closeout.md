@@ -33,7 +33,11 @@ stores stdout, stderr, and the receipt under the following directory.
 
 For ad hoc commands, Brigade can reuse a passing receipt for the same command
 and exact tree even if other checks ran in between. Reuse looks back through
-at most 64 local receipts. The newest receipt can continue a reuse chain.
+the local directory names and reads at most 64 receipt payloads. An unreadable
+receipt stops reuse within its start second and all earlier seconds. Brigade
+runs the command if legacy names or a tie at the cutoff prevent it from
+identifying a match within the budget. An identifiable newest receipt can
+continue a reuse chain.
 When looking further back, Brigade uses an executed run as the source. A newer
 failure or intake refusal for the same command and tree blocks an older pass.
 

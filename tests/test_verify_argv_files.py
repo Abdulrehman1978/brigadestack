@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
+from uuid import UUID
 
 import pytest
 
@@ -280,5 +282,51 @@ def test_interleaved_reuse_respects_receipt_scan_bound(verify_target, monkeypatc
     assert verification.verify_run(target=verify_target, commands=[command]) == 0
     assert verification.verify_run(target=verify_target, commands=[["echo", "one"]]) == 0
     assert verification.verify_run(target=verify_target, commands=[["echo", "two"]]) == 0
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    assert "reused_from" not in verification._latest_verify_receipt(verify_target)
+
+
+@pytest.mark.parametrize(
+    ("bad_second", "pass_second", "newest_unrelated", "expect_reuse"),
+    [(2, 1, True, False), (1, 1, True, False), (1, 2, False, True)],
+    ids=["intervening-unreadable", "same-second-unreadable", "newest-pass"],
+)
+def test_unreadable_receipt_limits_reuse(
+    verify_target, monkeypatch, bad_second, pass_second, newest_unrelated, expect_reuse
+):
+    command = ["true"]
+    with monkeypatch.context() as clock:
+        clock.setattr(
+            verification.helpers, "_now", lambda: datetime(2026, 1, 1, 0, 0, pass_second, tzinfo=timezone.utc)
+        )
+        clock.setattr(verification, "uuid4", lambda: UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"))
+        assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    source = verification._latest_verify_receipt(verify_target)
+    root = verification.helpers._verify_runs_root(verify_target)
+    broken = root / f"20260101-00000{bad_second}-work-verify-000000"
+    broken.mkdir()
+    (broken / "receipt.json").write_text('{"status":"failed",')
+    if newest_unrelated:
+        assert verification.verify_run(target=verify_target, commands=[["echo", "unrelated"]]) == 0
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    result = verification._latest_verify_receipt(verify_target)
+    assert result.get("reused_from") == (source["run_id"] if expect_reuse else None)
+
+
+@pytest.mark.parametrize("legacy", [True, False], ids=["legacy-name", "cutoff-second"])
+def test_ambiguous_receipt_window_executes(verify_target, monkeypatch, legacy):
+    from brigade.work_cmd import verify_argv_files
+
+    monkeypatch.setattr(verify_argv_files, "MAX_REUSE_RECEIPTS", 2)
+    command = ["true"]
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    source = verification._latest_verify_receipt(verify_target)
+    root = verification.helpers._verify_runs_root(verify_target)
+    prefix, suffix = source["run_id"].rsplit("-", 1)
+    for index in (1, 2):
+        name = "legacy" if legacy and index == 1 else f"{prefix}-{int(suffix, 16) ^ index:06x}"
+        directory = root / name
+        directory.mkdir()
+        (directory / "receipt.json").write_text(json.dumps({**source, "started_at": "2000-01-01"}))
     assert verification.verify_run(target=verify_target, commands=[command]) == 0
     assert "reused_from" not in verification._latest_verify_receipt(verify_target)

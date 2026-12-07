@@ -55,9 +55,15 @@ def _recent_receipts(target: Path) -> Iterator[dict[str, Any]]:
         # Omit that whole group so an unread failure cannot hide behind a pass.
         names = [name for name in names if name[:15] != boundary_second]
     for _, group in groupby(names, key=lambda name: "" if legacy else name[:15]):
-        receipts = (verification._verify_read_receipt(root / name) for name in group)
+        receipts = []
+        for name in group:
+            receipt = verification._verify_read_receipt(root / name)
+            if receipt is None:
+                # Its command and position within this group are unknown.
+                return
+            receipts.append(receipt)
         yield from sorted(
-            (receipt for receipt in receipts if receipt is not None),
+            receipts,
             key=lambda receipt: str(receipt.get("started_at") or receipt.get("run_id") or ""),
             reverse=True,
         )
