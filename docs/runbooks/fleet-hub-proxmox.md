@@ -577,7 +577,7 @@ systemctl start brigade-fleet-backup.timer
 
 ## 9. Compact the event journal (optional)
 
-The classic boards (`/view/machines`, `/view/repos`) refresh about every 10s and now read a latest-state-per-run page: terminal history is windowed to 24h unless `all=1`, and each page is LIMITed. That keeps render cost flat as the journal grows. The events table itself is still an append-only log. Dashboard GET handlers never delete rows.
+The classic boards (`/view/machines`, `/view/repos`) refresh about every 10s and read a bounded page of the latest state per run. The default history window is 24 hours, and `all=1` includes older runs. The Machines board also reads the latest event receipt for each displayed machine from the full event journal to calculate freshness. The events table is an append-only log. Dashboard GET handlers never delete rows.
 
 If the SQLite file is still larger than you want, prune events older than N days as a planned maintenance step after a backup (section 8). Stop or briefly idle writers if you can; WAL mode allows a live delete, but take the backup first.
 

@@ -400,10 +400,12 @@ Hub-served Fleet dashboard (`src/brigade/fleet_dashboard.py`, routed by
 `fleet_hub.py`), so the fleet view is a page you leave open or check from a
 phone over Tailscale:
 
-- `GET /` and `GET /view/machines` — one card per observed `node_id` (never a
-  hardcoded host list): live run count, when the hub last heard from it, the
-  claims it holds, and a table of its runs (run, repo, seat/harness, state,
-  elapsed, last event).
+- `GET /view/machines` shows each machine's live run count, held claims, run
+  history, and Brigade event freshness. Freshness uses the latest event the
+  hub received for that machine, including events outside the displayed run
+  history. An event received at most 30 minutes ago is recent. More than 30
+  minutes is quiet. A missing, invalid, or future timestamp is unknown. The
+  quiet count covers the displayed machines and marks when filters are active.
 - `GET /view/repos` — one row per observed repo: where it is running (node,
   seat/harness, state, elapsed), its claim (owner node, conductor, TTL
   remaining), its last outcome, and neutral `parallel activity` details when

@@ -881,6 +881,138 @@ def make_handler(
                     if self._authorized() and view == "machines"
                     else ({}, False)
                 )
+                if fleet_hub_api_http.read_expired(deadline):
+                    fleet_hub_api_http.send_read_timeout(self)
+                    return
+                next_page_offset = fleet_hub_status.next_board_offset(board.offset, board.limit)
+                more_href = (
+                    _board_more_href(path, params, next_offset=next_page_offset)
+                    if board.more and next_page_offset is not None
+                    else None
+                )
+                unread_offset = fleet_hub_status.clamp_board_offset(params.get("unread_offset", ["0"])[0])
+                unread_only_page = params.get("unread_only", [""])[0] == "1"
+                claim_offset = fleet_hub_status.clamp_board_offset(params.get("claim_offset", ["0"])[0])
+                claim_only_page = params.get("claim_only", [""])[0] == "1"
+                render_runs = board.runs
+                render_claims = claims
+                render_nodes = nodes
+                render_started_at = started_at
+                render_unread_counts = unread_counts
+                render_unread_exclusions = complete_base_node_ids
+                if view == "machines":
+                    assert query_model is not None
+                    page_rows = fleet_dashboard.filter_rows(
+                        fleet_dashboard.build_rows(board.runs, started_at, now=current), query_model
+                    )
+                    page_claims = fleet_dashboard.build_claims(claims, now=current)
+                    event_node_ids = fleet_dashboard._machine_base_node_ids(page_rows, nodes, [], query_model)
+                    complete_claim_node_ids = fleet_dashboard._machine_base_node_ids([], [], page_claims, query_model)
+                    claim_only_ids = sorted(complete_claim_node_ids - complete_base_node_ids)
+                    excluded_node_ids = (
+                        fleet_dashboard._machine_unread_exclusions(query_model, event_node_ids, complete_base_node_ids)
+                        | complete_claim_node_ids
+                    )
+                    unread_ids = fleet_dashboard._machine_unread_candidates(
+                        query_model, unread_counts, excluded_node_ids=excluded_node_ids
+                    )
+                    maximum = fleet_hub_status.BOARD_OFFSET_MAX
+                    unread_exhausted = unread_offset == maximum and params.get("unread_exhausted") == ["1"]
+                    claim_exhausted = claim_offset == maximum and params.get("claim_exhausted") == ["1"]
+                    room = (
+                        fleet_dashboard.MACHINE_CARD_LIMIT
+                        if claim_only_page or unread_only_page
+                        else max(0, fleet_dashboard.MACHINE_CARD_LIMIT - len(event_node_ids))
+                    )
+                    claim_ids: list[str] = []
+                    if not claim_exhausted and (
+                        claim_only_page
+                        or (
+                            not board.more
+                            and not unread_only_page
+                            and (unread_exhausted or unread_offset >= len(unread_ids))
+                        )
+                    ):
+                        claim_ids = claim_only_ids[claim_offset : _board_card_page_end(claim_offset, room)]
+                    unread_consumed = 0
+                    if claim_only_page:
+                        render_runs = []
+                        render_nodes = []
+                        render_started_at = {}
+                        render_claims = [claim for claim in claims if claim.get("owner_node") in claim_ids]
+                        render_unread_counts = {
+                            node_id: unread_counts[node_id] for node_id in claim_ids if node_id in unread_counts
+                        }
+                    else:
+                        rendered_node_ids = event_node_ids | set(claim_ids)
+                        render_claims = [claim for claim in claims if claim.get("owner_node") in rendered_node_ids]
+                        render_unread_counts = {
+                            node_id: count
+                            for node_id, count in unread_counts.items()
+                            if node_id not in complete_claim_node_ids or node_id in rendered_node_ids
+                        }
+                        unread_room = max(0, room - len(claim_ids))
+                        unread_end = _board_card_page_end(unread_offset, unread_room)
+                        if not unread_exhausted:
+                            unread_consumed = len(unread_ids[unread_offset:unread_end])
+                        # Restrict the renderer's unread candidates without hiding badge counts.
+                        if unread_exhausted:
+                            render_unread_exclusions = complete_base_node_ids | set(unread_ids)
+                        elif unread_end < unread_offset + unread_room:
+                            render_unread_exclusions = complete_base_node_ids | set(unread_ids[unread_end:])
+
+                    unread_exhausted |= unread_offset == maximum and (unread_only_page or unread_consumed > 0)
+                    claim_exhausted |= claim_offset == maximum and (claim_only_page or bool(claim_ids))
+                    next_unread_offset = min(unread_offset + unread_consumed, maximum)
+                    next_claim_offset = min(claim_offset + len(claim_ids), maximum)
+                    unread_more = not unread_exhausted and next_unread_offset < len(unread_ids)
+                    claim_more = not claim_exhausted and next_claim_offset < len(claim_only_ids)
+                    next_claim_only = claim_more and (claim_only_page or not unread_more)
+                    next_unread_only = unread_more and not next_claim_only
+                    following_offset = board.offset if next_unread_only or next_claim_only else next_page_offset
+                    link_params = {
+                        key: values
+                        for key, values in params.items()
+                        if key not in ("unread_exhausted", "claim_exhausted")
+                    }
+                    if unread_exhausted:
+                        link_params["unread_exhausted"] = ["1"]
+                    if claim_exhausted:
+                        link_params["claim_exhausted"] = ["1"]
+                    more_href = (
+                        _board_more_href(
+                            path,
+                            link_params,
+                            next_offset=following_offset,
+                            unread_offset=next_unread_offset,
+                            unread_only_page=next_unread_only,
+                            claim_offset=next_claim_offset,
+                            claim_only_page=next_claim_only,
+                        )
+                        if following_offset is not None and (next_unread_only or next_claim_only or board.more)
+                        else None
+                    )
+                nonce = secrets.token_urlsafe(16)
+                page = fleet_dashboard.render_page(
+                    view=view,
+                    query_string=urlencode(params, doseq=True),
+                    runs=render_runs,
+                    claims=render_claims,
+                    nodes=render_nodes,
+                    started_at=render_started_at,
+                    nonce=nonce,
+                    now=current,
+                    more_href=more_href,
+                    unread_counts=render_unread_counts,
+                    agent_unread_counts=agent_unread_counts,
+                    agent_unread_more=agent_unread_more,
+                    unread_offset=unread_offset,
+                    unread_only_page=unread_only_page,
+                    complete_base_node_ids=render_unread_exclusions,
+                    truncated_node_ids=truncated_node_ids,
+                    center_urls=center_urls,
+                    load_last_heard=lambda node_ids: fleet_command_deck.fetch_last_heard(conn, node_ids),
+                )
             except ClaimFenceError as exc:
                 self._send_json(503, {"error": str(exc), "reason": exc.reason})
                 return
@@ -892,135 +1024,6 @@ def make_handler(
                 return
             finally:
                 conn.close()
-            if fleet_hub_api_http.read_expired(deadline):
-                fleet_hub_api_http.send_read_timeout(self)
-                return
-            next_page_offset = fleet_hub_status.next_board_offset(board.offset, board.limit)
-            more_href = (
-                _board_more_href(path, params, next_offset=next_page_offset)
-                if board.more and next_page_offset is not None
-                else None
-            )
-            unread_offset = fleet_hub_status.clamp_board_offset(params.get("unread_offset", ["0"])[0])
-            unread_only_page = params.get("unread_only", [""])[0] == "1"
-            claim_offset = fleet_hub_status.clamp_board_offset(params.get("claim_offset", ["0"])[0])
-            claim_only_page = params.get("claim_only", [""])[0] == "1"
-            render_runs = board.runs
-            render_claims = claims
-            render_nodes = nodes
-            render_started_at = started_at
-            render_unread_counts = unread_counts
-            render_unread_exclusions = complete_base_node_ids
-            if view == "machines":
-                assert query_model is not None
-                page_rows = fleet_dashboard.filter_rows(
-                    fleet_dashboard.build_rows(board.runs, started_at, now=current), query_model
-                )
-                page_claims = fleet_dashboard.build_claims(claims, now=current)
-                event_node_ids = fleet_dashboard._machine_base_node_ids(page_rows, nodes, [], query_model)
-                complete_claim_node_ids = fleet_dashboard._machine_base_node_ids([], [], page_claims, query_model)
-                claim_only_ids = sorted(complete_claim_node_ids - complete_base_node_ids)
-                excluded_node_ids = (
-                    fleet_dashboard._machine_unread_exclusions(query_model, event_node_ids, complete_base_node_ids)
-                    | complete_claim_node_ids
-                )
-                unread_ids = fleet_dashboard._machine_unread_candidates(
-                    query_model, unread_counts, excluded_node_ids=excluded_node_ids
-                )
-                maximum = fleet_hub_status.BOARD_OFFSET_MAX
-                unread_exhausted = unread_offset == maximum and params.get("unread_exhausted") == ["1"]
-                claim_exhausted = claim_offset == maximum and params.get("claim_exhausted") == ["1"]
-                room = (
-                    fleet_dashboard.MACHINE_CARD_LIMIT
-                    if claim_only_page or unread_only_page
-                    else max(0, fleet_dashboard.MACHINE_CARD_LIMIT - len(event_node_ids))
-                )
-                claim_ids: list[str] = []
-                if not claim_exhausted and (
-                    claim_only_page
-                    or (
-                        not board.more
-                        and not unread_only_page
-                        and (unread_exhausted or unread_offset >= len(unread_ids))
-                    )
-                ):
-                    claim_ids = claim_only_ids[claim_offset : _board_card_page_end(claim_offset, room)]
-                unread_consumed = 0
-                if claim_only_page:
-                    render_runs = []
-                    render_nodes = []
-                    render_started_at = {}
-                    render_claims = [claim for claim in claims if claim.get("owner_node") in claim_ids]
-                    render_unread_counts = {
-                        node_id: unread_counts[node_id] for node_id in claim_ids if node_id in unread_counts
-                    }
-                else:
-                    rendered_node_ids = event_node_ids | set(claim_ids)
-                    render_claims = [claim for claim in claims if claim.get("owner_node") in rendered_node_ids]
-                    render_unread_counts = {
-                        node_id: count
-                        for node_id, count in unread_counts.items()
-                        if node_id not in complete_claim_node_ids or node_id in rendered_node_ids
-                    }
-                    unread_room = max(0, room - len(claim_ids))
-                    unread_end = _board_card_page_end(unread_offset, unread_room)
-                    if not unread_exhausted:
-                        unread_consumed = len(unread_ids[unread_offset:unread_end])
-                    # Restrict the renderer's unread candidates without hiding badge counts.
-                    if unread_exhausted:
-                        render_unread_exclusions = complete_base_node_ids | set(unread_ids)
-                    elif unread_end < unread_offset + unread_room:
-                        render_unread_exclusions = complete_base_node_ids | set(unread_ids[unread_end:])
-
-                unread_exhausted |= unread_offset == maximum and (unread_only_page or unread_consumed > 0)
-                claim_exhausted |= claim_offset == maximum and (claim_only_page or bool(claim_ids))
-                next_unread_offset = min(unread_offset + unread_consumed, maximum)
-                next_claim_offset = min(claim_offset + len(claim_ids), maximum)
-                unread_more = not unread_exhausted and next_unread_offset < len(unread_ids)
-                claim_more = not claim_exhausted and next_claim_offset < len(claim_only_ids)
-                next_claim_only = claim_more and (claim_only_page or not unread_more)
-                next_unread_only = unread_more and not next_claim_only
-                following_offset = board.offset if next_unread_only or next_claim_only else next_page_offset
-                link_params = {
-                    key: values for key, values in params.items() if key not in ("unread_exhausted", "claim_exhausted")
-                }
-                if unread_exhausted:
-                    link_params["unread_exhausted"] = ["1"]
-                if claim_exhausted:
-                    link_params["claim_exhausted"] = ["1"]
-                more_href = (
-                    _board_more_href(
-                        path,
-                        link_params,
-                        next_offset=following_offset,
-                        unread_offset=next_unread_offset,
-                        unread_only_page=next_unread_only,
-                        claim_offset=next_claim_offset,
-                        claim_only_page=next_claim_only,
-                    )
-                    if following_offset is not None and (next_unread_only or next_claim_only or board.more)
-                    else None
-                )
-            nonce = secrets.token_urlsafe(16)
-            page = fleet_dashboard.render_page(
-                view=view,
-                query_string=urlencode(params, doseq=True),
-                runs=render_runs,
-                claims=render_claims,
-                nodes=render_nodes,
-                started_at=render_started_at,
-                nonce=nonce,
-                now=current,
-                more_href=more_href,
-                unread_counts=render_unread_counts,
-                agent_unread_counts=agent_unread_counts,
-                agent_unread_more=agent_unread_more,
-                unread_offset=unread_offset,
-                unread_only_page=unread_only_page,
-                complete_base_node_ids=render_unread_exclusions,
-                truncated_node_ids=truncated_node_ids,
-                center_urls=center_urls,
-            )
             # The legacy board used ``/`` as its machines route. Root now
             # belongs to the Command Deck, so keep every legacy navigation
             # target and filter form under its explicit /view/machines route.

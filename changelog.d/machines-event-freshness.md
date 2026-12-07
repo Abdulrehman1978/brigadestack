@@ -1,0 +1,1 @@
+- The Machines board shows Brigade event freshness for each displayed machine and counts how many have gone more than 30 minutes without an event.
