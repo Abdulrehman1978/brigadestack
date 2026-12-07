@@ -438,18 +438,22 @@ phone over Tailscale:
 
 ### GitHub Actions runner telemetry
 
-The Machines board shows runner samples for machines already visible to the
-reader. A node collector uses an operator-approved list of install paths and
-service units and samples those runners every 60 seconds. The Hub accepts
-samples only through authenticated `brigade fleet policy observe` telemetry
-and attributes them to the configured node bound to the bearer credential.
+The Machines board shows cards for machines with runs, claims, or unread
+messages. Runners on machines that only run CI do not appear on the board yet.
+The node-side collector will follow in a separate change. Until it ships, cards
+show **No runner reported**. The collector will sample runners every 60 seconds
+using an operator-approved list of install paths and service units.
 
-- **Idle** means the runner reports that it is connected and has no active job.
-- **Busy** means the runner reports an active job. The board shows the runner
-  name, repository, workflow, job name, run ID and run link only when the CI
-  board has confirmed the repository is public. Otherwise, the runner entry
-  shows only **Busy** and its tooltip. The Hub keeps these details out of the
-  policy JSON responses.
+The Hub accepts samples through authenticated `brigade fleet policy observe`
+telemetry and attributes them to the configured node bound to the bearer
+credential. Shared readers see numbered rows such as **Runner 1**. Operators
+see runner names, with numbered rows for names containing `/`.
+
+- **Online, idle** means the runner reports a connection and no active job.
+- **Online, busy** means the runner reports an active job and no disconnection.
+  The board shows the repository, workflow, job name, run ID, and run link
+  only while the CI board confirms that the repository is public. The Hub
+  keeps these details out of the policy JSON responses.
 - **Offline** requires an inactive or failed service or an explicit
   disconnected reading.
 - **Stale** means the sample is more than five minutes old.

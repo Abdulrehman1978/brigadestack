@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from brigade import fleet_hub, fleet_hub_http, fleet_hub_policy, fleet_hub_routing
+from brigade import fleet_hub, fleet_hub_enrollment, fleet_hub_http, fleet_hub_policy, fleet_hub_routing
 
 ALPHA = "node-alpha"
 BRAVO = "node-bravo"
@@ -103,11 +103,13 @@ def offline_hub(monkeypatch):
             )
         handler = fleet_hub_http.make_handler(ADMIN, path, trust_tailscale_identity=True)
 
-        def request(method, path, *, payload=None, token=None, shared=False):
+        def request(method, path, *, payload=None, token=None, shared=False, cookie=None):
             data = json.dumps(payload).encode() if payload is not None else b""
             headers = [f"{method} {path} HTTP/1.1", "Host: example.test", f"Content-Length: {len(data)}"]
             if token:
                 headers.append(f"Authorization: Bearer {token}")
+            if cookie:
+                headers.append(f"Cookie: {cookie}")
             if shared:
                 headers.append("Tailscale-User-Login: fixture@example.test")
             instance = handler.__new__(handler)
@@ -145,13 +147,19 @@ def test_validation_accepts_additive_field_and_drops_unknown_keys(offline_hub):
         ([runner(name="runner<script>")], b"No runner reported"),
         ([runner(agent_id=True)], b"No runner reported"),
         ([runner(connected="true")], b"No runner reported"),
-        ([runner(busy=True, job=job(run_url="https://github.com/example-org/other/actions/runs/87654321"))], b"Busy"),
+        (
+            [runner(busy=True, job=job(run_url="https://github.com/example-org/other/actions/runs/87654321"))],
+            b"Online, busy",
+        ),
         (
             [runner(busy=True, job=job(run_url="https://example.test/example-org/public-demo/actions/runs/87654321"))],
-            b"Busy",
+            b"Online, busy",
         ),
-        ([runner(busy=True, job=job(run_url="https://github.com/example-org/public-demo/actions/runs/999"))], b"Busy"),
-        ([runner(busy=True, job=job(workflow="hidden\nworkflow"))], b"Busy"),
+        (
+            [runner(busy=True, job=job(run_url="https://github.com/example-org/public-demo/actions/runs/999"))],
+            b"Online, busy",
+        ),
+        ([runner(busy=True, job=job(workflow="hidden\nworkflow"))], b"Online, busy"),
         (
             [
                 runner(
@@ -162,7 +170,7 @@ def test_validation_accepts_additive_field_and_drops_unknown_keys(offline_hub):
                     ),
                 )
             ],
-            b"Busy",
+            b"Online, busy",
         ),
     ],
 )
@@ -189,23 +197,63 @@ def test_runner_provenance_uses_authenticated_configured_node(offline_hub):
     assert conn.execute("SELECT COUNT(*) FROM fleet_machine_telemetry").fetchone() == (0,)
     assert request("POST", "/policy", token=tokens[ALPHA], payload=report(github_runners=[entry]))[0] == 200
     assert conn.execute("SELECT node_id FROM fleet_machine_telemetry").fetchall() == [(ALPHA,)]
-    assert b"runner-alpha-1" in request("GET", f"/view/machines?node={ALPHA}", shared=True)[1]
+    status, page = request("GET", f"/view/machines?node={ALPHA}", shared=True)
+    assert status == 200
+    assert b"runner-alpha-1" not in page
+    assert "Runner 1 · ".encode() in page
     assert b"runner-alpha-1" not in request("GET", f"/view/machines?node={BRAVO}", shared=True)[1]
+
+
+@pytest.mark.parametrize("reader", ["operator", "cookie", "tailscale"])
+def test_runner_names_follow_machines_reader_permissions(offline_hub, reader):
+    conn, tokens, request = offline_hub
+    readers = {"operator": {"token": ADMIN}, "tailscale": {"shared": True}}
+    if reader == "cookie":
+        credential = fleet_hub_enrollment.redeem(conn, fleet_hub_enrollment.mint(conn)["code"])
+        readers["cookie"] = {"cookie": f"{fleet_hub.DASHBOARD_COOKIE}={credential}"}
+    names = ("payroll-ci-1", "runner-offline", "runner-stale", "runner-unknown", "runner-busy")
+    entries = [
+        runner(name=names[0]),
+        runner(name=names[1], connected=False),
+        runner(NOW - timedelta(minutes=6), name=names[2]),
+        runner(name=names[3], busy=None),
+        runner(name=names[4], busy=True),
+    ]
+    page_path = f"/view/machines?node={ALPHA}"
+    for observed_at, samples in [(NOW - timedelta(seconds=1), entries), (NOW, list(reversed(entries)))]:
+        assert (
+            request(
+                "POST", "/policy", token=tokens[ALPHA], payload=report(observed_at=observed_at, github_runners=samples)
+            )[0]
+            == 200
+        )
+        status, page = request("GET", page_path, **readers[reader])
+        assert status == 200
+        states = ("Online, idle", "Offline", "Stale", "Unknown", "Online, busy")
+        rows = dict(zip(names, states, strict=True))
+        for ordinal, name in enumerate(sorted(rows), 1):
+            label = name if reader == "operator" else f"Runner {ordinal}"
+            prefix = f"<li>{label} · <span".encode()
+            assert prefix in page
+            row = page.split(prefix, 1)[1].split(b"</li>", 1)[0]
+            assert f">{rows[name]}</span>".encode() in row
+            if reader != "operator":
+                assert name.encode() not in page
 
 
 @pytest.mark.parametrize(
     ("sample", "expected"),
     [
-        (runner(), "Idle"),
-        (runner(busy=True, connected=None), "Busy"),
+        (runner(), "Online, idle"),
+        (runner(busy=True, connected=None), "Online, busy"),
         (runner(service_state="inactive", connected=None, busy=None), "Offline"),
         (runner(service_state="failed", busy=True), "Offline"),
         (runner(connected=False, busy=None), "Offline"),
         (runner(busy=None), "Unknown"),
         (runner(connected=None), "Unknown"),
-        (runner(NOW - timedelta(minutes=5)), "Idle"),
+        (runner(NOW - timedelta(minutes=5)), "Online, idle"),
         (runner(NOW - timedelta(minutes=5, microseconds=1), connected=False), "Stale"),
-        (runner(NOW + timedelta(seconds=5)), "Idle"),
+        (runner(NOW + timedelta(seconds=5)), "Online, idle"),
         (runner(NOW + timedelta(seconds=5, microseconds=1)), "Unknown"),
     ],
 )
@@ -236,7 +284,7 @@ def test_shared_responses_only_show_confirmed_public_jobs(offline_hub, visibilit
     assert status == 200
     status, page = request("GET", f"/view/machines?node={ALPHA}", shared=True)
     assert status == 200
-    assert b">Busy</span></li>" in page
+    assert b">Online, busy</span></li>" in page
     for value in public.values():
         assert str(value).encode() in page
     status, policy = request("GET", "/policy/status", token=tokens[ALPHA])
@@ -261,5 +309,5 @@ def test_older_runner_sample_cannot_replace_newer_sample(offline_hub):
         )
         assert status == 200
     page = request("GET", f"/view/machines?node={ALPHA}", token=ADMIN)[1]
-    assert b">Idle</span>" in page
+    assert b">Online, idle</span>" in page
     assert b">Offline</span>" not in page

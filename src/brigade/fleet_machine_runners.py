@@ -14,7 +14,6 @@ from . import fleet_ci_board
 from .claude_actions_evidence import _provider_id, _text
 from .claude_review_evidence import _timestamp
 
-RUNNER_SAMPLE_INTERVAL_SECONDS = 60
 # Routing TTL is configurable and ages the envelope's observed_at. Runner
 # display ages each sampled_at independently, even on a fresh envelope.
 RUNNER_STALE_AFTER_SECONDS = 5 * 60
@@ -25,8 +24,8 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ /-]{0,127}")
 _RUN_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/actions/runs/([1-9][0-9]{0,18})")
 
 _TOOLTIPS = {
-    "Idle": "The runner is connected and has no active job.",
-    "Busy": "The runner reports an active job.",
+    "Online, idle": "The runner reports a connection and no active job.",
+    "Online, busy": "The runner reports an active job and no disconnection.",
     "Offline": "The service is inactive or failed, or the runner reports a disconnected state.",
     "Stale": "The runner sample is more than five minutes old.",
     "Unknown": "The runner state or sample time could not be determined.",
@@ -162,13 +161,15 @@ def _state(reading: dict[str, Any], now: datetime) -> str:
     if reading.get("service_state") in ("inactive", "failed") or reading.get("connected") is False:
         return "Offline"
     if reading.get("busy") is True:
-        return "Busy"
+        return "Online, busy"
     if reading.get("connected") is True and reading.get("busy") is False:
-        return "Idle"
+        return "Online, idle"
     return "Unknown"
 
 
-def machine_runners(conn: sqlite3.Connection, node_ids: set[str], *, now: datetime) -> dict[str, list[RunnerDisplay]]:
+def machine_runners(
+    conn: sqlite3.Connection, node_ids: set[str], *, now: datetime, operator: bool
+) -> dict[str, list[RunnerDisplay]]:
     """Read runner state for board nodes in the board's existing read snapshot."""
     if not node_ids:
         return {}
@@ -176,9 +177,9 @@ def machine_runners(conn: sqlite3.Connection, node_ids: set[str], *, now: dateti
     confirmed: dict[str, bool] = {}
     for node_id, readings in _stored_samples(conn, node_ids).items():
         display = []
-        for reading in readings:
+        for ordinal, reading in enumerate(sorted(readings, key=lambda entry: entry["name"]), 1):
             state = _state(reading, now)
-            job = reading.get("job") if state == "Busy" else None
+            job = reading.get("job") if state == "Online, busy" else None
             if job is not None:
                 repo = job["repository"]
                 if repo not in confirmed:
@@ -186,8 +187,8 @@ def machine_runners(conn: sqlite3.Connection, node_ids: set[str], *, now: dateti
                 if not confirmed[repo]:
                     job = None
             name = reading["name"]
-            if job is None and (reading.get("busy") is not False or "job" in reading or "/" in name):
-                name = None
+            if not operator or "/" in name:
+                name = f"Runner {ordinal}"
             display.append(RunnerDisplay(state, name, job))
         result[node_id] = display
     return result

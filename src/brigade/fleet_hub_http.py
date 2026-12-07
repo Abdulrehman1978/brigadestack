@@ -873,7 +873,9 @@ def make_handler(
                 )
                 center_urls = fleet_hub_status.machine_center_urls(conn, board_node_ids) if view == "machines" else {}
                 runners = (
-                    fleet_machine_runners.machine_runners(conn, board_node_ids, now=current)
+                    fleet_machine_runners.machine_runners(
+                        conn, board_node_ids, now=current, operator=self._roster_auth()[1]
+                    )
                     if view == "machines"
                     else {}
                 )
