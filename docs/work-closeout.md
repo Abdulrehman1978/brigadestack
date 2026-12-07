@@ -31,6 +31,12 @@ stores stdout, stderr, and the receipt under the following directory.
 
 `verify runs` and `verify show` inspect those receipts.
 
+For ad hoc commands, Brigade can reuse a passing receipt for the same command
+and exact tree even if other checks ran in between. Reuse looks back through
+at most 64 local receipts. The newest receipt can continue a reuse chain.
+When looking further back, Brigade uses an executed run as the source. A newer
+failure or intake refusal for the same command and tree blocks an older pass.
+
 If the tree changes while Brigade prepares a reused receipt, verification runs
 the commands again. The rerun proceeds even if cleanup of the unused receipt
 directory fails.

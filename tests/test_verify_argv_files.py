@@ -207,3 +207,78 @@ def test_directory_ignore_check_failure_disables_reuse(verify_target, monkeypatc
 
     monkeypatch.setattr(localio.subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 128))
     assert verify_argv_files.argv_file_hashes(verify_target, [[PYTHON_PROGRAM, "."]]) == (None, None)
+
+
+@pytest.mark.parametrize("prior_reuse", [False, True], ids=["executed-pass", "skip-reused-receipt"])
+def test_interleaved_pytest_reuses_executed_source(verify_target, monkeypatch, prior_reuse):
+    from brigade import install_provenance
+
+    (verify_target / "test_probe.py").write_text("def test_probe():\n    assert True\n")
+    pytest_command = [sys.executable, "-B", "-m", "pytest", "-q", "test_probe.py"]
+    ruff_command = [sys.executable, "-m", "ruff", "check", "test_probe.py"]
+    original_build = {"version": "0.0.1", "source": "vcs", "source_commit": "a" * 40}
+    monkeypatch.setattr(install_provenance, "_provenance", original_build)
+    assert verification.verify_run(target=verify_target, commands=[pytest_command]) == 0
+    source = verification._latest_verify_receipt(verify_target)
+    if prior_reuse:
+        assert verification.verify_run(target=verify_target, commands=[pytest_command]) == 0
+        assert verification._latest_verify_receipt(verify_target)["reused_from"] == source["run_id"]
+
+    monkeypatch.setattr(
+        install_provenance, "_provenance", {"version": "0.0.2", "source": "vcs", "source_commit": "b" * 40}
+    )
+    assert verification.verify_run(target=verify_target, commands=[ruff_command]) == 0
+    assert verification.verify_run(target=verify_target, commands=[pytest_command]) == 0
+    reused = verification._latest_verify_receipt(verify_target)
+    assert reused["reused_from"] == source["run_id"]
+    assert reused["commands"] == source["commands"]
+    assert reused["gating"] == source["gating"]
+    assert reused["brigade_install"] == source["brigade_install"] == original_build
+
+
+@pytest.mark.parametrize(
+    ("status", "command_record"),
+    [
+        ("failed", {"status": "failed", "exit_code": 1, "argv": ["true"]}),
+        ("canceled", {"status": "interrupted", "exit_code": 130, "argv": ["true"]}),
+        ("failed", {"status": "timed_out", "exit_code": 124, "argv": ["true"]}),
+        ("rejected", {"status": "rejected", "exit_code": 2, "argv": ["true"]}),
+        ("rejected", {"status": "rejected", "exit_code": 2}),
+    ],
+    ids=["failure", "cancellation", "timeout", "rejection", "intake-refusal"],
+)
+def test_interleaved_terminal_run_blocks_older_pass(verify_target, status, command_record):
+    command = ["true"]
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    source = verification._latest_verify_receipt(verify_target)
+    started = verification.helpers._now()
+    run_id = f"{started:%Y%m%d-%H%M%S}-work-verify-123456"
+    directory = verification.helpers._verify_runs_root(verify_target) / run_id
+    directory.mkdir()
+    (directory / "receipt.json").write_text(
+        json.dumps(
+            {
+                **source,
+                "run_id": run_id,
+                "path": str(directory),
+                "started_at": started.isoformat(),
+                "status": status,
+                "commands": [{"command": "true", **command_record}],
+            }
+        )
+    )
+    assert verification.verify_run(target=verify_target, commands=[["echo", "interleaved"]]) == 0
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    assert "reused_from" not in verification._latest_verify_receipt(verify_target)
+
+
+def test_interleaved_reuse_respects_receipt_scan_bound(verify_target, monkeypatch):
+    from brigade.work_cmd import verify_argv_files
+
+    monkeypatch.setattr(verify_argv_files, "MAX_REUSE_RECEIPTS", 2)
+    command = ["true"]
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    assert verification.verify_run(target=verify_target, commands=[["echo", "one"]]) == 0
+    assert verification.verify_run(target=verify_target, commands=[["echo", "two"]]) == 0
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    assert "reused_from" not in verification._latest_verify_receipt(verify_target)

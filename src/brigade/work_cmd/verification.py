@@ -2015,13 +2015,11 @@ def verify_run(
         try:
             if before is not None:
                 fingerprint = before.tree[0]
-                latest = _latest_verify_receipt(target)
-                reusable, reuse_skipped = verify_argv_files.reusable_receipt(
-                    target, planned, planned_display, fingerprint, latest
+                latest, reuse_skipped = verify_argv_files.select_reuse_receipt(
+                    target, planned, planned_display, planned_identity, fingerprint
                 )
                 if (
-                    reusable
-                    and latest is not None
+                    latest is not None
                     and (gating := verify_gate.reuse_gating(target, latest, current_tree=fingerprint, facts=before))
                     is not None
                 ):
