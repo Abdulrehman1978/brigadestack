@@ -183,7 +183,9 @@ here. The action table lists 19 actions, and the drive covers 16.
 
 The node-only `telemetry-observe` action accepts the optional
 [`github_runners` field](fleet-sync.md#github-actions-runner-telemetry)
-for the Machines board.
+for the Machines board. A duplicate at the same observation time preserves
+stored samples when the field is omitted or invalid. A newer observation that
+omits the field clears the samples.
 
 ### Reports and CI
 

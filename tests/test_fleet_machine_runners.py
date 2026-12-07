@@ -126,6 +126,8 @@ def offline_hub(monkeypatch):
 def test_validation_accepts_additive_field_and_drops_unknown_keys(offline_hub):
     conn, tokens, request = offline_hub
     public_job = job()
+    with conn:
+        conn.execute("INSERT INTO ci_repo_state(repo, visibility) VALUES (?, 'public')", (public_job["repository"],))
     entry = runner(node_id=BRAVO, busy=True, job=public_job | {"unexpected": "ignored"})
     status, _ = request("POST", "/policy", token=tokens[ALPHA], payload=report(github_runners=[entry]))
     assert status == 200
@@ -136,7 +138,10 @@ def test_validation_accepts_additive_field_and_drops_unknown_keys(offline_hub):
 
     # An older publisher can still omit the extension, and a node with no report
     # gets the same empty state.
-    assert request("POST", "/policy", token=tokens[ALPHA], payload=report())[0] == 200
+    assert (
+        request("POST", "/policy", token=tokens[ALPHA], payload=report(observed_at=NOW + timedelta(seconds=1)))[0]
+        == 200
+    )
     assert request("GET", "/view/machines", token=ADMIN)[1].count(b"No runner reported") >= 2
 
 
@@ -311,3 +316,114 @@ def test_older_runner_sample_cannot_replace_newer_sample(offline_hub):
     page = request("GET", f"/view/machines?node={ALPHA}", token=ADMIN)[1]
     assert b">Online, idle</span>" in page
     assert b">Offline</span>" not in page
+
+
+@pytest.mark.parametrize("visibility", ["private", "unknown", None])
+def test_ingest_keeps_busy_without_unconfirmed_job_details(offline_hub, visibility):
+    conn, tokens, request = offline_hub
+    details = job()
+    repo = details["repository"]
+    key = f"fleet-github-runners:{ALPHA}"
+    page_path = f"/view/machines?node={ALPHA}"
+    if visibility is not None:
+        with conn:
+            conn.execute("INSERT INTO ci_repo_state(repo, visibility) VALUES (?, ?)", (repo, visibility))
+
+    assert (
+        request(
+            "POST", "/policy", token=tokens[ALPHA], payload=report(github_runners=[runner(busy=True, job=details)])
+        )[0]
+        == 200
+    )
+    stored = conn.execute("SELECT value FROM hub_meta WHERE key=?", (key,)).fetchone()
+    assert stored is not None
+    _, readings = json.loads(stored[0])
+    assert readings == [runner(busy=True, sampled_at="2026-11-01T12:00:00Z")]
+
+    with conn:
+        conn.execute(
+            "INSERT INTO ci_repo_state(repo, visibility) VALUES (?, 'public') "
+            "ON CONFLICT(repo) DO UPDATE SET visibility=excluded.visibility",
+            (repo,),
+        )
+    status, page = request("GET", page_path, shared=True)
+    assert status == 200
+    assert b">Online, busy</span></li>" in page
+    for value in details.values():
+        assert str(value).encode() not in page
+
+    later = NOW + timedelta(seconds=1)
+    assert (
+        request(
+            "POST",
+            "/policy",
+            token=tokens[ALPHA],
+            payload=report(observed_at=later, github_runners=[runner(later, busy=True, job=details)]),
+        )[0]
+        == 200
+    )
+    _, readings = json.loads(conn.execute("SELECT value FROM hub_meta WHERE key=?", (key,)).fetchone()[0])
+    assert readings[0]["job"] == details
+    status, page = request("GET", page_path, shared=True)
+    assert status == 200
+    for value in details.values():
+        assert str(value).encode() in page
+
+
+@pytest.mark.parametrize("runner_fields", [{}, {"github_runners": {}}, {"github_runners": [{"busy": True}]}])
+def test_same_instant_replay_preserves_runner_samples(offline_hub, runner_fields):
+    conn, tokens, request = offline_hub
+    key = f"fleet-github-runners:{ALPHA}"
+
+    def attachment():
+        return conn.execute("SELECT value FROM hub_meta WHERE key=?", (key,)).fetchone()
+
+    initial = report(github_runners=[runner()])
+    assert request("POST", "/policy", token=tokens[ALPHA], payload=initial)[0] == 200
+    stored = attachment()
+    assert stored is not None
+    assert request("POST", "/policy", token=tokens[ALPHA], payload=initial)[0] == 200
+    assert attachment() == stored
+
+    replay = report(**runner_fields) | {"observed_at": "2026-11-01T12:00:00Z"}
+    assert request("POST", "/policy", token=tokens[ALPHA], payload=replay)[0] == 200
+    assert attachment() == stored
+    status, page = request("GET", f"/view/machines?node={ALPHA}", shared=True)
+    assert status == 200
+    assert b">Online, idle</span>" in page
+
+    later = report(observed_at=NOW + timedelta(seconds=1))
+    assert request("POST", "/policy", token=tokens[ALPHA], payload=later)[0] == 200
+    assert attachment() is None
+
+
+def test_rolled_back_hub_observation_hides_old_runner_samples(offline_hub):
+    conn, tokens, request = offline_hub
+    assert request("POST", "/policy", token=tokens[ALPHA], payload=report(github_runners=[runner()]))[0] == 200
+    page_path = f"/view/machines?node={ALPHA}"
+    assert b">Online, idle</span>" in request("GET", page_path, shared=True)[1]
+    with conn:
+        conn.execute("UPDATE fleet_machine_telemetry SET observed_id=? WHERE node_id=?", ("obs-fixture", ALPHA))
+    status, page = request("GET", page_path, shared=True)
+    assert status == 200
+    assert b">No runner reported</span>" in page
+    assert b">Online, idle</span>" not in page
+
+
+def test_future_skewed_sample_stays_unknown_after_clock_catches_up(offline_hub, monkeypatch):
+    _, tokens, request = offline_hub
+    later = NOW + timedelta(seconds=6)
+    assert request("POST", "/policy", token=tokens[ALPHA], payload=report(github_runners=[runner(later)]))[0] == 200
+    page_path = f"/view/machines?node={ALPHA}"
+
+    class LaterClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later.astimezone(tz)
+
+    for clock in (fleet_hub_http.datetime, LaterClock):
+        monkeypatch.setattr(fleet_hub_http, "datetime", clock)
+        status, page = request("GET", page_path, shared=True)
+        assert status == 200
+        assert b">Unknown</span>" in page
+        assert b">Online, idle</span>" not in page

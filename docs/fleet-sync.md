@@ -472,8 +472,12 @@ uses up to 128 ASCII letters, digits, spaces, and the characters `.`, `_`,
 characters without control characters, a positive integer `run_id`, and a
 `run_url` of the form `https://github.com/owner/name/actions/runs/<run_id>`.
 The URL must match the repository and run ID. Unknown fields are ignored.
-Invalid jobs lose their details. Invalid runner records and oversized lists
-are discarded without rejecting the machine snapshot.
+The Hub stores job details only when the CI board confirms public visibility
+at ingest. A report still records whether the runner is busy. If the
+repository becomes public later, a fresh sample can supply job details.
+The Hub discards invalid runner records and oversized lists and accepts the
+machine snapshot. At the same observation time, an omitted or invalid field
+leaves the stored runner samples in place. A newer observation can clear them.
 
 ### Browser enrollment and lost-device revocation
 

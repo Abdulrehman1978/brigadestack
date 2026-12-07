@@ -125,12 +125,15 @@ def _sample_time(reading: dict[str, Any]) -> datetime | None:
     return datetime.fromisoformat(sample) if sample else None
 
 
-def store_samples(conn: sqlite3.Connection, node_id: str, observed_id: str, raw: object, *, now: datetime) -> None:
+def store_samples(
+    conn: sqlite3.Connection, node_id: str, observed_id: str, raw: object, *, now: datetime, same_instant: bool
+) -> None:
     """Update the attachment before replacing its telemetry row, in the same transaction."""
     samples = _normalize(raw)
     key = _KEY_PREFIX + node_id
     if not samples:
-        conn.execute("DELETE FROM hub_meta WHERE key=?", (key,))
+        if not same_instant or raw == []:
+            conn.execute("DELETE FROM hub_meta WHERE key=?", (key,))
         return
     previous = {entry["name"]: entry for entry in _stored_samples(conn, {node_id}).get(node_id, [])}
     for index, sample in enumerate(samples):
@@ -138,11 +141,14 @@ def store_samples(conn: sqlite3.Connection, node_id: str, observed_id: str, raw:
         if (stamp - now).total_seconds() > RUNNER_FUTURE_SKEW_SECONDS:
             # Keep the unknown state even after the hub clock catches up.
             sample["sampled_at"] = None
-            continue
-        stored = previous.get(sample["name"])
-        old_stamp = _sample_time(stored) if stored is not None else None
-        if stored is not None and old_stamp is not None and stamp <= old_stamp:
-            samples[index] = stored
+        else:
+            stored = previous.get(sample["name"])
+            old_stamp = _sample_time(stored) if stored is not None else None
+            if stored is not None and old_stamp is not None and stamp <= old_stamp:
+                samples[index] = sample = stored
+        job = sample.get("job")
+        if job is None or not fleet_ci_board.repository_is_public(conn, job["repository"]):
+            sample.pop("job", None)
     conn.execute(
         "INSERT INTO hub_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (key, json.dumps([observed_id, samples])),

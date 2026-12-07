@@ -356,10 +356,10 @@ def observe_machine(conn: sqlite3.Connection, body: Any, caller_node: str) -> di
         opened = True
     try:
         existing = conn.execute(
-            "SELECT observed_at, load, status, usable_seats, credential_state, memory_pressure, swap_pressure FROM fleet_machine_telemetry WHERE node_id=?",
+            "SELECT observed_at, load, status, usable_seats, credential_state, memory_pressure, swap_pressure, observed_id FROM fleet_machine_telemetry WHERE node_id=?",
             (node_id,),
         ).fetchone()
-        ignored = False
+        ignored = same_instant = False
         stored_load = load
         if existing is not None:
             previous = _parse_stamp(existing[0])
@@ -375,8 +375,11 @@ def observe_machine(conn: sqlite3.Connection, body: Any, caller_node: str) -> di
                     or machine_center_urls(conn, {node_id}).get(node_id) != center_url
                 ):
                     raise FleetHubConflict("telemetry-conflict: same-instant snapshots for this node disagree")
+                same_instant = True
+                # Equivalent timestamp spellings must keep the attachment correlated.
+                observed_id = existing[7]
         if not ignored:
-            store_samples(conn, node_id, observed_id, payload.get("github_runners"), now=now)
+            store_samples(conn, node_id, observed_id, payload.get("github_runners"), now=now, same_instant=same_instant)
             conn.execute(
                 "INSERT INTO fleet_machine_telemetry (node_id, machine, observed_at, ttl_seconds, status, load, "
                 "running, active_claims, usable_seats, credential_state, observed_id, updated_at, memory_pressure, swap_pressure) "
