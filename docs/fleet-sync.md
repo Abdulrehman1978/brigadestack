@@ -462,8 +462,8 @@ The optional `github_runners` field accepts up to eight runner records per
 snapshot. Each record has a `name`, a positive integer or null `agent_id`,
 a `service_state` (`active`, `inactive`, `failed` or `unknown`), booleans or
 nulls for `connected` and `busy`, and a UTC ISO 8601 `sampled_at`. The name
-uses up to 128 ASCII letters, digits, spaces, dots, underscores, slashes and
-hyphens and begins with a letter or digit. An optional `job` has a GitHub
+uses up to 128 ASCII letters, digits, spaces, and the characters `.`, `_`,
+`/` and `-` and begins with a letter or digit. An optional `job` has a GitHub
 `repository` in `owner/name` form, `workflow` and `name` strings up to 128
 characters without control characters, a positive integer `run_id`, and a
 `run_url` of the form `https://github.com/owner/name/actions/runs/<run_id>`.
