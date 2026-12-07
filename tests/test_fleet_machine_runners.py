@@ -12,7 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from brigade import fleet_hub, fleet_hub_enrollment, fleet_hub_http, fleet_hub_policy, fleet_hub_routing
+from brigade import (
+    fleet_hub,
+    fleet_hub_enrollment,
+    fleet_hub_http,
+    fleet_hub_policy,
+    fleet_hub_routing,
+    fleet_machine_runners,
+)
 
 ALPHA = "node-alpha"
 BRAVO = "node-bravo"
@@ -427,3 +434,42 @@ def test_future_skewed_sample_stays_unknown_after_clock_catches_up(offline_hub, 
         assert status == 200
         assert b">Unknown</span>" in page
         assert b">Online, idle</span>" not in page
+
+
+@pytest.mark.parametrize(
+    ("stamp", "normalized"),
+    [
+        ("2026-11-01T12:00:00Z", "2026-11-01T12:00:00Z"),
+        ("2026-11-01T12:00:00+00:00", "2026-11-01T12:00:00Z"),
+        ("2026-11-01T12:00:00.1Z", "2026-11-01T12:00:00.100000Z"),
+        ("2026-11-01T12:00:00.123456+00:00", "2026-11-01T12:00:00.123456Z"),
+        ("2026-11-01T12:00:00.1234567Z", None),
+        ("2026-11-01T13:00:00+01:00", None),
+        ("2026-11-01 12:00:00Z", None),
+        ("2026-11-01T12:00Z", None),
+        ("2026-02-30T12:00:00Z", None),
+    ],
+)
+def test_sample_timestamp_forms(stamp, normalized):
+    readings = fleet_machine_runners._normalize([runner(sampled_at=stamp)])
+    assert [reading["sampled_at"] for reading in readings] == ([] if normalized is None else [normalized])
+
+
+@pytest.mark.parametrize(
+    ("identifier", "valid"),
+    [(1, True), ((1 << 63) - 1, True), (0, False), (1 << 63, False), ("21", False), (21.0, False), (True, False)],
+)
+def test_runner_and_job_id_forms(identifier, valid):
+    readings = fleet_machine_runners._normalize([runner(agent_id=identifier)])
+    assert [reading["agent_id"] for reading in readings] == ([identifier] if valid else [])
+    details = job(run_id=identifier)
+    assert fleet_machine_runners._job(details) == (details if valid else None)
+
+
+@pytest.mark.parametrize(
+    ("text", "valid"),
+    [(" Vérify ", True), ("a" * 128, True), ("a" * 129, False), ("", False), ("a\u200db", False)],
+)
+def test_job_text_forms(text, valid):
+    details = job(workflow=text, name=text)
+    assert fleet_machine_runners._job(details) == (details if valid else None)

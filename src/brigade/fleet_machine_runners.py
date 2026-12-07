@@ -5,21 +5,22 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from typing import Any
 
 from . import fleet_ci_board
-from .claude_actions_evidence import _provider_id, _text
-from .claude_review_evidence import _timestamp
 
 # Routing TTL is configurable and ages the envelope's observed_at. Runner
 # display ages each sampled_at independently, even on a fresh envelope.
 RUNNER_STALE_AFTER_SECONDS = 5 * 60
 RUNNER_FUTURE_SKEW_SECONDS = 5
 MAX_RUNNERS = 8
+_MAX_PROVIDER_ID = (1 << 63) - 1
 _KEY_PREFIX = "fleet-github-runners:"
+_UTC_SAMPLE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ /-]{0,127}")
 _RUN_URL = re.compile(r"https://github\.com/([^/]+/[^/]+)/actions/runs/([1-9][0-9]{0,18})")
 
@@ -42,6 +43,20 @@ class RunnerDisplay:
     job: dict[str, Any] | None = None
 
 
+def _text(value: object, limit: int) -> str | None:
+    if not isinstance(value, str) or not value or len(value) > limit:
+        return None
+    if any(unicodedata.category(char).startswith("C") for char in value):
+        return None
+    return value
+
+
+def _provider_id(value: object) -> int | None:
+    if type(value) is not int or not 1 <= value <= _MAX_PROVIDER_ID:
+        return None
+    return value
+
+
 def _job(raw: object) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -60,9 +75,12 @@ def _job(raw: object) -> dict[str, Any] | None:
 
 
 def _utc_sample(value: object) -> str | None:
-    if not isinstance(value, str) or not value.endswith(("Z", "+00:00")):
+    if not isinstance(value, str) or not _UTC_SAMPLE.fullmatch(value):
         return None
-    return _timestamp(value)
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).isoformat().replace("+00:00", "Z")
+    except ValueError:
+        return None
 
 
 def _normalize(raw: object) -> list[dict[str, Any]]:
