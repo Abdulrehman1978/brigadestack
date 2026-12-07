@@ -245,6 +245,9 @@ def discover(
     max_depth: int = 3,
     json_output: bool = False,
 ) -> int:
+    if max_depth < 0:
+        print("error: --max-depth must be a non-negative integer", file=sys.stderr)
+        return 2
     payload = discover_payload(roots=roots, max_depth=max_depth)
     if json_output:
         _json_print(payload)

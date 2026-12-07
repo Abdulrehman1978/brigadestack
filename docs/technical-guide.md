@@ -2254,6 +2254,7 @@ The current managed tools:
 `brigade doctor` folds installed tools into its report and surfaces each tool's own health.
 `brigade components list --json` reports the managed machine surfaces each tool exposes, including doctor JSON, bounded markdown briefs, summary JSON, and verify commands where available.
 `brigade components discover` finds local `station.json` catalogs (`brigade.station.v1`) under cwd and common repo roots.
+`--max-depth` must be non-negative. Use `0` for the root only, `1` to include children, and `2` (the default) to include grandchildren.
 A missing optional tool is not a failure.
 It shows up as a non-failing `[todo]` hint telling you to run `brigade add <component>`.
 
