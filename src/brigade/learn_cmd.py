@@ -1177,6 +1177,11 @@ def replay_export(
     after_count: int | None = None,
     json_output: bool = False,
 ) -> int:
+    for flag, count in (("--before-count", before_count), ("--after-count", after_count)):
+        if count is not None and count < 0:
+            print(f"error: {flag} must be zero or a positive integer", file=sys.stderr)
+            return 2
+
     before: dict[str, Any] = {"summary": before_summary}
     after: dict[str, Any] = {"summary": after_summary}
     if before_count is not None:
