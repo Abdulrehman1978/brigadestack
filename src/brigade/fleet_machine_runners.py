@@ -54,7 +54,7 @@ def _job(raw: object) -> dict[str, Any] | None:
     name = _text(raw.get("name"), 128)
     run_id = _provider_id(raw.get("run_id"))
     url = _text(raw.get("run_url"), 220)
-    match = _RUN_URL.fullmatch(url) if url else None
+    match = _RUN_URL.fullmatch(url) if url and url.isascii() else None
     if not (workflow and name and run_id and match and match[1].lower() == repo and match[2] == str(run_id)):
         return None
     return {"repository": repo, "workflow": workflow, "name": name, "run_id": run_id, "run_url": url}

@@ -152,11 +152,26 @@ def test_validation_accepts_additive_field_and_drops_unknown_keys(offline_hub):
         ),
         ([runner(busy=True, job=job(run_url="https://github.com/example-org/public-demo/actions/runs/999"))], b"Busy"),
         ([runner(busy=True, job=job(workflow="hidden\nworkflow"))], b"Busy"),
+        (
+            [
+                runner(
+                    busy=True,
+                    job=job(
+                        "example-org/checks",
+                        run_url="https://github.com/example-org/chec\u212as/actions/runs/87654321",
+                    ),
+                )
+            ],
+            b"Busy",
+        ),
     ],
 )
 def test_invalid_runner_data_keeps_machine_telemetry(offline_hub, entries, label):
     conn, tokens, request = offline_hub
-    conn.execute("INSERT INTO ci_repo_state(repo, visibility) VALUES (?, 'public')", (job()["repository"],))
+    conn.executemany(
+        "INSERT INTO ci_repo_state(repo, visibility) VALUES (?, 'public')",
+        [(job()["repository"],), ("example-org/checks",)],
+    )
     conn.commit()
     assert request("POST", "/policy", token=tokens[ALPHA], payload=report(github_runners=entries))[0] == 200
     status, body = request("GET", f"/view/machines?node={ALPHA}", token=ADMIN)
