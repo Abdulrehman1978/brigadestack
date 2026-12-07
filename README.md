@@ -217,6 +217,8 @@ See [verification modes and receipts](docs/verify-gate.md) for recording checks,
   <a href="https://github.com/Mugunth007"><img src="https://github.com/Mugunth007.png?size=128" width="64" height="64" alt="Mugunth007"></a>
   <a href="https://github.com/aravkek"><img src="https://github.com/aravkek.png?size=128" width="64" height="64" alt="aravkek"></a>
   <a href="https://github.com/chenxiaokeng666-prog"><img src="https://github.com/chenxiaokeng666-prog.png?size=128" width="64" height="64" alt="chenxiaokeng666-prog"></a>
+  <a href="https://github.com/PRCSM"><img src="https://github.com/PRCSM.png?size=128" width="64" height="64" alt="PRCSM"></a>
+  <a href="https://github.com/mangeshraut712"><img src="https://github.com/mangeshraut712.png?size=128" width="64" height="64" alt="mangeshraut712"></a>
 </p>
 
 <p align="center">
